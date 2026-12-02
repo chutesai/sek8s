@@ -14,7 +14,9 @@
 #   /var/lib/rancher/k3s/init-markers/charts/<name>
 #
 # Conf fields (shell-sourced):
-#   RELEASE, NAMESPACE, CHART   (required)
+#   RELEASE, NAMESPACE, CHART   (required. CHART is the absolute path of a chart archive
+#                                baked into the image; nothing is fetched. A repo
+#                                reference is refused.)
 #   VERSION                     (REQUIRED — exact chart version to pin. Never resolved to
 #                                "latest" or the installed version: the measured spec must
 #                                fully determine what runs, so a third party auditing the
@@ -26,8 +28,8 @@
 #                                values file are hashed for the change-trigger.)
 #   EXTRA_FLAGS                 (extra helm CLI flags, e.g. --disable-openapi-validation)
 #   REUSE_VALUES                (non-empty -> --reuse-values)
-#   VERIFY                      (non-empty -> --verify --keyring <KEYRING_FILE>)
-#   REPO_NAME, REPO_URL         (optional; `helm repo add` before upgrade)
+#   VERIFY                      (non-empty -> --verify --keyring <KEYRING_FILE>; needs
+#                                <archive>.prov beside the archive)
 #
 # Determinism: EVERY chart is fatal. The measured spec must fully determine what
 # runs on an attested node, so any chart that cannot be reconciled to its measured
@@ -37,6 +39,7 @@
 # either converged to the measured charts or it is down. Each chart gets a small
 # number of in-boot retries first (failures should be rare against the local k3s
 # cluster, and an unchanged spec is skipped without touching helm/network at all).
+# The reconcile talks only to the local k3s API.
 set -uo pipefail
 
 # Initial attempt + retries before a chart is declared fatal. (Overridable only to
@@ -87,7 +90,7 @@ reconcile_chart() {
     marker="$MARKERS_DIR/$name"
 
     RELEASE="" NAMESPACE="" CHART="" VERSION="" HELM_SET="" EXTRA_FLAGS=""
-    REUSE_VALUES="" VERIFY="" REPO_NAME="" REPO_URL=""
+    REUSE_VALUES="" VERIFY=""
     # shellcheck source=/dev/null
     source "$conf"
     # A measured conf missing required fields is a broken spec, not something to
@@ -103,12 +106,24 @@ reconcile_chart() {
         return 1
     fi
 
+    # A chart comes from an archive in the image; there is no other source.
+    local archive="$CHART"
+    if [[ "$archive" != /* ]]; then
+        log "[$name] CHART '$CHART' is not an absolute archive path — refusing to reconcile"
+        return 1
+    fi
+    if [ ! -f "$archive" ]; then
+        log "[$name] chart archive $archive is missing — FAILED"
+        return 1
+    fi
+
     # Values come from values/<name>.yaml (preferred, readable/diffable) and/or
-    # HELM_SET. Hash the conf AND the values file together so a change to either
-    # triggers a reconcile.
+    # HELM_SET. Hash the conf, the values file and the chart archive together so a
+    # change to any of them triggers a reconcile.
     local want_hash cur_hash status values_file list_out
     values_file="$CHARTS_DIR/values/$name.yaml"
-    want_hash="$( { cat "$conf"; [ -f "$values_file" ] && cat "$values_file"; } 2>/dev/null \
+    want_hash="$( { cat "$conf"; [ -f "$values_file" ] && cat "$values_file"; \
+        sha256sum < "$archive"; } 2>/dev/null \
         | sha256sum | awk '{print $1}')"
     cur_hash="$(cat "$marker" 2>/dev/null || true)"
 
@@ -133,11 +148,6 @@ reconcile_chart() {
     if [ "$want_hash" = "$cur_hash" ] && [ "$status" != "failed" ]; then
         log "[$name] spec unchanged (status=$status) — skipping"
         return 0
-    fi
-
-    if [ -n "$REPO_NAME" ] && [ -n "$REPO_URL" ]; then
-        helm repo add "$REPO_NAME" "$REPO_URL" >/dev/null 2>&1 || true
-        helm repo update "$REPO_NAME" >/dev/null 2>&1 || helm repo update >/dev/null 2>&1 || true
     fi
 
     if [ -n "$VERIFY" ] && [ ! -f "$KEYRING_FILE" ]; then
@@ -173,8 +183,6 @@ main() {
         exit 0
     fi
 
-    log "Refreshing Helm repo index..."
-    helm repo update >/dev/null 2>&1 || true
     wait_for_admission_webhook
 
     local conf name attempt ok

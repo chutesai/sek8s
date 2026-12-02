@@ -59,16 +59,13 @@
     - "{{ helm_cache_home }}"
     - "{{ helm_data_home }}"
 
-- name: Add Chutes Helm repository to pre-configured Helm paths
-  ansible.builtin.shell: |
-    helm repo add chutes {{ chutes_helm_repo_url | quote }}
-    helm repo update
-  environment:
-    HELM_CONFIG_HOME: "{{ helm_config_home }}"
-    HELM_CACHE_HOME: "{{ helm_cache_home }}"
-    HELM_DATA_HOME: "{{ helm_data_home }}"
-  args:
-    executable: /bin/bash
+- name: Pull Chutes chart archive
+  ansible.builtin.import_tasks: pull_chart_archive.yml
+  vars:
+    chart_name: chutes-miner-gpu
+    chart_version: "{{ chutes_chart_version }}"
+    chart_repo_url: "{{ chutes_helm_repo_url }}"
+    chart_keyring: /tmp/build-helm-pubkey.gpg
 
 - name: Generate Chutes values file
   ansible.builtin.template:
@@ -79,12 +76,10 @@
 
 - name: Install or upgrade Chutes GPU charts
   ansible.builtin.shell: |
-    helm upgrade --install chutes chutes/chutes-miner-gpu \
+    helm upgrade --install chutes \
+      {{ chart_archive_dir }}/chutes-miner-gpu-{{ chutes_chart_version }}.tgz \
       --namespace chutes \
       --create-namespace \
-      {% if chutes_chart_version is defined and chutes_chart_version %}
-      --version {{ chutes_chart_version | quote }} \
-      {% endif %}
       --verify --keyring /tmp/build-helm-pubkey.gpg \
       --set-string minerCredentials.ss58Address="REPLACE_ME" \
       --set-string minerCredentials.secretSeed="REPLACE_ME" \

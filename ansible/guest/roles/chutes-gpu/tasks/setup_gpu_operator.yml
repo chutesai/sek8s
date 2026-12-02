@@ -11,16 +11,13 @@
     - "{{ helm_cache_home }}"
     - "{{ helm_data_home }}"
 
-- name: Add NVIDIA Helm repository to pre-configured Helm paths
-  ansible.builtin.shell: |
-    helm repo add nvidia https://helm.ngc.nvidia.com/nvidia
-    helm repo update
-  environment:
-    HELM_CONFIG_HOME: "{{ helm_config_home }}"
-    HELM_CACHE_HOME: "{{ helm_cache_home }}"
-    HELM_DATA_HOME: "{{ helm_data_home }}"
-  args:
-    executable: /bin/bash
+- name: Pull GPU operator chart archive
+  ansible.builtin.import_tasks: pull_chart_archive.yml
+  vars:
+    chart_name: gpu-operator
+    chart_version: "{{ gpu_operator_chart_version }}"
+    chart_repo_url: "{{ gpu_operator_helm_repo_url }}"
+    chart_sha256: "{{ gpu_operator_chart_sha256 }}"
 
 - name: Create chart values directory
   ansible.builtin.file:
@@ -38,14 +35,14 @@
     group: root
     mode: '0644'
 
-# Build-time install uses the same values file as the boot-time reconcile (single
-# source of truth). --disable-openapi-validation is NOT needed here (fresh install,
+# Build-time install uses the same chart archive and values file as the boot-time
+# reconcile (single source of truth). --disable-openapi-validation is NOT needed here (fresh install,
 # no CRD migration) — it only applies to cross-version upgrades on persisted nodes.
 - name: Install GPU Operator
   ansible.builtin.command: >
-    helm upgrade --install gpu-operator nvidia/gpu-operator
+    helm upgrade --install gpu-operator
+    {{ chart_archive_dir }}/gpu-operator-{{ gpu_operator_chart_version }}.tgz
     --namespace gpu-operator
-    --version {{ gpu_operator_chart_version }}
     --values /etc/chutes/charts/values/gpu-operator.yaml
     --create-namespace
     --kubeconfig=/etc/rancher/k3s/k3s.yaml

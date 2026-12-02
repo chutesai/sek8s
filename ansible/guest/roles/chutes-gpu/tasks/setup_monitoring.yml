@@ -9,20 +9,14 @@
           - prometheus_chart_version | length > 0
         fail_msg: >-
           prometheus_chart_version must be set to an exact chart version (no "latest").
-          Find one with `helm search repo prometheus-community/prometheus --versions`.
 
-    - name: Add Prometheus Community Helm repository
-      kubernetes.core.helm_repository:
-        name: prometheus-community
-        repo_url: https://prometheus-community.github.io/helm-charts
-
-    - name: Add Metrics Server Helm repository
-      kubernetes.core.helm_repository:
-        name: metrics-server
-        repo_url: https://kubernetes-sigs.github.io/metrics-server/
-
-    - name: Update Helm repositories
-      shell: helm repo update
+    - name: Pull Prometheus chart archive
+      ansible.builtin.import_tasks: pull_chart_archive.yml
+      vars:
+        chart_name: prometheus
+        chart_version: "{{ prometheus_chart_version }}"
+        chart_repo_url: "{{ prometheus_helm_repo_url }}"
+        chart_sha256: "{{ prometheus_chart_sha256 }}"
 
     - name: Create chart values directory
       ansible.builtin.file:
@@ -40,12 +34,13 @@
         group: root
         mode: '0644'
 
-    # Build-time install uses the same values file as the boot-time reconcile.
+    # Build-time install uses the same chart archive and values file as the
+    # boot-time reconcile.
     - name: Install Prometheus
       shell: |
-        helm upgrade --install prometheus prometheus-community/prometheus \
+        helm upgrade --install prometheus \
+          {{ chart_archive_dir }}/prometheus-{{ prometheus_chart_version }}.tgz \
           --namespace monitoring \
-          --version {{ prometheus_chart_version | quote }} \
           --create-namespace \
           --values /etc/chutes/charts/values/prometheus.yaml \
           --kubeconfig=/etc/rancher/k3s/k3s.yaml
