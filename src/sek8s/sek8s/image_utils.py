@@ -33,6 +33,20 @@ def strip_tag(image_ref: str) -> str:
     return f"{registry}/{org}/{repo}"
 
 
+def pin_to_digest(image_ref: str, digest: str) -> str:
+    """Return *image_ref* with its tag (or digest) replaced by *digest*.
+
+    The name is kept exactly as written, since admission policies match on it.
+
+    Examples:
+        parachutes/foo:latest -> parachutes/foo@sha256:abc
+        localhost:30500/org/image -> localhost:30500/org/image@sha256:abc
+    """
+    name = image_ref.split("@", 1)[0]
+    head, sep, last = name.rpartition("/")
+    return f"{head}{sep}{last.split(':', 1)[0]}@{digest}"
+
+
 def normalize_registry_hostname(image_ref: str) -> str:
     """Lowercase registry hostname so ctr matches registries.yaml (case-sensitive lookup)."""
     if "/" not in image_ref:
@@ -58,6 +72,17 @@ def extract_registry(image_ref: str) -> str:
     if "." in first or ":" in first or first == "localhost":
         return first
     return "docker.io"
+
+
+def is_registry_allowed(registry: str, allowed_registries: list[str]) -> bool:
+    """Return True if *registry* matches an allow-list entry (exact, or a ``*`` suffix prefix)."""
+    for allowed in allowed_registries:
+        if allowed.endswith("*"):
+            if registry.startswith(allowed[:-1]):
+                return True
+        elif allowed.lower() == registry.lower():
+            return True
+    return False
 
 
 def parse_image_reference(image: str) -> tuple[str, str, str, str]:

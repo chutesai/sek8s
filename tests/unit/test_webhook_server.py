@@ -407,8 +407,8 @@ def test_mutate_pod_update_skips_sa_token_patch(client):
     assert data["response"].get("patch") is None
 
 
-def test_mutate_pod_update_still_applies_image_pin(client, webhook_server):
-    """Pod UPDATE still applies image digest pinning (image is a mutable field)."""
+def test_mutate_pod_update_leaves_images_as_written(client, webhook_server):
+    """Images are pinned at Pod CREATE only; an UPDATE is not rewritten."""
     import time
 
     from sek8s.validators.cosign import _TagVerification
@@ -439,11 +439,7 @@ def test_mutate_pod_update_still_applies_image_pin(client, webhook_server):
     }
     resp = client.post("/mutate", json=review)
     assert resp.status_code == 200
-    patches = _decode_mutate_patch(resp.json())
-    image_patches = [p for p in patches if p["path"].endswith("/image")]
-    sa_patches = [p for p in patches if "automountServiceAccountToken" in p["path"]]
-    assert len(image_patches) == 1, "image digest pin should still apply on UPDATE"
-    assert len(sa_patches) == 0, "SA token patch must NOT apply on Pod UPDATE"
+    assert resp.json()["response"].get("patch") is None
 
 
 def test_mutate_job_update_still_patches(client):

@@ -32,4 +32,5 @@ webhooks:
     reinvocationPolicy: IfNeeded
     admissionReviewVersions: ["v1", "v1beta1"]
     sideEffects: None
-    timeoutSeconds: 5
+    # Pod image pinning runs cosign here; COSIGN_VERIFY_TIMEOUT stays below this.
+    timeoutSeconds: {{ admission_webhook_timeout_seconds | default(30) }}

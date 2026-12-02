@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
@@ -11,8 +12,11 @@ from sek8s.clients.cosign import (
 )
 from sek8s.config import AdmissionConfig, CosignConfig, CosignVerificationConfig
 from sek8s.image_utils import (
+    extract_registry,
     is_digest_pinned_reference,
+    is_registry_allowed,
     parse_image_reference,
+    pin_to_digest,
     strip_tag,
 )
 from sek8s.validators.base import ValidationResult, ValidatorBase
@@ -28,6 +32,9 @@ _RATE_LIMIT_BACKOFF_SECONDS = 300
 # Transient errors (DNS, connection refused) are cached for a short window so we
 # don't spam a broken endpoint, but retry quickly once it recovers.
 _TRANSIENT_CACHE_SECONDS = 30
+
+# How long the reason an image was not pinned is kept for the validating pass.
+_PIN_FAILURE_SECONDS = 60
 
 # Hard cap on verify cache entries to bound memory.
 _CACHE_MAX_SIZE = 2048
@@ -50,8 +57,7 @@ class _CacheEntry:
 class _TagVerification:
     """Cached tag -> digest mapping from a successful cosign verification.
 
-    Only populated for images on the ``pin_digest_whitelist``.  The mutating
-    webhook reads this to decide whether to pin an image to a digest.
+    The mutating webhook pins pod images to this digest.
     """
 
     digest: str
@@ -94,10 +100,10 @@ class CosignValidator(ValidatorBase):
     - **Tag-only** — never cache success (tag can move). Cache **invalid** signature
       results for ``tag_failure_cache_ttl_seconds`` so kube retries do not hammer
       the registry. Set TTL to ``0`` to disable.
-    - **Whitelisted tag-only** — after a successful verify, store the verified
-      digest in ``_tag_cache`` with a per-image TTL.  The mutating webhook reads
-      ``get_pinned_digest`` to pin pod images to that digest, and the subsequent
-      validating pass hits the digest-pinned cache for zero Docker Hub calls.
+    - **Tag -> digest** — after a successful verify of a tag, store the verified
+      digest in ``_tag_cache`` for the image's pin TTL.  The mutating webhook pins
+      pod images to that digest (``resolve_pinned_digest``), and the subsequent
+      validating pass hits the digest-pinned cache without a registry call.
     - **Transient** errors (any ref) — short TTL to avoid spamming a broken upstream.
 
     Upstream HTTP 429 from cosign/registry triggers a global cooldown (reactive only;
@@ -110,6 +116,8 @@ class CosignValidator(ValidatorBase):
         self._cosign_client = CosignClient()
         self._cache: Dict[str, _CacheEntry] = {}
         self._tag_cache: Dict[str, _TagVerification] = {}
+        self._pin_tasks: Dict[str, "asyncio.Task[Optional[str]]"] = {}
+        self._pin_failures: Dict[str, tuple[str, float]] = {}
         self._rate_limited_until = 0.0
 
     # ------------------------------------------------------------------
@@ -295,6 +303,8 @@ class CosignValidator(ValidatorBase):
         obj_meta = ctx.request.get("object", {}).get("metadata", {})
         resource_kind = ctx.request.get("kind", {}).get("kind", "Unknown")
         resource_name = obj_meta.get("name") or obj_meta.get("generateName", "unknown")
+        # Images an UPDATE leaves as they were are not held to the digest rule.
+        unchanged = set(self.extract_images(ctx.request.get("oldObject") or {}))
 
         for image in ctx.images:
             if image in seen:
@@ -313,6 +323,16 @@ class CosignValidator(ValidatorBase):
             if vc.verification_method == "disabled" or not vc.require_signature:
                 logger.debug(
                     f"Signature verification disabled for {registry}/{org}/{repo}"
+                )
+                continue
+            if (
+                resource_kind == "Pod"
+                and image not in unchanged
+                and not is_digest_pinned_reference(image)
+            ):
+                violations.append(
+                    f"Image {image} must be referenced by digest in a Pod: "
+                    + self._unpinned_reason(image, ctx.request.get("operation", ""))
                 )
                 continue
             try:
@@ -369,6 +389,10 @@ class CosignValidator(ValidatorBase):
         cached = self._read_cache(image, digest_pinned)
         if cached is not None:
             return cached
+        # A tag verified within its pin TTL needs no second run; pods are pinned
+        # to that same digest.
+        if not digest_pinned and self.get_pinned_digest(image):
+            return True
 
         if self._rate_limited_until and time.monotonic() < self._rate_limited_until:
             raise RateLimitError(
@@ -377,7 +401,9 @@ class CosignValidator(ValidatorBase):
 
         try:
             valid, verified_digest = await self._cosign_client.verify(
-                image, verification_config, timeout=60.0
+                image,
+                verification_config,
+                timeout=self.cosign_config.verify_timeout_seconds,
             )
         except CosignVerificationUnavailableError as e:
             self._put(image, None, str(e), _TRANSIENT_CACHE_SECONDS)
@@ -402,36 +428,104 @@ class CosignValidator(ValidatorBase):
             if ttl > 0:
                 self._put(image, False, None, float(ttl))
         elif valid and verified_digest:
-            image_no_tag = strip_tag(image)
-            pin_ttl = self.cosign_config.get_pin_ttl(image_no_tag)
-            if pin_ttl is not None:
-                self._tag_cache[image] = _TagVerification(
-                    digest=verified_digest,
-                    verified_at=time.monotonic(),
-                    ttl=float(pin_ttl),
-                )
-                digest_ref = f"{image_no_tag}@{verified_digest}"
-                self._put(digest_ref, True, None, float(pin_ttl))
-                logger.info(
-                    "Cached tag pin: %s -> %s (TTL %ds)",
-                    image,
-                    verified_digest,
-                    pin_ttl,
-                )
+            pin_ttl = self.cosign_config.get_pin_ttl(strip_tag(image))
+            self._put_tag(image, verified_digest, float(pin_ttl))
+            # The pinned reference is what the validating pass sees next.
+            self._put(
+                pin_to_digest(image, verified_digest),
+                True,
+                None,
+                float(self.cosign_config.success_cache_ttl_seconds),
+            )
+            logger.info(
+                "Cached tag pin: %s -> %s (TTL %ds)", image, verified_digest, pin_ttl
+            )
 
         return valid
 
     def get_pinned_digest(self, image: str) -> Optional[str]:
-        """Return a verified digest for a whitelisted tag-only image if within TTL.
-
-        Called by the mutating webhook to decide whether to pin the image to a
-        specific digest.  Returns ``None`` if the image is not whitelisted, has
-        never been verified, or the TTL has expired.
-        """
+        """Return the verified digest cached for a tag-only image, if within TTL."""
         entry = self._tag_cache.get(image)
         if entry and not entry.expired:
             return entry.digest
         return None
+
+    async def resolve_pinned_digest(self, image: str) -> Optional[str]:
+        """Return the digest to pin tag-only *image* to: the one cosign verified.
+
+        ``None`` when the image's registry does not require a signature or the
+        image does not verify; the validating webhook then decides on the
+        unpinned reference. Concurrent callers for one image share one cosign run.
+        """
+        registry, org, repo, _ = parse_image_reference(image)
+        vc = self.cosign_config.get_verification_config(registry, org, repo)
+        if not vc or vc.verification_method == "disabled" or not vc.require_signature:
+            return None
+
+        cached = self.get_pinned_digest(image)
+        if cached:
+            return cached
+
+        task = self._pin_tasks.get(image)
+        if task is None:
+            task = asyncio.ensure_future(self._verify_for_pin(image, vc))
+            self._pin_tasks[image] = task
+            task.add_done_callback(lambda _: self._pin_tasks.pop(image, None))
+        # Shielded: one caller going away must not cancel the run for the others.
+        return await asyncio.shield(task)
+
+    async def _verify_for_pin(
+        self, image: str, verification_config: CosignVerificationConfig
+    ) -> Optional[str]:
+        reason: Optional[str] = None
+        digest: Optional[str] = None
+        try:
+            valid = await self._verify_image_signature(image, verification_config)
+        except CosignVerificationUnavailableError as e:
+            reason = f"registry unreachable: {str(e).strip()[:300]}"
+        except RateLimitError as e:
+            reason = str(e)
+        else:
+            if not valid:
+                detail = self._cosign_client.failure_detail(image)
+                reason = f"signature did not verify ({detail or 'no detail'})"
+            else:
+                digest = self.get_pinned_digest(image)
+                if digest is None:
+                    reason = "cosign verified the image but reported no digest"
+
+        if reason is None:
+            self._pin_failures.pop(image, None)
+        else:
+            logger.warning("Not pinning %s: %s", image, reason)
+            if len(self._pin_failures) >= _CACHE_MAX_SIZE:
+                self._pin_failures.clear()
+            self._pin_failures[image] = (
+                reason,
+                time.monotonic() + _PIN_FAILURE_SECONDS,
+            )
+        return digest
+
+    def _unpinned_reason(self, image: str, operation: str) -> str:
+        """Explain, for a rejection message, why a Pod image is still a tag."""
+        if operation != "CREATE":
+            return "images are pinned only at pod creation"
+        if not is_registry_allowed(
+            extract_registry(image), self.config.allowed_registries
+        ):
+            return "its registry is not on the allow list, so it was not pinned"
+        if image in self._pin_tasks:
+            return (
+                "cosign is still verifying it (the mutating webhook timed out "
+                "first); a retry is admitted once that run finishes"
+            )
+        failure = self._pin_failures.get(image)
+        if failure and time.monotonic() < failure[1]:
+            return f"it was not pinned at pod creation, {failure[0]}"
+        return (
+            "the mutating webhook did not pin it (no attempt recorded; it may have "
+            "timed out or been skipped, see the admission-controller log)"
+        )
 
     def get_stats(self) -> dict:
         """Return cache and tag-pin stats."""
@@ -458,6 +552,15 @@ class CosignValidator(ValidatorBase):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _put_tag(self, image: str, digest: str, ttl: float) -> None:
+        if len(self._tag_cache) >= _CACHE_MAX_SIZE:
+            self._tag_cache = {
+                k: v for k, v in self._tag_cache.items() if not v.expired
+            }
+        self._tag_cache[image] = _TagVerification(
+            digest=digest, verified_at=time.monotonic(), ttl=ttl
+        )
 
     def _put(
         self,

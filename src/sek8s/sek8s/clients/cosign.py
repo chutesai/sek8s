@@ -76,8 +76,25 @@ def _extract_verified_digest(stdout: str) -> Optional[str]:
 class CosignClient:
     """Client for verifying container image signatures via cosign subprocess."""
 
+    # Bound on remembered failure details.
+    _MAX_FAILURE_DETAILS = 512
+
     def __init__(self) -> None:
-        pass
+        self._failure_details: dict[str, str] = {}
+
+    def failure_detail(self, image: str) -> Optional[str]:
+        """Return why the last verify of *image* failed, if it did."""
+        return self._failure_details.get(image)
+
+    def _record(self, image: str, detail: Optional[str]) -> None:
+        if detail is None:
+            self._failure_details.pop(image, None)
+            return
+        if len(self._failure_details) >= self._MAX_FAILURE_DETAILS:
+            self._failure_details.clear()
+        # Last line of cosign's stderr carries the cause.
+        lines = [line for line in detail.strip().splitlines() if line.strip()]
+        self._failure_details[image] = (lines[-1] if lines else "cosign failed")[:300]
 
     async def verify(
         self,
@@ -109,6 +126,7 @@ class CosignClient:
         """Verify using public key."""
         if not config.public_key or not config.public_key.exists():
             logger.error("Cosign public key not found: %s", config.public_key)
+            self._record(image, f"cosign public key not found: {config.public_key}")
             return (False, None)
 
         cmd = [
@@ -129,7 +147,9 @@ class CosignClient:
         success, stdout, stderr = await self._run_cosign(cmd, timeout=timeout)
         if not success:
             logger.warning("Cosign verify failed for %s: %s", image, stderr)
+            self._record(image, stderr)
             return (False, None)
+        self._record(image, None)
         return (True, _extract_verified_digest(stdout))
 
     async def _verify_keyless(
@@ -159,7 +179,8 @@ class CosignClient:
             cmd.extend(["--fulcio-url", config.fulcio_url])
         cmd.extend(_registry_mtls_args())
 
-        success, stdout, _stderr = await self._run_cosign(cmd, timeout=timeout)
+        success, stdout, stderr = await self._run_cosign(cmd, timeout=timeout)
+        self._record(image, None if success else stderr)
         if success:
             try:
                 result = json.loads(stdout)
@@ -238,7 +259,9 @@ class CosignClient:
             raise
         except asyncio.TimeoutError:
             logger.error("Cosign timeout after %.0fs", timeout)
-            return (False, "", "timeout")
+            process.kill()
+            await process.wait()
+            return (False, "", f"cosign timed out after {timeout:.0f}s")
         except FileNotFoundError:
             logger.error("Cosign binary not found")
             return (False, "", "cosign not found")

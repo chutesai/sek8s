@@ -328,10 +328,9 @@ class CosignRegistryConfig(CosignVerificationConfig):
 
 
 class DigestPinEntry(BaseModel):
-    """An image eligible for digest pinning by the mutating admission webhook.
+    """Per-image override of how long a verified tag -> digest mapping is reused.
 
-    Only whitelisted images get the TTL + digest-pin optimization. All other
-    images pass through the mutating webhook unmodified.
+    Images not listed use ``CosignConfig.pod_pin_ttl_seconds``.
     """
 
     image: str = Field(
@@ -353,11 +352,17 @@ class CosignConfig(BaseSettings):
       (``@sha256:…``) success/failure TTLs. Tag-only refs never cache success (tag may move).
     - ``tag_failure_cache_ttl_seconds`` — for tag-only refs, how long to remember
       invalid/missing signature so admission retries do not hammer the registry. ``0`` disables.
-    - ``digest_pin_whitelist`` — images whose tags can be pinned to a verified digest
-      by the mutating webhook (loaded from ``pin_digest_whitelist`` in cosign-registries.json).
+    - ``pod_pin_ttl_seconds`` — how long a verified tag -> digest mapping is reused when
+      the mutating webhook pins pod images; the longest a newly pushed tag takes to be
+      picked up.
+    - ``digest_pin_whitelist`` — per-image overrides of that TTL (loaded from
+      ``pin_digest_whitelist`` in cosign-registries.json).
+    - ``verify_timeout_seconds`` — limit for one cosign run; must stay below the
+      webhook ``timeoutSeconds`` (Kubernetes caps that at 30).
 
     Environment (one alias each): ``COSIGN_SUCCESS_CACHE_TTL``,
-    ``COSIGN_FAILURE_CACHE_TTL``, ``COSIGN_TAG_FAILURE_CACHE_TTL`` (TTL values are seconds).
+    ``COSIGN_FAILURE_CACHE_TTL``, ``COSIGN_TAG_FAILURE_CACHE_TTL``, ``COSIGN_POD_PIN_TTL``,
+    ``COSIGN_VERIFY_TIMEOUT`` (values are seconds).
     """
 
     success_cache_ttl_seconds: int = Field(
@@ -384,9 +389,22 @@ class CosignConfig(BaseSettings):
         description="Default TTL for digest pinning when a whitelist entry omits ttl.",
         validation_alias="COSIGN_TAG_PIN_DEFAULT_TTL",
     )
+    pod_pin_ttl_seconds: int = Field(
+        default=60,
+        ge=1,
+        description="Seconds a verified tag -> digest mapping is reused when pinning pod images.",
+        validation_alias="COSIGN_POD_PIN_TTL",
+    )
+    verify_timeout_seconds: float = Field(
+        default=25.0,
+        gt=0,
+        lt=30,
+        description="Seconds allowed for one cosign run (below the 30s webhook cap).",
+        validation_alias="COSIGN_VERIFY_TIMEOUT",
+    )
     digest_pin_whitelist: List[DigestPinEntry] = Field(
         default_factory=list,
-        description="Images eligible for mutating webhook digest pinning (whitelist-only).",
+        description="Per-image overrides of pod_pin_ttl_seconds.",
     )
 
     # Cosign config
@@ -516,8 +534,8 @@ class CosignConfig(BaseSettings):
                 )
             ]
 
-    def get_pin_ttl(self, image_no_tag: str) -> Optional[int]:
-        """Return the TTL if *image_no_tag* is whitelisted for digest pinning, else ``None``.
+    def get_pin_ttl(self, image_no_tag: str) -> int:
+        """Return how long a verified digest for *image_no_tag* is reused, in seconds.
 
         *image_no_tag* must be the fully-qualified image name without tag
         (e.g. ``docker.io/parachutes/failed-chute-cleanup``).
@@ -525,7 +543,7 @@ class CosignConfig(BaseSettings):
         for entry in self.digest_pin_whitelist:
             if entry.image == image_no_tag:
                 return entry.ttl
-        return None
+        return self.pod_pin_ttl_seconds
 
     def get_verification_config(
         self, registry: str, organization: str = "", repository: str = ""

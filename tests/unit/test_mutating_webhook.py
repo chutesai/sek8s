@@ -4,9 +4,10 @@ Tests cover:
 - _extract_verified_digest from cosign JSON output
 - DigestPinEntry / CosignConfig.get_pin_ttl whitelist lookup
 - _TagVerification cache + CosignValidator.get_pinned_digest
-- CosignValidator populates tag cache only for whitelisted images
-- AdmissionController.build_image_pin_patches JSON Patch generation
+- CosignValidator populates the tag cache with the per-image or default TTL
 - strip_tag helper
+
+Pod-level pinning itself is covered in test_pod_digest_pinning.py.
 """
 
 import json
@@ -23,7 +24,6 @@ from sek8s.config import (
     DigestPinEntry,
 )
 from sek8s.image_utils import strip_tag
-from sek8s.services.admission_controller import AdmissionController
 from sek8s.validators.cosign import CosignValidator, _TagVerification
 
 # ---------------------------------------------------------------------------
@@ -141,11 +141,11 @@ class TestDigestPinWhitelist:
                 ),
             ]
         )
-        assert cfg.get_pin_ttl("docker.io/parachutes/other-image") is None
+        assert cfg.get_pin_ttl("docker.io/parachutes/other-image") == 60
 
     def test_get_pin_ttl_empty_whitelist(self):
-        cfg = CosignConfig()
-        assert cfg.get_pin_ttl("docker.io/parachutes/anything") is None
+        cfg = CosignConfig(pod_pin_ttl_seconds=15)
+        assert cfg.get_pin_ttl("docker.io/parachutes/anything") == 15
 
     def test_default_ttl(self):
         entry = DigestPinEntry(image="docker.io/parachutes/foo")
@@ -241,7 +241,7 @@ class TestVerifyPopulatesTagCache:
         assert "docker.io/parachutes/foo@sha256:deadbeef" in validator._cache
 
     @pytest.mark.asyncio
-    async def test_non_whitelisted_tag_does_not_populate_cache(self, config, tmp_path):
+    async def test_unlisted_tag_uses_default_ttl(self, config, tmp_path):
         key_file = tmp_path / "cosign.pub"
         key_file.write_text("test")
         vc = CosignVerificationConfig(
@@ -260,7 +260,8 @@ class TestVerifyPopulatesTagCache:
             result = await validator._verify_image_signature(image, vc)
 
         assert result is True
-        assert validator.get_pinned_digest(image) is None
+        assert validator.get_pinned_digest(image) == "sha256:deadbeef"
+        assert validator._tag_cache[image].ttl == 60.0
 
     @pytest.mark.asyncio
     async def test_failed_verify_does_not_populate_tag_cache(self, config, tmp_path):
@@ -287,197 +288,3 @@ class TestVerifyPopulatesTagCache:
 
         assert result is False
         assert validator.get_pinned_digest(image) is None
-
-
-# ---------------------------------------------------------------------------
-# AdmissionController.build_image_pin_patches
-# ---------------------------------------------------------------------------
-
-
-class TestBuildImagePinPatches:
-    def test_pod_containers_pinned(self, config):
-        controller = AdmissionController(config)
-        controller._cosign_validator._tag_cache["docker.io/parachutes/foo:latest"] = (
-            _TagVerification(
-                digest="sha256:aaa",
-                verified_at=time.monotonic(),
-                ttl=3600.0,
-            )
-        )
-        req = {
-            "object": {
-                "spec": {
-                    "containers": [
-                        {"name": "main", "image": "docker.io/parachutes/foo:latest"},
-                    ]
-                }
-            }
-        }
-        patches = controller.build_image_pin_patches(req)
-        assert len(patches) == 1
-        assert patches[0]["op"] == "replace"
-        assert patches[0]["path"] == "/spec/containers/0/image"
-        assert patches[0]["value"] == "docker.io/parachutes/foo@sha256:aaa"
-
-    def test_no_patch_for_non_whitelisted(self, config):
-        controller = AdmissionController(config)
-        req = {
-            "object": {
-                "spec": {
-                    "containers": [
-                        {"name": "main", "image": "docker.io/parachutes/bar:latest"},
-                    ]
-                }
-            }
-        }
-        patches = controller.build_image_pin_patches(req)
-        assert patches == []
-
-    def test_no_patch_for_digest_pinned(self, config):
-        controller = AdmissionController(config)
-        req = {
-            "object": {
-                "spec": {
-                    "containers": [
-                        {
-                            "name": "main",
-                            "image": "docker.io/parachutes/foo@sha256:already",
-                        },
-                    ]
-                }
-            }
-        }
-        patches = controller.build_image_pin_patches(req)
-        assert patches == []
-
-    def test_deployment_template_containers(self, config):
-        controller = AdmissionController(config)
-        controller._cosign_validator._tag_cache["docker.io/parachutes/foo:v1"] = (
-            _TagVerification(
-                digest="sha256:bbb",
-                verified_at=time.monotonic(),
-                ttl=3600.0,
-            )
-        )
-        req = {
-            "object": {
-                "spec": {
-                    "template": {
-                        "spec": {
-                            "containers": [
-                                {"name": "app", "image": "docker.io/parachutes/foo:v1"},
-                            ]
-                        }
-                    }
-                }
-            }
-        }
-        patches = controller.build_image_pin_patches(req)
-        assert len(patches) == 1
-        assert patches[0]["path"] == "/spec/template/spec/containers/0/image"
-
-    def test_cronjob_nested_template(self, config):
-        controller = AdmissionController(config)
-        controller._cosign_validator._tag_cache[
-            "docker.io/parachutes/cleanup:latest"
-        ] = _TagVerification(
-            digest="sha256:ccc",
-            verified_at=time.monotonic(),
-            ttl=3600.0,
-        )
-        req = {
-            "object": {
-                "spec": {
-                    "jobTemplate": {
-                        "spec": {
-                            "template": {
-                                "spec": {
-                                    "containers": [
-                                        {
-                                            "name": "job",
-                                            "image": "docker.io/parachutes/cleanup:latest",
-                                        },
-                                    ]
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        patches = controller.build_image_pin_patches(req)
-        assert len(patches) == 1
-        assert (
-            patches[0]["path"]
-            == "/spec/jobTemplate/spec/template/spec/containers/0/image"
-        )
-        assert patches[0]["value"] == "docker.io/parachutes/cleanup@sha256:ccc"
-
-    def test_init_containers_pinned(self, config):
-        controller = AdmissionController(config)
-        controller._cosign_validator._tag_cache["docker.io/parachutes/init:v1"] = (
-            _TagVerification(
-                digest="sha256:ddd",
-                verified_at=time.monotonic(),
-                ttl=3600.0,
-            )
-        )
-        req = {
-            "object": {
-                "spec": {
-                    "initContainers": [
-                        {"name": "init", "image": "docker.io/parachutes/init:v1"},
-                    ],
-                    "containers": [
-                        {"name": "main", "image": "docker.io/other/image:latest"},
-                    ],
-                }
-            }
-        }
-        patches = controller.build_image_pin_patches(req)
-        assert len(patches) == 1
-        assert patches[0]["path"] == "/spec/initContainers/0/image"
-
-    def test_mixed_pinned_and_unpinned(self, config):
-        controller = AdmissionController(config)
-        controller._cosign_validator._tag_cache["docker.io/parachutes/foo:latest"] = (
-            _TagVerification(
-                digest="sha256:eee",
-                verified_at=time.monotonic(),
-                ttl=3600.0,
-            )
-        )
-        req = {
-            "object": {
-                "spec": {
-                    "containers": [
-                        {"name": "a", "image": "docker.io/parachutes/foo:latest"},
-                        {"name": "b", "image": "docker.io/other/bar:latest"},
-                    ]
-                }
-            }
-        }
-        patches = controller.build_image_pin_patches(req)
-        assert len(patches) == 1
-        assert patches[0]["path"] == "/spec/containers/0/image"
-
-    def test_expired_cache_produces_no_patch(self, config):
-        controller = AdmissionController(config)
-        controller._cosign_validator._tag_cache["docker.io/parachutes/foo:latest"] = (
-            _TagVerification(
-                digest="sha256:old",
-                verified_at=time.monotonic() - 7200,
-                ttl=3600.0,
-            )
-        )
-        req = {
-            "object": {
-                "spec": {
-                    "containers": [
-                        {"name": "main", "image": "docker.io/parachutes/foo:latest"},
-                    ]
-                }
-            }
-        }
-        patches = controller.build_image_pin_patches(req)
-        assert patches == []

@@ -289,3 +289,29 @@ deny contains msg if {
 	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
 	msg := chutes_cache_binding_msg(chutes_cache_path_unverified(input.request.object.spec.template.spec))
 }
+
+# =============================================================================
+# IMAGE VOLUMES
+# =============================================================================
+# An image volume names an OCI reference outside the container lists, so it is
+# neither signature-checked nor pinned to a digest. No workload here uses one;
+# refused for every user and namespace.
+
+image_volume_pod_spec := input.request.object.spec if {
+	input.request.kind.kind == "Pod"
+}
+
+image_volume_pod_spec := input.request.object.spec.template.spec if {
+	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
+}
+
+image_volume_pod_spec := input.request.object.spec.jobTemplate.spec.template.spec if {
+	input.request.kind.kind == "CronJob"
+}
+
+deny contains msg if {
+	input.request.operation in ["CREATE", "UPDATE"]
+	volume := image_volume_pod_spec.volumes[_]
+	object.get(volume, "image", null) != null
+	msg := sprintf("Image volume '%s' is not allowed.", [volume.name])
+}

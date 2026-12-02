@@ -17,7 +17,11 @@ from fastapi.responses import JSONResponse
 from starlette.responses import Response
 
 from sek8s.config import AdmissionConfig
-from sek8s.image_utils import is_digest_pinned_reference, strip_tag
+from sek8s.image_utils import (
+    extract_registry,
+    is_digest_pinned_reference,
+    pin_to_digest,
+)
 from sek8s.server import WebServer
 from sek8s.services.admission_models import (
     AdmissionResponseBody,
@@ -118,7 +122,9 @@ class AdmissionController:
     def _init_validators(self):
         """Initialize all configured validators."""
         self.validators.append(OPAValidator(self.config))
-        self.validators.append(RegistryValidator(self.config))
+        registry = RegistryValidator(self.config)
+        self.validators.append(registry)
+        self._registry_validator = registry
 
         cosign = CosignValidator(self.config)
         self.validators.append(cosign)
@@ -293,71 +299,58 @@ class AdmissionController:
             f"in namespace '{resource_attrs.get('namespace')}'"
         )
 
-    def build_image_pin_patches(self, request: dict) -> List[dict]:
-        """Build JSON Patch operations to pin whitelisted tag-only images to their verified digest.
+    async def build_image_pin_patches(self, request: dict) -> List[dict]:
+        """Build JSON Patch operations pinning a new Pod's images to their verified digest.
 
-        Returns an empty list when there is nothing to mutate (no cosign
-        validator, no whitelisted images, or no cached digest).
+        Applies at Pod CREATE only: controller templates (Deployment, Job, CronJob)
+        keep their tags, so each pod they create picks up the tag's current digest.
+        Covers containers and init containers. An image that does not verify, or
+        whose registry is not on the allow list, is left as written for the
+        validating webhook to reject.
         """
+        if (
+            request.get("kind", {}).get("kind") != "Pod"
+            or request.get("operation") != "CREATE"
+        ):
+            return []
 
-        obj = request.get("object", {})
-        patches: List[dict] = []
+        spec = (request.get("object") or {}).get("spec") or {}
+        targets = [
+            (f"/spec/{field}/{idx}/image", container.get("image", ""))
+            for field in ("containers", "initContainers")
+            for idx, container in enumerate(spec.get(field) or [])
+        ]
+        targets = [
+            (path, image)
+            for path, image in targets
+            if image
+            and not is_digest_pinned_reference(image)
+            and self._registry_validator.is_registry_allowed(extract_registry(image))
+        ]
+        if not targets:
+            return []
 
-        def _maybe_pin(containers: List[dict], json_prefix: str) -> None:
-            for idx, container in enumerate(containers):
-                image = container.get("image", "")
-                if not image or is_digest_pinned_reference(image):
-                    continue
-                digest = self._cosign_validator.get_pinned_digest(image)
-                if digest:
-                    image_no_tag = strip_tag(image)
-                    pinned = f"{image_no_tag}@{digest}"
-                    patches.append(
-                        {
-                            "op": "replace",
-                            "path": f"{json_prefix}/{idx}/image",
-                            "value": pinned,
-                        }
-                    )
-
-        spec = obj.get("spec", {})
-
-        # Direct pod spec
-        if "containers" in spec:
-            _maybe_pin(spec.get("containers", []), "/spec/containers")
-        if "initContainers" in spec:
-            _maybe_pin(spec.get("initContainers", []), "/spec/initContainers")
-
-        # Deployment / StatefulSet / DaemonSet / Job template
-        tpl_spec = spec.get("template", {}).get("spec", {})
-        if tpl_spec:
-            if "containers" in tpl_spec:
-                _maybe_pin(tpl_spec["containers"], "/spec/template/spec/containers")
-            if "initContainers" in tpl_spec:
-                _maybe_pin(
-                    tpl_spec["initContainers"], "/spec/template/spec/initContainers"
-                )
-
-        # CronJob extra nesting
-        jt_spec = (
-            spec.get("jobTemplate", {})
-            .get("spec", {})
-            .get("template", {})
-            .get("spec", {})
+        images = sorted({image for _, image in targets})
+        results = await asyncio.gather(
+            *(self._cosign_validator.resolve_pinned_digest(image) for image in images),
+            return_exceptions=True,
         )
-        if jt_spec:
-            if "containers" in jt_spec:
-                _maybe_pin(
-                    jt_spec["containers"],
-                    "/spec/jobTemplate/spec/template/spec/containers",
-                )
-            if "initContainers" in jt_spec:
-                _maybe_pin(
-                    jt_spec["initContainers"],
-                    "/spec/jobTemplate/spec/template/spec/initContainers",
-                )
+        digests: Dict[str, str] = {}
+        for image, result in zip(images, results):
+            if isinstance(result, BaseException):
+                logger.error("Digest pinning failed for %s: %s", image, result)
+            elif result:
+                digests[image] = result
 
-        return patches
+        return [
+            {
+                "op": "replace",
+                "path": path,
+                "value": pin_to_digest(image, digests[image]),
+            }
+            for path, image in targets
+            if image in digests
+        ]
 
 
 class AdmissionWebhookServer(WebServer):
@@ -414,8 +407,8 @@ class AdmissionWebhookServer(WebServer):
         """Handle mutation webhook requests.
 
         Currently applies:
-        - Image digest pinning for whitelisted images with a cached verified
-          digest (tag-only references are replaced with their digest).
+        - Image digest pinning at Pod CREATE: each tag-only image that requires
+          a signature is replaced with the digest cosign verified.
         - automountServiceAccountToken: false for all pods in chutes namespace
           (chute workloads have no reason to access the k8s API)
         """
@@ -427,7 +420,7 @@ class AdmissionWebhookServer(WebServer):
             operation = req.get("operation", "")
             kind = req.get("kind", {}).get("kind", "")
 
-            patches = self.controller.build_image_pin_patches(req)
+            patches = await self.controller.build_image_pin_patches(req)
 
             # automountServiceAccountToken is immutable on existing Pods.
             can_patch_sa_token = not (kind == "Pod" and operation != "CREATE")
