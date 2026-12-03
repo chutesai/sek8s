@@ -92,6 +92,17 @@
         state: stopped
       ignore_errors: yes
 
+    # Taken once every build step that edits the template has run. k3s-sync-containerd-assets.sh
+    # places it into the k3s data directory at boot.
+    - name: Keep the containerd config template with the image's containerd assets
+      ansible.builtin.copy:
+        src: /var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl
+        dest: /etc/chutes/containerd/config.toml.tmpl
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+
     - name: Clean k3s certificates and tokens
       ansible.builtin.file:
         path: "{{ item }}"

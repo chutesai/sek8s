@@ -1,9 +1,31 @@
 ### Added
 - `ansible/guest/runtime-images.txt` lists the upstream images the guest pulls at runtime, each
-  by tag and digest. `guest-tools/scripts/mirror-runtime-images.sh` copies each entry to a
-  mirror registry by digest and signs it there.
+  by tag and digest. `guest-tools/scripts/sign-runtime-images.sh` checks each tag still
+  resolves to the listed digest, then signs each digest into a separate signature repository;
+  the images are not copied.
+- Cosign registry config accepts `signature_repository`. When set, the admission controller
+  looks up that registry's signatures there (cosign's `COSIGN_REPOSITORY`); the image is still
+  resolved and pulled from its own registry.
 
 ### Changed
+- Images from `docker.io`, `gcr.io`, `nvcr.io`, `quay.io` and `registry.k8s.io` require a
+  signature by the Chutes cosign key, looked up in `cosign_signature_repository`
+  (`registry.chutes.ai/signatures`). With every registry now requiring a signature, a
+  pod from any of them is pinned at creation to the digest that was verified. The `parachutes`
+  entry is unchanged. The keyless `gcr.io/distroless` entry is removed; those images follow the
+  `gcr.io` rule.
+- cosign 2.6.3 → 3.1.6.
+- The sandbox (pause) image is set by digest, taken from `runtime-images.txt`, with
+  `--pause-image` and in the containerd config template. The build exports it to
+  `/etc/chutes/containerd/images/mirrored-pause.tar` (measured), so it is not pulled at
+  runtime.
+- New `k3s-sync-containerd-assets.sh`, run before `k3s-pre-start.sh` on every boot, places the
+  containerd config template and the image archives from `/etc/chutes/containerd/` into the k3s
+  data directory on the storage volume, where k3s imports the archives at start. It compares
+  by checksum, replaces copies that differ and removes archives the image does not ship, so a
+  volume first used with an earlier VM image picks them up on its first boot with this image.
+- New cluster-init step `97-prune-sandbox-images.sh` removes sandbox images other than the
+  configured one from the runtime's image store.
 - The mutating admission webhook's `timeoutSeconds` is `admission_webhook_timeout_seconds`
   (30) instead of 5, since it now runs cosign to pin pod images to their verified digest.
 - Admission policy refuses image volumes (`volumes[].image`) on pods and pod templates in every

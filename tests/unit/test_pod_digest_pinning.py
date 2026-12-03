@@ -454,7 +454,7 @@ async def test_cosign_client_remembers_the_last_line_of_a_failed_verify(
     key.write_text("pub")
     outcome = {"value": (False, "", "Error: x\nmain.go: no matching signatures\n")}
 
-    async def run(self, cmd, timeout=60.0):
+    async def run(self, cmd, timeout=60.0, env=None):
         return outcome["value"]
 
     monkeypatch.setattr(CosignClient, "_run_cosign", run)

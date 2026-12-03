@@ -2,8 +2,11 @@
   "registries": [
     {
       "registry": "docker.io",
-      "require_signature": false,
-      "verification_method": "disabled",
+      "require_signature": true,
+      "verification_method": "key",
+      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "rekor_url": "https://rekor.sigstore.dev",
+      "signature_repository": "{{ cosign_signature_repository }}",
       "organizations": {
         "parachutes": {
           "organization": "parachutes",
@@ -16,33 +19,35 @@
     },
     {
       "registry": "gcr.io",
-      "require_signature": false,
-      "verification_method": "disabled",
-      "organizations": {
-        "distroless": {
-          "organization": "distroless",
-          "require_signature": true,
-          "verification_method": "keyless",
-          "keyless_identity_regex": "^https://github.com/GoogleContainerTools/distroless/.*",
-          "keyless_issuer": "https://token.actions.githubusercontent.com",
-          "rekor_url": "https://rekor.sigstore.dev"
-        }
-      }
+      "require_signature": true,
+      "verification_method": "key",
+      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "rekor_url": "https://rekor.sigstore.dev",
+      "signature_repository": "{{ cosign_signature_repository }}"
     },
     {
       "registry": "registry.k8s.io",
-      "require_signature": false,
-      "verification_method": "disabled"
+      "require_signature": true,
+      "verification_method": "key",
+      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "rekor_url": "https://rekor.sigstore.dev",
+      "signature_repository": "{{ cosign_signature_repository }}"
     },
     {
       "registry": "nvcr.io",
-      "require_signature": false,
-      "verification_method": "disabled"
+      "require_signature": true,
+      "verification_method": "key",
+      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "rekor_url": "https://rekor.sigstore.dev",
+      "signature_repository": "{{ cosign_signature_repository }}"
     },
     {
       "registry": "quay.io",
-      "require_signature": false,
-      "verification_method": "disabled"
+      "require_signature": true,
+      "verification_method": "key",
+      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "rekor_url": "https://rekor.sigstore.dev",
+      "signature_repository": "{{ cosign_signature_repository }}"
     },
     {
       "registry": "registry.chutes.ai",

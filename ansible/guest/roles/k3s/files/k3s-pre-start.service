@@ -9,6 +9,7 @@ Wants=config-manager.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+ExecStartPre=/usr/local/bin/k3s-sync-containerd-assets.sh
 ExecStart=/usr/local/bin/k3s-pre-start.sh
 StandardOutput=journal+console
 StandardError=journal+console

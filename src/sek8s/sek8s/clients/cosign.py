@@ -34,6 +34,13 @@ _MTLS_CLIENT_CERT = Path(os.environ.get("SEK8S_MTLS_CLIENT_CERT", MTLS_CLIENT_CE
 _MTLS_CLIENT_KEY = Path(os.environ.get("SEK8S_MTLS_CLIENT_KEY", MTLS_CLIENT_KEY))
 
 
+def _cosign_env(config: CosignVerificationConfig) -> dict[str, str]:
+    """Environment for one cosign run; names the signature repository when configured."""
+    if config.signature_repository:
+        return {**_COSIGN_ENV, "COSIGN_REPOSITORY": config.signature_repository}
+    return _COSIGN_ENV
+
+
 def _registry_mtls_args() -> list[str]:
     """`--registry-client-cert/key` flags for registry.chutes.ai mTLS, when the leaf exists."""
     if _MTLS_CLIENT_CERT.exists() and _MTLS_CLIENT_KEY.exists():
@@ -144,7 +151,9 @@ class CosignClient:
         cmd.extend(_registry_mtls_args())
         cmd.append(image)
 
-        success, stdout, stderr = await self._run_cosign(cmd, timeout=timeout)
+        success, stdout, stderr = await self._run_cosign(
+            cmd, timeout=timeout, env=_cosign_env(config)
+        )
         if not success:
             logger.warning("Cosign verify failed for %s: %s", image, stderr)
             self._record(image, stderr)
@@ -179,7 +188,9 @@ class CosignClient:
             cmd.extend(["--fulcio-url", config.fulcio_url])
         cmd.extend(_registry_mtls_args())
 
-        success, stdout, stderr = await self._run_cosign(cmd, timeout=timeout)
+        success, stdout, stderr = await self._run_cosign(
+            cmd, timeout=timeout, env=_cosign_env(config)
+        )
         self._record(image, None if success else stderr)
         if success:
             try:
@@ -211,6 +222,7 @@ class CosignClient:
         self,
         cmd: list[str],
         timeout: float = 60.0,
+        env: Optional[dict[str, str]] = None,
     ) -> tuple[bool, str, str]:
         """Run cosign command. Returns (success, stdout, stderr).
         Raises CosignRateLimitError or CosignVerificationUnavailableError when detected.
@@ -220,7 +232,7 @@ class CosignClient:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=_COSIGN_ENV,
+                env=env or _COSIGN_ENV,
             )
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
                 process.communicate(), timeout=timeout

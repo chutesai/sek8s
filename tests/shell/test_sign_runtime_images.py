@@ -1,0 +1,138 @@
+"""Tests for guest-tools/scripts/sign-runtime-images.sh, driven with stub crane/cosign."""
+
+import re
+
+from conftest import REPO
+
+SCRIPT = "guest-tools/scripts/sign-runtime-images.sh"
+
+DIGEST_A = "sha256:" + "a" * 64
+DIGEST_B = "sha256:" + "b" * 64
+LIST = (
+    "# comment\n\n"
+    f"docker.io/rancher/mirrored-pause:3.6@{DIGEST_A}\n"
+    f"nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3@{DIGEST_B}  # trailing comment\n"
+)
+
+# `crane digest <ref>` answers from CRANE_<name>; cosign records its repository and arguments.
+STUB_CRANE = """
+echo "crane $*" >> "$TOOL_RECORD"
+[ "$1" = "digest" ] || exit 0
+[ -n "${CRANE_FAIL:-}" ] && exit 1
+case "$2" in
+  *mirrored-pause*) echo "${CRANE_PAUSE:-sha256:%s}" ;;
+  *) echo "sha256:%s" ;;
+esac
+""" % (
+    "a" * 64,
+    "b" * 64,
+)
+STUB_COSIGN = 'echo "cosign[${COSIGN_REPOSITORY:-}] $*" >> "$TOOL_RECORD"\nexit 0\n'
+
+
+def _setup(shell, list_text=LIST, **extra):
+    images = shell.tmp / "images.txt"
+    images.write_text(list_text)
+    record = shell.tmp / "tools.txt"
+    record.write_text("")
+    shell.stub("crane", STUB_CRANE)
+    shell.stub("cosign", STUB_COSIGN)
+    env = {
+        "RUNTIME_IMAGES_LIST": str(images),
+        "SIGNATURE_REPOSITORY": "sigs.example.test/signatures",
+        "COSIGN_PRIVATE_KEY": "/keys/cosign.key",
+        "TOOL_RECORD": str(record),
+        **extra,
+    }
+    return record, env
+
+
+def test_every_tag_is_resolved_then_each_digest_is_signed_into_the_repository(shell):
+    record, env = _setup(shell)
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 0, result.stderr
+    assert record.read_text().splitlines() == [
+        "crane digest docker.io/rancher/mirrored-pause:3.6",
+        "crane digest nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3",
+        "cosign[sigs.example.test/signatures] sign --yes --key /keys/cosign.key"
+        f" -a org=chutes.ai docker.io/rancher/mirrored-pause@{DIGEST_A}",
+        "cosign[sigs.example.test/signatures] sign --yes --key /keys/cosign.key"
+        f" -a org=chutes.ai nvcr.io/nvidia/k8s/dcgm-exporter@{DIGEST_B}",
+    ]
+    assert "2 images processed" in result.stdout
+
+
+def test_no_image_is_copied(shell):
+    record, env = _setup(shell)
+    shell.run(SCRIPT, env=env)
+    assert "crane copy" not in record.read_text()
+
+
+def test_dry_run_resolves_tags_and_signs_nothing(shell):
+    record, env = _setup(shell, DRY_RUN="1", COSIGN_PRIVATE_KEY="")
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 0, result.stderr
+    assert "cosign" not in record.read_text()
+    assert record.read_text().count("crane digest") == 2
+    assert (
+        f"docker.io/rancher/mirrored-pause@{DIGEST_A} -> sigs.example.test"
+        in result.stdout
+    )
+
+
+def test_a_tag_that_no_longer_matches_the_list_stops_before_any_signature(shell):
+    record, env = _setup(shell, CRANE_PAUSE="sha256:" + "c" * 64)
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 1
+    assert "changed: docker.io/rancher/mirrored-pause:3.6" in result.stderr
+    assert "1 entries differ" in result.stderr
+    assert "cosign" not in record.read_text()
+
+
+def test_an_unresolvable_tag_stops_before_any_signature(shell):
+    record, env = _setup(shell, CRANE_FAIL="1")
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 1
+    assert "cannot resolve" in result.stderr
+    assert "cosign" not in record.read_text()
+
+
+def test_malformed_entry_stops_before_any_lookup(shell):
+    record, env = _setup(shell, LIST + "docker.io/rancher/klipper-lb:v0.4.13\n")
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 1
+    assert "malformed entry" in result.stderr
+    assert record.read_text() == ""
+
+
+def test_missing_signature_repository_is_refused(shell):
+    _, env = _setup(shell, SIGNATURE_REPOSITORY="")
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 1
+    assert "SIGNATURE_REPOSITORY is required" in result.stderr
+
+
+def test_missing_signing_key_is_refused(shell):
+    record, env = _setup(shell, COSIGN_PRIVATE_KEY="")
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 1
+    assert "COSIGN_PRIVATE_KEY is required" in result.stderr
+    assert record.read_text() == ""
+
+
+def test_empty_list_is_refused(shell):
+    _, env = _setup(shell, "# nothing\n")
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 1
+    assert "no entries" in result.stderr
+
+
+def test_repository_list_is_well_formed():
+    entry = re.compile(r"^[^/\s]+/[^:@\s]+:[^:@\s]+@sha256:[0-9a-f]{64}$")
+    lines = [
+        line.strip()
+        for line in (REPO / "ansible/guest/runtime-images.txt").read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert lines and all(entry.match(line) for line in lines)
+    assert len(lines) == len(set(lines))

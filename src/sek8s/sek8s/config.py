@@ -300,6 +300,11 @@ class CosignVerificationConfig(BaseSettings):
     rekor_url: str = "https://rekor.sigstore.dev"
     fulcio_url: str = "https://fulcio.sigstore.dev"
 
+    # Repository holding the signatures for this registry's images, when they are
+    # not stored beside the image (cosign's COSIGN_REPOSITORY). The image itself is
+    # still resolved and pulled from its own registry.
+    signature_repository: Optional[str] = None
+
     model_config = SettingsConfigDict(case_sensitive=False)
 
 

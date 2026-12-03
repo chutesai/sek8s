@@ -4,13 +4,12 @@
 opa_version: "1.15.2"
 
 # cosign version — pinned for deterministic builds (fetching 'latest' at build time is non-deterministic).
-# v2.6.3 is the last v2 security patch (fixes CVE-2026-39395). Project uses 'cosign verify --key'
-# which is stable across v2 and v3; staying on v2 avoids any v3 bundle-format changes.
-cosign_version: "2.6.3"
+# The guest only runs 'cosign verify' (keyed and keyless), which reads signatures made by v2 and v3.
+cosign_version: "3.1.6"
 # SHA-256 of each download at the versions above (amd64), from the projects' published checksum
 # files; bump them together.
 opa_sha256: "a9d9481e463e7af8cb1a2cd7c3deb764f0327b3281c54e632546c2f425fc0824"
-cosign_sha256: "3c5ca64d02d9af45586bdca78cf85ce138881c1a60450871f0438e50070b6e4b"
+cosign_sha256: "ad32dc7a46ca449109a07180d2d0f44b1b462dce82b09337f626c0afca87601c"
 opa_log_level: "info"
 # Per-decision logging (full AdmissionReview input → journal). OFF in prod: it is
 # high-volume noise that evicts the boot/attestation history from the journal window,
@@ -28,6 +27,9 @@ cache_enabled: true
 cache_ttl: 300
 debug_mode: false
 metrics_enabled: true
+# Where signatures for images from docker.io, gcr.io, nvcr.io, quay.io and registry.k8s.io are
+# held. Those images are pulled from their own registries; only the signature lookup goes here.
+cosign_signature_repository: registry.chutes.ai/signatures
 # Registry allowlist
 allowed_registries:
   - docker.io

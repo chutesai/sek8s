@@ -29,4 +29,4 @@ RestartSec=5s
 ExecStartPre=-/sbin/modprobe br_netfilter
 ExecStartPre=-/sbin/modprobe overlay
 ExecStartPre=/usr/bin/install -d -m 0755 -o root -g root {{ k3s_server_location }}
-ExecStart=/usr/local/bin/k3s server --data-dir {{ k3s_server_location }} {{ k3s_extra_server_args }}
+ExecStart=/usr/local/bin/k3s server --data-dir {{ k3s_server_location }} --pause-image {{ k3s_pause_image }} {{ k3s_extra_server_args }}

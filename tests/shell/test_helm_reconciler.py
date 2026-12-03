@@ -12,9 +12,7 @@ import hashlib
 
 SCRIPT = "ansible/guest/roles/k3s/files/cluster-init/04-helm-chart-upgrade.sh"
 
-CONF = (
-    'RELEASE="testchart"\nNAMESPACE="testns"\nCHART="{archive}"\nVERSION="1.2.3"\n'
-)
+CONF = 'RELEASE="testchart"\nNAMESPACE="testns"\nCHART="{archive}"\nVERSION="1.2.3"\n'
 REPO_CONF = (
     'RELEASE="testchart"\nNAMESPACE="testns"\nCHART="repo/testchart"\nVERSION="1.2.3"\n'
     'REPO_NAME="repo"\nREPO_URL="https://charts.example.test"\nVERIFY="true"\n'
