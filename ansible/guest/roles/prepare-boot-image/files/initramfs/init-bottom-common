@@ -32,6 +32,7 @@ HOTKEY=""
 K3S_ENCRYPTION_KEY=""      # prod: from the /provision response; debug: static (set by entry)
 STORAGE_LABEL="${STORAGE_LABEL:-storage}"
 CACHE_LABEL="${CACHE_LABEL:-tdx-cache}"
+QUOTE_NONCE_FILE="/run/chutes/luks-quote-nonce"   # written at boot attestation (init-premount)
 PROVISION_RESPONSE="/tmp/luks_response"   # written by provision_request; parsed by prod entry
 
 # ── Hook defaults (entry scripts override) ────────────────────────────────────
@@ -67,7 +68,16 @@ load_vm_data() {
 #   quote (RTMR3 extended by rootfs-measure before this runs) bound to the boot's
 #   luks-quote-nonce + cert-hash, adds the miner-hotkey proof header (hotkey_sign), POSTs,
 #   and leaves the response at $PROVISION_RESPONSE for the caller to parse. Returns 0 on 200/201.
+#   The nonce is initramfs-only boot state: its file is removed once the call returns, whatever
+#   the outcome.
 provision_request() {
+    local rc=0
+    _provision_post "$@" || rc=$?
+    rm -f "$QUOTE_NONCE_FILE"
+    return "$rc"
+}
+
+_provision_post() {
     local volumes_json="$1"
 
     if [ -z "$TDX_BASE_URL" ]; then
@@ -84,7 +94,7 @@ provision_request() {
     # Single-use nonce issued at boot attestation; bound into REPORTDATA and sent as
     # X-Quote-Nonce so the API can validate/consume it without decoding the quote.
     local quote_nonce
-    quote_nonce=$(cat /run/chutes/luks-quote-nonce 2>/dev/null | tr -d '\n')
+    quote_nonce=$(cat "$QUOTE_NONCE_FILE" 2>/dev/null | tr -d '\n')
     if [ -z "$quote_nonce" ]; then
         log_failure_msg "luks-quote-nonce not found — boot attestation did not provide it"
         return 1

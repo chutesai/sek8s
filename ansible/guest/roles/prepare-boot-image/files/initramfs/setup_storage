@@ -59,7 +59,7 @@ clear_sensitive_data() {
     # here — setup_vm_tls owns its lifecycle and deletes ca.key before pivot_root.
     rm -f /tmp/storage_response /tmp/luks_response /tmp/luks_key_cur \
           /tmp/luks_key_nxt /tmp/luks_key_fb /tmp/luks_key_old \
-          /run/chutes/cert-hash
+          /run/chutes/cert-hash /run/chutes/luks-quote-nonce
 
     # If script exits without success flag, shutdown the VM
     if [ "$SUCCESS_FLAG" -ne 1 ]; then

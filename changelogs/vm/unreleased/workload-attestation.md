@@ -8,6 +8,8 @@
   resolved and pulled from its own registry.
 
 ### Changed
+- Clear initramfs-only boot state before switching to the real root: the provision nonce file
+  is removed once the `/provision` call returns, and by the storage and VM TLS exit handlers.
 - Images from `docker.io`, `gcr.io`, `nvcr.io`, `quay.io` and `registry.k8s.io` require a
   signature by the Chutes cosign key, looked up in `cosign_signature_repository`
   (`registry.chutes.ai/signatures`). With every registry now requiring a signature, a

@@ -43,10 +43,12 @@ CA_DIR="/run/chutes/vm-root-ca"
 # ── Cleanup on any exit ───────────────────────────────────────────────────────
 #
 # Ensures ca.key is never left on tmpfs if the script exits early for any
-# reason (failure, signal).  Also removes scratch CSR/config files.
+# reason (failure, signal).  Also removes scratch CSR/config files, and the
+# provision nonce: this is the last init-bottom step to use initramfs-only
+# boot state, so nothing of it is left when the real root takes over.
 
 cleanup() {
-    rm -f "${CA_DIR}/ca.key" "${CA_DIR}/ca.srl" \
+    rm -f "${CA_DIR}/ca.key" "${CA_DIR}/ca.srl" /run/chutes/luks-quote-nonce \
           /tmp/proxy_server.cnf /tmp/proxy_server.csr \
           /tmp/registry_client.csr /tmp/registry_client_ext.cnf
 }
