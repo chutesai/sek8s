@@ -10,8 +10,8 @@ DIGEST_A = "sha256:" + "a" * 64
 DIGEST_B = "sha256:" + "b" * 64
 LIST = (
     "# comment\n\n"
-    f"docker.io/rancher/mirrored-pause:3.6@{DIGEST_A}\n"
-    f"nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3@{DIGEST_B}  # trailing comment\n"
+    "docker.io/rancher/local-path-provisioner:v0.0.35\n"
+    "nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3  # trailing comment\n"
 )
 
 # `crane digest <ref>` answers from CRANE_<name>; cosign records its repository and arguments.
@@ -20,7 +20,7 @@ echo "crane $*" >> "$TOOL_RECORD"
 [ "$1" = "digest" ] || exit 0
 [ -n "${CRANE_FAIL:-}" ] && exit 1
 case "$2" in
-  *mirrored-pause*) echo "${CRANE_PAUSE:-sha256:%s}" ;;
+  *local-path-provisioner*) echo "${CRANE_FIRST:-sha256:%s}" ;;
   *) echo "sha256:%s" ;;
 esac
 """ % (
@@ -52,10 +52,10 @@ def test_every_tag_is_resolved_then_each_digest_is_signed_into_the_repository(sh
     result = shell.run(SCRIPT, env=env)
     assert result.returncode == 0, result.stderr
     assert record.read_text().splitlines() == [
-        "crane digest docker.io/rancher/mirrored-pause:3.6",
+        "crane digest docker.io/rancher/local-path-provisioner:v0.0.35",
         "crane digest nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3",
         "cosign[sigs.example.test/signatures] sign --yes --key /keys/cosign.key"
-        f" -a org=chutes.ai docker.io/rancher/mirrored-pause@{DIGEST_A}",
+        f" -a org=chutes.ai docker.io/rancher/local-path-provisioner@{DIGEST_A}",
         "cosign[sigs.example.test/signatures] sign --yes --key /keys/cosign.key"
         f" -a org=chutes.ai nvcr.io/nvidia/k8s/dcgm-exporter@{DIGEST_B}",
     ]
@@ -75,17 +75,27 @@ def test_dry_run_resolves_tags_and_signs_nothing(shell):
     assert "cosign" not in record.read_text()
     assert record.read_text().count("crane digest") == 2
     assert (
-        f"docker.io/rancher/mirrored-pause@{DIGEST_A} -> sigs.example.test"
+        f"docker.io/rancher/local-path-provisioner:v0.0.35 = {DIGEST_A} -> sigs.example.test"
         in result.stdout
     )
 
 
-def test_a_tag_that_no_longer_matches_the_list_stops_before_any_signature(shell):
-    record, env = _setup(shell, CRANE_PAUSE="sha256:" + "c" * 64)
+def test_a_tag_that_moved_is_signed_at_the_digest_it_now_names(shell):
+    moved = "sha256:" + "c" * 64
+    record, env = _setup(shell, CRANE_FIRST=moved)
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 0, result.stderr
+    assert f"docker.io/rancher/local-path-provisioner@{moved}" in record.read_text()
+    assert (
+        f"docker.io/rancher/local-path-provisioner:v0.0.35 = {moved}" in result.stdout
+    )
+
+
+def test_a_reply_that_is_not_a_digest_stops_before_any_signature(shell):
+    record, env = _setup(shell, CRANE_FIRST="not-a-digest")
     result = shell.run(SCRIPT, env=env)
     assert result.returncode == 1
-    assert "changed: docker.io/rancher/mirrored-pause:3.6" in result.stderr
-    assert "1 entries differ" in result.stderr
+    assert "unexpected digest" in result.stderr
     assert "cosign" not in record.read_text()
 
 
@@ -98,7 +108,9 @@ def test_an_unresolvable_tag_stops_before_any_signature(shell):
 
 
 def test_malformed_entry_stops_before_any_lookup(shell):
-    record, env = _setup(shell, LIST + "docker.io/rancher/klipper-lb:v0.4.13\n")
+    record, env = _setup(
+        shell, LIST + f"docker.io/rancher/klipper-lb:v0.4.13@{DIGEST_A}\n"
+    )
     result = shell.run(SCRIPT, env=env)
     assert result.returncode == 1
     assert "malformed entry" in result.stderr
@@ -128,7 +140,7 @@ def test_empty_list_is_refused(shell):
 
 
 def test_repository_list_is_well_formed():
-    entry = re.compile(r"^[^/\s]+/[^:@\s]+:[^:@\s]+@sha256:[0-9a-f]{64}$")
+    entry = re.compile(r"^[^/\s]+/[^:@\s]+:[^:@\s]+$")
     lines = [
         line.strip()
         for line in (REPO / "ansible/guest/runtime-images.txt").read_text().splitlines()

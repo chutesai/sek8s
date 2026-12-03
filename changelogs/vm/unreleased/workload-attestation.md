@@ -1,8 +1,7 @@
 ### Added
-- `ansible/guest/runtime-images.txt` lists the upstream images the guest pulls at runtime, each
-  by tag and digest. `guest-tools/scripts/sign-runtime-images.sh` checks each tag still
-  resolves to the listed digest, then signs each digest into a separate signature repository;
-  the images are not copied.
+- `ansible/guest/runtime-images.txt` lists the upstream images the guest pulls at runtime, by
+  tag. `guest-tools/scripts/sign-runtime-images.sh` resolves each tag and signs the digest it
+  names into a separate signature repository; the images are not copied.
 - Cosign registry config accepts `signature_repository`. When set, the admission controller
   looks up that registry's signatures there (cosign's `COSIGN_REPOSITORY`); the image is still
   resolved and pulled from its own registry.
@@ -17,7 +16,7 @@
   entry is unchanged. The keyless `gcr.io/distroless` entry is removed; those images follow the
   `gcr.io` rule.
 - cosign 2.6.3 → 3.1.6.
-- The sandbox (pause) image is set by digest, taken from `runtime-images.txt`, with
+- The sandbox (pause) image is set by digest (`k3s_pause_image`), with
   `--pause-image` and in the containerd config template. The build exports it to
   `/etc/chutes/containerd/images/mirrored-pause.tar` (measured), so it is not pulled at
   runtime.

@@ -1,0 +1,25 @@
+# Upstream images the guest pulls at runtime: one `<registry>/<repository>:<tag>` per line.
+# guest-tools/scripts/sign-runtime-images.sh resolves each tag and signs the digest it gets; the
+# signatures are held in a separate repository and the images stay at their own registries.
+# Re-run it after changing a tag here, or when a tag has moved at its registry.
+
+# k3s v1.35.4+k3s1 system images
+docker.io/rancher/local-path-provisioner:v0.0.35
+docker.io/rancher/mirrored-coredns-coredns:1.14.2
+docker.io/rancher/mirrored-metrics-server:v0.8.1
+
+# GPU Operator chart v26.3.2
+nvcr.io/nvidia/gpu-operator:v26.3.2
+registry.k8s.io/nfd/node-feature-discovery:v0.18.3
+nvcr.io/nvidia/k8s-device-plugin:v0.19.2
+nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3-4.8.2-distroless
+nvcr.io/nvidia/cloud-native/k8s-mig-manager:v0.14.2
+nvcr.io/nvidia/cloud-native/k8s-cc-manager:v0.4.0
+
+# Prometheus chart 29.12.0
+quay.io/prometheus/prometheus:v3.12.0
+quay.io/prometheus/alertmanager:v0.33.0
+quay.io/prometheus/node-exporter:v1.11.1
+quay.io/prometheus/pushgateway:v1.11.3
+quay.io/prometheus-operator/prometheus-config-reloader:v0.91.0
+registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.19.1

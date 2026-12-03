@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Sign every image in ansible/guest/runtime-images.txt by digest, storing the signatures in a
-# separate repository. The images are not copied; guests pull them from their own registries
+# Sign every image in ansible/guest/runtime-images.txt, storing the signatures in a separate
+# repository. Each tag is resolved at its registry and the digest it currently names is signed. The images are not copied; guests pull them from their own registries
 # and the admission controller looks the signature up in that repository.
 # Uses the caller's existing registry login and signing key.
 #
@@ -11,10 +11,10 @@
 #   SIGNATURE_REPOSITORY  repository the signatures are pushed to (required)
 #   COSIGN_PRIVATE_KEY    signing key passed to `cosign sign --key` (required unless DRY_RUN=1)
 #   RUNTIME_IMAGES_LIST   image list (default: ansible/guest/runtime-images.txt)
-#   DRY_RUN=1             check the list against the registries and print the plan; sign nothing
+#   DRY_RUN=1             resolve the tags and print the plan; sign nothing
 #
-# Each entry is `<registry>/<repository>:<tag>@sha256:<digest>`. Before anything is signed,
-# every tag is resolved at its registry and must still be the listed digest.
+# Each entry is `<registry>/<repository>:<tag>`. Every tag is resolved before anything is signed,
+# and the output lists the digest signed for each one.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,7 +22,8 @@ LIST="${RUNTIME_IMAGES_LIST:-${REPO_ROOT}/ansible/guest/runtime-images.txt}"
 SIGNATURES="${SIGNATURE_REPOSITORY:-}"
 DRY_RUN="${DRY_RUN:-0}"
 
-ENTRY_RE='^([^/]+)/([^:@]+):([^:@]+)@(sha256:[0-9a-f]{64})$'
+ENTRY_RE='^([^/]+)/([^:@]+):([^:@]+)$'
+DIGEST_RE='^sha256:[0-9a-f]{64}$'
 
 die() {
     echo "error: $*" >&2
@@ -47,24 +48,18 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 done <"$LIST"
 [[ ${#entries[@]} -gt 0 ]] || die "no entries in $LIST"
 
-# Resolve every tag first so a list that no longer matches a registry signs nothing.
-changed=0
+# Resolve every tag first so a list with an unresolvable entry signs nothing.
+digests=()
 for entry in "${entries[@]}"; do
-    [[ "$entry" =~ $ENTRY_RE ]]
-    name="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
-    tag="${BASH_REMATCH[3]}" digest="${BASH_REMATCH[4]}"
-    current="$(crane digest "${name}:${tag}")" || die "cannot resolve ${name}:${tag}"
-    if [[ "$current" != "$digest" ]]; then
-        echo "changed: ${name}:${tag} is ${current}, list has ${digest}" >&2
-        changed=$((changed + 1))
-    fi
+    digest="$(crane digest "$entry")" || die "cannot resolve ${entry}"
+    [[ "$digest" =~ $DIGEST_RE ]] || die "unexpected digest for ${entry}: ${digest}"
+    digests+=("$digest")
 done
-[[ "$changed" -eq 0 ]] || die "${changed} entries differ from their registry; update the list"
 
-for entry in "${entries[@]}"; do
-    [[ "$entry" =~ $ENTRY_RE ]]
-    image="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}@${BASH_REMATCH[4]}"
-    echo "${image} -> ${SIGNATURES}"
+for i in "${!entries[@]}"; do
+    entry="${entries[$i]}"
+    image="${entry%:*}@${digests[$i]}"
+    echo "${entry} = ${digests[$i]} -> ${SIGNATURES}"
     [[ "$DRY_RUN" == "1" ]] && continue
     COSIGN_REPOSITORY="$SIGNATURES" cosign sign --yes --key "$COSIGN_PRIVATE_KEY" \
         -a "org=chutes.ai" "$image"

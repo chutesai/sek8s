@@ -8,16 +8,12 @@ helm_sha256: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea # 
 k3s_install_sha256: 8598e002e61d658fed7b7542fc6d2c66d8da6eae69e088830105d2ee1ffb6d91
 k3s_sha256: 080498ece50acdaf23fe5d736f41c616e276a89a4e5605a3f274f39b0fcee85b
 k3s_server_location: /var/lib/rancher/k3s
-# The sandbox image, taken from the runtime image list. The runtime starts it itself, so it is
+# The sandbox image for k3s_version; bump them together. The runtime starts it itself, so it is
 # not seen by the admission controller: it is referenced by digest and shipped in the image as an
 # archive k3s imports at start, so it is never pulled at runtime. k3s-sync-containerd-assets.sh
 # places the archive and the containerd config template into the k3s data directory at boot.
-k3s_runtime_images_file: "{{ playbook_dir }}/../runtime-images.txt"
-k3s_pause_image_entry: >-
-  {{ lookup('ansible.builtin.file', k3s_runtime_images_file).splitlines()
-     | select('match', '^docker\.io/rancher/mirrored-pause:') | first }}
-k3s_pause_image: "{{ k3s_pause_image_entry | regex_replace(':[^:@/]+@', '@') }}"
-k3s_pause_image_tag: "{{ k3s_pause_image_entry | regex_replace('@.*$', '') }}"
+k3s_pause_image_tag: docker.io/rancher/mirrored-pause:3.6
+k3s_pause_image: docker.io/rancher/mirrored-pause@sha256:74c4244427b7312c5b901fe0f67cbc53683d06f4f24c6faee65d4182bf0fa893
 k3s_containerd_assets_dir: /etc/chutes/containerd
 k3s_pause_image_archive: "{{ k3s_containerd_assets_dir }}/images/mirrored-pause.tar"
 # Helm paths for post-start (must match setup_chutes.yml).
