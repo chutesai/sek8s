@@ -2,7 +2,7 @@
 # Source of truth — git-tracked and measured into RTMR3. This is the spec that
 # reconciles the NodePort onto nodes whose persisted k3s storage predates it.
 # CHART is the archive baked into the image, so the reconcile fetches nothing.
-# Values live in values/prometheus.yaml (auto-loaded via -f). VERSION is pinned from
+# Values live in values/20-prometheus.yaml (auto-loaded via -f). VERSION is pinned from
 # prometheus_chart_version (required — never "latest" — so the measured spec is
 # reproducible/auditable). Every chart is fatal (see reconciler header): determinism
 # of the attested node takes precedence — a node either converges to the measured

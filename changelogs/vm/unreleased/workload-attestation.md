@@ -7,6 +7,21 @@
   resolved and pulled from its own registry.
 
 ### Changed
+- Each VM generates its own cluster identity on first boot instead of inheriting build-time
+  cluster state. The image build removes the k3s datastore, tokens and credential files
+  (`server/db`, `server/cred`, `server/token`, `server/agent-token`, `server/node-token`)
+  and the node password (`/etc/rancher/node/password`) along with `server/tls`, and `setup-storage-bind-mounts.sh` no longer places a token.
+- New cluster-init step `02-helm-chart-install.sh` installs the measured charts from their
+  baked archives on a storage volume with no `charts-installed` marker, in spec file-name
+  order (`10-gpu-operator`, `20-prometheus`, `30-chutes-miner-gpu`; the reconcile follows the
+  same order), with the same archive-only, pinned-version, `VERIFY` and fail-closed rules
+  as the reconcile. New `02-chart-values.sh` runs first and
+  generates the values that only exist at boot: a chart ships a generator in
+  `/etc/chutes/charts/values.d/<spec name>.sh` (measured) and the install passes its output
+  with `-f`. The Chutes chart's generator supplies the miner credentials from the config
+  volume. `04-helm-chart-upgrade.sh` is unchanged.
+- `chutes_gpu_values` is written to `/etc/chutes/charts/values/30-chutes-miner-gpu.yaml`
+  (measured) so the first-boot install and the reconcile use the same values.
 - Clear initramfs-only boot state before switching to the real root: the provision nonce file
   is removed once the `/provision` call returns, and by the storage and VM TLS exit handlers.
 - Images from `docker.io`, `gcr.io`, `nvcr.io`, `quay.io` and `registry.k8s.io` require a

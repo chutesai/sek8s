@@ -30,7 +30,7 @@
 - name: Install GPU operator values file
   ansible.builtin.copy:
     src: charts/values/gpu-operator.yaml
-    dest: /etc/chutes/charts/values/gpu-operator.yaml
+    dest: /etc/chutes/charts/values/10-gpu-operator.yaml
     owner: root
     group: root
     mode: '0644'
@@ -43,7 +43,7 @@
     helm upgrade --install gpu-operator
     {{ chart_archive_dir }}/gpu-operator-{{ gpu_operator_chart_version }}.tgz
     --namespace gpu-operator
-    --values /etc/chutes/charts/values/gpu-operator.yaml
+    --values /etc/chutes/charts/values/10-gpu-operator.yaml
     --create-namespace
     --kubeconfig=/etc/rancher/k3s/k3s.yaml
   environment:
@@ -65,10 +65,12 @@
 # Single source of truth for the GPU operator, reconciled at boot by
 # 04-helm-chart-upgrade.sh and measured into RTMR3. Replaces the old
 # chart-versions marker + chart-configs entry + chart-upgrade-overrides script.
+# Chart specs are installed and reconciled in file-name order, so the numeric prefix is the
+# order: this chart and Prometheus create the namespaces the Chutes chart uses.
 - name: Install GPU operator chart spec
   ansible.builtin.template:
     src: charts/gpu-operator.conf.j2
-    dest: /etc/chutes/charts/gpu-operator.conf
+    dest: /etc/chutes/charts/10-gpu-operator.conf
     owner: root
     group: root
     mode: '0644'

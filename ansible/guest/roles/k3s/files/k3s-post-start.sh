@@ -48,6 +48,7 @@ fail_terminal() {
 # without a map entry nothing is staged at all.
 declare -A INIT_SCRIPT_STAGED_FILES=(
     ["00-reencrypt-secrets.sh"]="/run/chutes/k3s-encryption-config.yaml"
+    ["02-helm-chart-install.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
     ["03-k3s-validator-auth.sh"]="/run/chutes/validator-ss58"
     ["04-helm-chart-upgrade.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
 )

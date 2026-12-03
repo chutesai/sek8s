@@ -29,7 +29,7 @@
     - name: Install Prometheus values file
       ansible.builtin.copy:
         src: charts/values/prometheus.yaml
-        dest: /etc/chutes/charts/values/prometheus.yaml
+        dest: /etc/chutes/charts/values/20-prometheus.yaml
         owner: root
         group: root
         mode: '0644'
@@ -42,7 +42,7 @@
           {{ chart_archive_dir }}/prometheus-{{ prometheus_chart_version }}.tgz \
           --namespace monitoring \
           --create-namespace \
-          --values /etc/chutes/charts/values/prometheus.yaml \
+          --values /etc/chutes/charts/values/20-prometheus.yaml \
           --kubeconfig=/etc/rancher/k3s/k3s.yaml
 
     # Single source of truth for Prometheus, reconciled at boot by
@@ -60,7 +60,7 @@
     - name: Install Prometheus chart spec
       ansible.builtin.template:
         src: charts/prometheus.conf.j2
-        dest: /etc/chutes/charts/prometheus.conf
+        dest: /etc/chutes/charts/20-prometheus.conf
         owner: root
         group: root
         mode: '0644'

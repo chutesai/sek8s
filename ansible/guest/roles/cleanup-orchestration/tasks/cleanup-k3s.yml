@@ -103,14 +103,21 @@
         group: root
         mode: "0644"
 
-    - name: Clean k3s certificates and tokens
+    # The image carries no cluster state: each VM creates its own datastore, certificate
+    # authorities and tokens on first boot, and 02-helm-chart-install.sh installs the charts.
+    - name: Clean k3s datastore, certificates and tokens
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
       loop:
+        - /var/lib/rancher/k3s/server/db
         - /var/lib/rancher/k3s/server/tls
+        - /var/lib/rancher/k3s/server/cred
+        - /var/lib/rancher/k3s/server/token
+        - /var/lib/rancher/k3s/server/agent-token
         - /var/lib/rancher/k3s/server/node-token
-        - /var/lib/rancher/k3s/server/cred/node-passwd
+        # k3s writes a new node password when this is absent.
+        - /etc/rancher/node/password
         - /etc/rancher/k3s/k3s.yaml
         - /root/.kube/config
 

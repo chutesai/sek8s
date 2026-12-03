@@ -67,10 +67,21 @@
     chart_repo_url: "{{ chutes_helm_repo_url }}"
     chart_keyring: /tmp/build-helm-pubkey.gpg
 
+# Kept in the image (measured) so the first-boot install and the reconcile use the same values.
+- name: Create chart values directory
+  ansible.builtin.file:
+    path: /etc/chutes/charts/values
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
 - name: Generate Chutes values file
   ansible.builtin.template:
     src: chutes-values.yaml.j2
-    dest: /tmp/chutes-values.yaml
+    dest: /etc/chutes/charts/values/30-chutes-miner-gpu.yaml
+    owner: root
+    group: root
     mode: '0644'
   when: (chutes_gpu_values | default({}) | length) > 0
 
@@ -84,7 +95,7 @@
       --set-string minerCredentials.ss58Address="REPLACE_ME" \
       --set-string minerCredentials.secretSeed="REPLACE_ME" \
       {% if (chutes_gpu_values | default({}) | length) > 0 %}
-      -f /tmp/chutes-values.yaml \
+      -f /etc/chutes/charts/values/30-chutes-miner-gpu.yaml \
       {% endif %}
       --kubeconfig=/etc/rancher/k3s/k3s.yaml
   environment:
@@ -121,10 +132,29 @@
 - name: Install chutes-miner-gpu chart spec
   ansible.builtin.template:
     src: charts/chutes-miner-gpu.conf.j2
-    dest: /etc/chutes/charts/chutes-miner-gpu.conf
+    dest: /etc/chutes/charts/30-chutes-miner-gpu.conf
     owner: root
     group: root
     mode: '0644'
+  when: miner_deployment.rc == 0
+
+# Run at first boot by 02-chart-values.sh; named after the chart spec it generates values for.
+- name: Create chart values generator directory
+  ansible.builtin.file:
+    path: /etc/chutes/charts/values.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: miner_deployment.rc == 0
+
+- name: Install chutes-miner-gpu values generator
+  ansible.builtin.copy:
+    src: charts/values.d/chutes-miner-gpu.sh
+    dest: /etc/chutes/charts/values.d/30-chutes-miner-gpu.sh
+    owner: root
+    group: root
+    mode: '0755'
   when: miner_deployment.rc == 0
 
 - name: Delete dummy miner credentials

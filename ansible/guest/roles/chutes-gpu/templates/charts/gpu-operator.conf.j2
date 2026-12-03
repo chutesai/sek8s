@@ -1,7 +1,7 @@
 # Chart identity for the NVIDIA GPU Operator (reconciled by 04-helm-chart-upgrade.sh).
 # Source of truth — git-tracked and measured into RTMR3. CHART is the archive baked
 # into the image, so the reconcile fetches nothing. Values live in
-# values/gpu-operator.yaml (auto-loaded via -f). Every chart is fatal (see reconciler
+# values/10-gpu-operator.yaml (auto-loaded via -f). Every chart is fatal (see reconciler
 # header): a failed reconcile powers off the node (the GPU stack must be correct for
 # the miner to function). EXTRA_FLAGS carries the one command-level flag the old
 # override script needed — helm does not manage CRDs on upgrade (paired with
