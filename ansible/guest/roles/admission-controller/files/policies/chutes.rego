@@ -885,6 +885,51 @@ deny contains msg if {
 }
 
 # =============================================================================
+# CHUTES NAMESPACE: THE ROOT INIT CONTAINER RUNS ITS IMAGE ENTRYPOINT ONLY
+# =============================================================================
+# cache-init is the one container that may run as root, on the basis that it runs its signed
+# image's entrypoint and nothing else. `command` is refused for every init container above; this
+# refuses `args` for it as well, in any pod of the namespace and not only in chute workloads.
+
+chutes_cache_init_args_msg(container) := sprintf(
+	"Chutes namespace: init container '%s' must not set args (it runs its image entrypoint only)",
+	[container.name],
+)
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "Pod"
+	helpers.is_pod_resource
+	some container in object.get(input.request.object.spec, "initContainers", [])
+	chutes_is_cache_cleaner_init(container)
+	container.args
+	msg := chutes_cache_init_args_msg(container)
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
+	helpers.is_pod_resource
+	some container in object.get(input.request.object.spec.template.spec, "initContainers", [])
+	chutes_is_cache_cleaner_init(container)
+	container.args
+	msg := chutes_cache_init_args_msg(container)
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "CronJob"
+	helpers.is_pod_resource
+	some container in object.get(input.request.object.spec.jobTemplate.spec.template.spec, "initContainers", [])
+	chutes_is_cache_cleaner_init(container)
+	container.args
+	msg := chutes_cache_init_args_msg(container)
+}
+
+# =============================================================================
 # CHUTES NAMESPACE: NO LIFECYCLE HOOKS
 # =============================================================================
 # The command rules exist so only the signed image's code runs. A lifecycle hook voids that: it

@@ -18,6 +18,8 @@
   every boot: k3s creates its certificate authorities, keys and tokens, the charts are
   installed from their archives, and the miner kubeconfig and credentials are written again.
   The image store is kept.
+- Admission policy refuses `args` on the `cache-init` init container in every pod of the
+  `chutes` namespace, not only in chute workloads, so it runs its image entrypoint only.
 - Admission policy lets the boot-time cluster admin (`system:masters`) create the resources
   the chart install at boot needs and nothing else of their kind: CRDs named `*.nvidia.com`
   or `*.nfd.k8s-sigs.io`, and the namespaces `gpu-operator`, `monitoring` and `chutes`.
