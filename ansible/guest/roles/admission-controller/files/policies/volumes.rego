@@ -74,7 +74,10 @@ deny contains msg if {
 # practice — it's defense-in-depth against hypothetical bypass.
 is_path_traversal(path) if contains(path, "..")
 
-# Cache path: /var/snap/cache exactly or /var/snap/cache/... (not /var/snap/cache-evil)
+# Cache path: /var/snap/cache exactly, or one directory directly below it (a chute's own cache
+# directory). Nothing deeper: a chute writes inside its directory, so every path component
+# below that level is content the chute controls, and a host path is resolved on the host
+# before it is mounted. The cache root itself is mounted only by cache-init (see below).
 is_cache_hostpath(path) if {
 	not is_path_traversal(path)
 	path == "/var/snap/cache"
@@ -82,7 +85,7 @@ is_cache_hostpath(path) if {
 
 is_cache_hostpath(path) if {
 	not is_path_traversal(path)
-	startswith(path, "/var/snap/cache/")
+	regex.match(`^/var/snap/cache/[A-Za-z0-9][A-Za-z0-9._-]*$`, path)
 }
 
 # Image from the validator registry (cosign-verified chute images).

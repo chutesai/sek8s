@@ -35,6 +35,8 @@
 - Admission policy refuses env entries that use `valueFrom.secretKeyRef` on pods and pod
   templates created in the `chutes` namespace by the miner or validator user. Volumes and
   `envFrom` already took no Secrets there.
+- Admission policy allows a cache host path only as `/var/snap/cache` or one directory
+  directly below it (`/var/snap/cache/<name>`); deeper paths are refused.
 - Admission policy refuses `args` on the `cache-init` init container in every pod of the
   `chutes` namespace, not only in chute workloads, so it runs its image entrypoint only.
 - Admission policy lets the boot-time cluster admin (`system:masters`) create the resources

@@ -497,3 +497,44 @@ test_allow_miner_rollout_restart_daemonset_with_hostpath if {
 	not deny["hostPath volume '/etc/attestation-service/certs' not allowed."] with input as {"request": req}
 	not deny["hostPath volume '/run/attestation-service' not allowed."] with input as {"request": req}
 }
+
+# =============================================================================
+# Cache hostPath: one directory level below the cache root
+# =============================================================================
+
+cache_depth_request(path) := {
+	"operation": "CREATE",
+	"namespace": "chutes",
+	"kind": {"kind": "Pod"},
+	"object": {
+		"metadata": {"labels": {"chutes/chute": "true"}},
+		"spec": {
+			"securityContext": {"runAsUser": 1000},
+			"containers": [{"name": "chute", "image": "testvalidator.localregistry.chutes.ai:30500/model:v1"}],
+			"volumes": [{"name": "cache", "hostPath": {"path": path}}],
+		},
+	},
+}
+
+cache_depth_denied(path) if {
+	deny[sprintf("hostPath volume '%s' not allowed.", [path])] with input as {"request": cache_depth_request(path)}
+}
+
+test_allow_cache_hostpath_one_level_below_the_root if {
+	not cache_depth_denied("/var/snap/cache/0f8fad5b-d9cb-469f-a165-70867728950e")
+}
+
+test_deny_cache_hostpath_below_a_chute_directory if {
+	cache_depth_denied("/var/snap/cache/0f8fad5b-d9cb-469f-a165-70867728950e/hub")
+	cache_depth_denied("/var/snap/cache/abc/link")
+	cache_depth_denied("/var/snap/cache/abc/a/b/c")
+}
+
+test_deny_cache_hostpath_that_is_not_a_plain_directory_name if {
+	cache_depth_denied("/var/snap/cache/")
+	cache_depth_denied("/var/snap/cache//abc")
+	cache_depth_denied("/var/snap/cache/abc/")
+	cache_depth_denied("/var/snap/cache/.")
+	cache_depth_denied("/var/snap/cache/.hidden")
+	cache_depth_denied("/var/snap/cache/a b")
+}
