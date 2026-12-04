@@ -14,6 +14,7 @@ deny contains msg if {
     not helpers.is_k3s_system_operation
     not helpers.is_k3s_system_crd
     not helpers.is_gpu_operator_crd_operation
+    not helpers.is_boot_admin_chart_crd_create
     # Allow Gatekeeper CRDs
     not startswith(input.request.name, "gatekeeper")
     not endswith(input.request.name, ".gatekeeper.sh")

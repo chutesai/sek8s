@@ -121,3 +121,46 @@ test_allow_gatekeeper_crd_by_suffix if {
 	req := _crd_request("CREATE", "configs.config.gatekeeper.sh", "miner")
 	count({m | deny[m]; contains(m, "CRD operation")}) == 0 with input as {"request": req}
 }
+
+# ---------------------------------------------------------------------------
+# Boot-time cluster admin creating the GPU operator chart's CRDs
+# ---------------------------------------------------------------------------
+
+_admin_crd_request(operation, crd_name) := req if {
+	req := {
+		"operation": operation,
+		"kind": {"kind": "CustomResourceDefinition"},
+		"name": crd_name,
+		"userInfo": {"username": "system:admin", "groups": ["system:masters", "system:authenticated"]},
+	}
+}
+
+test_allow_boot_admin_create_nvidia_crd if {
+	req := _admin_crd_request("CREATE", "clusterpolicies.nvidia.com")
+	count({m | deny[m]; contains(m, "CRD operation")}) == 0 with input as {"request": req}
+}
+
+test_allow_boot_admin_create_nfd_crd if {
+	req := _admin_crd_request("CREATE", "nodefeatures.nfd.k8s-sigs.io")
+	count({m | deny[m]; contains(m, "CRD operation")}) == 0 with input as {"request": req}
+}
+
+test_deny_boot_admin_create_other_crd if {
+	req := _admin_crd_request("CREATE", "evil.example.com")
+	deny["CRD operation 'CREATE' on 'evil.example.com' is not allowed"] with input as {"request": req}
+}
+
+test_deny_boot_admin_update_nvidia_crd if {
+	req := _admin_crd_request("UPDATE", "clusterpolicies.nvidia.com")
+	deny["CRD operation 'UPDATE' on 'clusterpolicies.nvidia.com' is not allowed"] with input as {"request": req}
+}
+
+test_deny_boot_admin_delete_nvidia_crd if {
+	req := _admin_crd_request("DELETE", "clusterpolicies.nvidia.com")
+	deny["CRD operation 'DELETE' on 'clusterpolicies.nvidia.com' is not allowed"] with input as {"request": req}
+}
+
+test_deny_miner_create_nvidia_crd if {
+	req := _crd_request("CREATE", "clusterpolicies.nvidia.com", "miner")
+	deny["CRD operation 'CREATE' on 'clusterpolicies.nvidia.com' is not allowed"] with input as {"request": req}
+}
