@@ -7,22 +7,23 @@
   resolved and pulled from its own registry.
 
 ### Changed
-- Cluster state is created on first boot; the image ships none. The image build removes the
+- Cluster state is created at boot; the image ships none. The image build removes the
   k3s datastore, tokens and credential files (`server/db`, `server/cred`, `server/token`,
   `server/agent-token`, `server/node-token`) and the node password
   (`/etc/rancher/node/password`) along with `server/tls`, and `setup-storage-bind-mounts.sh`
   no longer places a token.
-- New `k3s-cluster-reset.sh`, run before k3s starts: on a storage volume with no
-  `cluster-reset.done` marker, any k3s datastore, certificates, keys, tokens, agent
-  certificates and cluster-init markers are removed, so the cluster is set up at boot from
-  this image as on a new volume. A volume first used with an earlier VM image goes through
-  this on its first boot with this image; the image store is kept.
+- Cluster credentials rotate on every boot. New `k3s-cluster-reset.sh` runs before k3s starts
+  and removes any k3s datastore, certificates, keys, tokens, agent certificates and
+  cluster-init markers from the storage volume, so the cluster is set up from this image on
+  every boot: k3s creates its certificate authorities, keys and tokens, the charts are
+  installed from their archives, and the miner kubeconfig and credentials are written again.
+  The image store is kept.
 - Admission policy lets the boot-time cluster admin (`system:masters`) create the resources
-  the first-boot chart install needs and nothing else of their kind: CRDs named `*.nvidia.com`
+  the chart install at boot needs and nothing else of their kind: CRDs named `*.nvidia.com`
   or `*.nfd.k8s-sigs.io`, and the namespaces `gpu-operator`, `monitoring` and `chutes`.
   Updates and deletes of both stay as they were.
 - New cluster-init step `02-helm-chart-install.sh` installs the measured charts from their
-  baked archives on a storage volume with no `charts-installed` marker, in spec file-name
+  baked archives when there is no `charts-installed` marker for this boot, in spec file-name
   order (`10-gpu-operator`, `20-prometheus`, `30-chutes-miner-gpu`; the reconcile follows the
   same order), with the same archive-only, pinned-version, `VERIFY` and fail-closed rules
   as the reconcile. New `02-chart-values.sh` runs first and
@@ -31,7 +32,7 @@
   with `-f`. The Chutes chart's generator supplies the miner credentials from the config
   volume. `04-helm-chart-upgrade.sh` is unchanged.
 - `chutes_gpu_values` is written to `/etc/chutes/charts/values/30-chutes-miner-gpu.yaml`
-  (measured) so the first-boot install and the reconcile use the same values.
+  (measured) so the install at boot and the reconcile use the same values.
 - Clear initramfs-only boot state before switching to the real root: the provision nonce file
   is removed once the `/provision` call returns, and by the storage and VM TLS exit handlers.
 - Images from `docker.io`, `gcr.io`, `nvcr.io`, `quay.io` and `registry.k8s.io` require a

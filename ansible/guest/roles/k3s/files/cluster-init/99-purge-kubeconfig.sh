@@ -21,11 +21,11 @@ LOG_FILE="/var/log/k3s-post-start.log"
 # The kubeconfig is only the entry point; the cert it embeds and the second admin kubeconfig
 # under server/cred are equally usable credentials and were being left behind.
 #
-# The CA keys (client-ca, server-ca, request-header-ca, service) are deliberately NOT purged:
-# miner kubeconfigs are signed by client-ca via the CSR API and the webhooks chain to it, so
-# both break across reboots if it is rotated. That leaves the real exposure unchanged -- anyone
-# with offline access to the storage volume can still mint an admin cert from client-ca.key.
-# This removes a ready-to-use credential; it is not a boundary.
+# The CA keys (client-ca, server-ca, request-header-ca, service) are not purged here: k3s uses
+# them for as long as it runs, and client-ca signs the miner kubeconfig through the CSR API.
+# k3s-cluster-reset.sh removes them before k3s starts on the next boot. The admission and
+# authorization webhooks do not chain to any of them: they use the per-boot CA from
+# generate-admission-cert.
 PURGE_PATHS="
 /etc/rancher/k3s/k3s.yaml
 /var/lib/rancher/k3s/server/cred/admin.kubeconfig

@@ -73,7 +73,7 @@ is_gpu_operator_crd_operation if {
     endswith(input.request.name, ".nvidia.com")
 }
 
-# The first-boot chart install (02-helm-chart-install.sh) runs as the boot-time cluster admin
+# The chart install at boot (02-helm-chart-install.sh) runs as the boot-time cluster admin
 # and creates the GPU operator chart's CRDs: its own and those of its Node Feature Discovery
 # subchart. Creation only; later changes are made by the operator's service accounts.
 is_boot_admin_chart_crd_create if {
@@ -83,7 +83,7 @@ is_boot_admin_chart_crd_create if {
     endswith(input.request.name, suffix)
 }
 
-# The first-boot chart install also creates the namespaces of the measured charts.
+# The chart install at boot also creates the namespaces of the measured charts.
 is_boot_admin_chart_namespace_create if {
     input.request.operation == "CREATE"
     "system:masters" in input.request.userInfo.groups

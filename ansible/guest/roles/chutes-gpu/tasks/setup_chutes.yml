@@ -67,7 +67,7 @@
     chart_repo_url: "{{ chutes_helm_repo_url }}"
     chart_keyring: /tmp/build-helm-pubkey.gpg
 
-# Kept in the image (measured) so the first-boot install and the reconcile use the same values.
+# Kept in the image (measured) so the install at boot and the reconcile use the same values.
 - name: Create chart values directory
   ansible.builtin.file:
     path: /etc/chutes/charts/values
@@ -138,7 +138,7 @@
     mode: '0644'
   when: miner_deployment.rc == 0
 
-# Run at first boot by 02-chart-values.sh; named after the chart spec it generates values for.
+# Run at boot by 02-chart-values.sh; named after the chart spec it generates values for.
 - name: Create chart values generator directory
   ansible.builtin.file:
     path: /etc/chutes/charts/values.d

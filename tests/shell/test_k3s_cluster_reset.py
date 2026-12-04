@@ -1,5 +1,5 @@
-"""k3s-cluster-reset.sh: a storage volume with no reset marker has its k3s cluster
-state removed before k3s starts, and keeps everything else."""
+"""k3s-cluster-reset.sh: k3s cluster state on the storage volume is removed before k3s starts,
+on every boot, and everything else is kept."""
 
 import shutil
 import subprocess
@@ -39,7 +39,6 @@ def volume(tmp_path):
         pytest.skip("required tool not available: bash")
     data = tmp_path / "k3s"
     config = tmp_path / "rancher"
-    marker = tmp_path / "markers" / "cluster-reset.done"
     config.mkdir()
 
     def seed(paths):
@@ -50,12 +49,12 @@ def volume(tmp_path):
 
     def run():
         return subprocess.run(
-            ["bash", str(SCRIPT), str(data), str(config), str(marker)],
+            ["bash", str(SCRIPT), str(data), str(config)],
             capture_output=True,
             text=True,
         )
 
-    run.data, run.config, run.marker, run.seed = data, config, marker, seed
+    run.data, run.config, run.seed = data, config, seed
     return run
 
 
@@ -72,10 +71,9 @@ def test_volume_with_earlier_cluster_state_is_reset(volume):
     assert not (volume.config / "k3s.yaml").exists()
     assert [rel for rel in KEPT if not (volume.data / rel).is_file()] == []
     assert (volume.config / "registries.yaml").is_file()
-    assert volume.marker.is_file()
 
 
-def test_fresh_volume_gets_the_marker_and_loses_nothing(volume):
+def test_new_volume_loses_nothing(volume):
     volume.seed(KEPT)
 
     result = volume()
@@ -83,22 +81,20 @@ def test_fresh_volume_gets_the_marker_and_loses_nothing(volume):
     assert result.returncode == 0, result.stderr
     assert "Removed 0 cluster state path(s)" in result.stdout
     assert [rel for rel in KEPT if not (volume.data / rel).is_file()] == []
-    assert volume.marker.is_file()
 
 
-def test_marker_leaves_the_cluster_state_alone(volume):
+def test_cluster_state_is_removed_again_on_a_later_boot(volume):
     volume.seed(CLUSTER_STATE)
-    volume.marker.parent.mkdir(parents=True)
-    volume.marker.write_text("earlier boot\n")
+    assert volume().returncode == 0
+    volume.seed(CLUSTER_STATE)
 
     result = volume()
 
     assert result.returncode == 0, result.stderr
-    assert "nothing to do" in result.stdout
-    assert [rel for rel in CLUSTER_STATE if not (volume.data / rel).exists()] == []
+    assert [rel for rel in CLUSTER_STATE if (volume.data / rel).exists()] == []
 
 
-def test_state_that_cannot_be_removed_exits_nonzero_without_a_marker(volume, tmp_path):
+def test_state_that_cannot_be_removed_exits_nonzero(volume, tmp_path):
     volume.seed(CLUSTER_STATE)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -107,7 +103,7 @@ def test_state_that_cannot_be_removed_exits_nonzero_without_a_marker(volume, tmp
     stub.chmod(0o755)
 
     result = subprocess.run(
-        ["bash", str(SCRIPT), str(volume.data), str(volume.config), str(volume.marker)],
+        ["bash", str(SCRIPT), str(volume.data), str(volume.config)],
         env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
@@ -115,7 +111,6 @@ def test_state_that_cannot_be_removed_exits_nonzero_without_a_marker(volume, tmp
 
     assert result.returncode == 1
     assert "still present" in result.stdout
-    assert not volume.marker.exists()
 
 
 def test_pre_start_unit_resets_before_the_assets_sync_and_the_config_step():

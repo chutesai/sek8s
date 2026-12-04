@@ -1,13 +1,13 @@
 #!/bin/bash
 # /usr/local/bin/k3s-init-scripts/02-helm-chart-install.sh
-# First-boot install of the measured charts.
+# Installs the measured charts at boot.
 #
-# The image ships no cluster state, so a storage volume starts with no chart releases. When
-# the install marker is absent, every chart spec in /etc/chutes/charts is installed from its
-# baked archive, in file-name order (the specs carry a numeric prefix: a chart comes after the
-# charts whose namespaces it uses), and the marker is written once all of them are in. Later
-# boots find the marker and leave the releases to 04-helm-chart-upgrade.sh, which treats a
-# missing release as fatal.
+# The cluster starts empty on every boot (k3s-cluster-reset.sh), so each boot begins with no
+# chart releases. When the install marker is absent, every chart spec in /etc/chutes/charts is
+# installed from its baked archive, in file-name order (the specs carry a numeric prefix: a
+# chart comes after the charts whose namespaces it uses), and the marker is written once all of
+# them are in. A later run in the same boot finds the marker and leaves the releases to
+# 04-helm-chart-upgrade.sh, which treats a missing release as fatal.
 #
 # Same rules as the reconciler: CHART is an absolute archive path in the image, VERSION is
 # pinned, VERIFY is honoured, no Helm repo call is made, and every chart is fatal — a node
@@ -133,7 +133,7 @@ fail_closed() {
 
 main() {
     if [ -f "$INSTALL_MARKER" ]; then
-        log "Install marker present — charts were installed on an earlier boot"
+        log "Install marker present — charts were installed earlier in this boot"
         exit 0
     fi
     if [ ! -d "$CHARTS_DIR" ]; then

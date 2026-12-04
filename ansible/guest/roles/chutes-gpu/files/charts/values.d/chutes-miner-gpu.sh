@@ -1,6 +1,6 @@
 #!/bin/bash
 # Per-boot values for the Chutes miner GPU chart, printed to stdout as chart values.
-# Run by 02-chart-values.sh before the first-boot chart install.
+# Run by 02-chart-values.sh before the chart install.
 #
 # Carries the miner credentials from the config volume, so the chart creates its credentials
 # secret with the real values. 03-k3s-miner-credentials.sh keeps that secret current afterwards.

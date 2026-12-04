@@ -1,6 +1,6 @@
 #!/bin/bash
 # /usr/local/bin/k3s-init-scripts/02-chart-values.sh
-# Generates the chart values that only exist at boot, ahead of the first-boot chart install.
+# Generates the chart values that only exist at boot, ahead of the chart install.
 #
 # A chart that needs such values ships a generator beside its spec:
 #   /etc/chutes/charts/values.d/<spec name>.sh   prints chart values (YAML) to stdout

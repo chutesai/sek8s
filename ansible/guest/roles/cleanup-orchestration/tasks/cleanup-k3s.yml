@@ -104,7 +104,7 @@
         mode: "0644"
 
     # The image carries no cluster state: k3s creates its datastore, certificate authorities
-    # and tokens on first boot, and 02-helm-chart-install.sh installs the charts.
+    # and tokens at boot, and 02-helm-chart-install.sh installs the charts.
     - name: Clean k3s datastore, certificates and tokens
       ansible.builtin.file:
         path: "{{ item }}"

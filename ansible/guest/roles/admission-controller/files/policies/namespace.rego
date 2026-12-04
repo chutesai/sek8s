@@ -10,7 +10,7 @@ import data.helpers
 # NAMESPACE OPERATIONS
 # =============================================================================
 
-# Block namespace operations, except the first-boot creation of the measured charts' namespaces
+# Block namespace operations, except the creation of the measured charts' namespaces at boot
 deny contains msg if {
     input.request.kind.kind == "Namespace"
     input.request.kind.group == ""  # Core API group

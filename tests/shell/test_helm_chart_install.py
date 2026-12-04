@@ -1,4 +1,4 @@
-"""Tests for 02-helm-chart-install.sh: first-boot install of the measured charts.
+"""Tests for 02-helm-chart-install.sh: install of the measured charts at boot.
 
 Driven with stub helm/curl/poweroff. With no install marker every chart spec is installed
 from its archive in file-name order and the marker is written; with the marker nothing runs.
@@ -97,7 +97,7 @@ def test_fresh_volume_installs_every_chart_in_file_name_order(shell):
 def test_install_marker_skips_everything(shell):
     charts, markers, _, env = _setup(shell)
     _conf(charts, "10-alpha")
-    (markers / "charts-installed").write_text("earlier boot\n")
+    (markers / "charts-installed").write_text("earlier run\n")
 
     result = shell.run(INSTALL, env=env, require=REQUIRE)
 
@@ -185,7 +185,7 @@ def test_chart_with_a_generator_but_no_generated_values_powers_off(shell):
 def test_install_marker_leaves_generated_values_alone(shell):
     charts, markers, generated, env = _setup(shell)
     _conf(charts, "10-alpha")
-    (markers / "charts-installed").write_text("earlier boot\n")
+    (markers / "charts-installed").write_text("earlier run\n")
 
     result = shell.run(INSTALL, env=env, require=REQUIRE)
 

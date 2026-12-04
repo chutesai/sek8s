@@ -1,6 +1,6 @@
 """Tests for 02-chart-values.sh and the Chutes chart's values generator.
 
-Before the first-boot chart install, each generator in <charts>/values.d/ is run and its output
+Before the chart install at boot, each generator in <charts>/values.d/ is run and its output
 written to <generated dir>/<spec name>.yaml. Nothing is generated once the charts are installed.
 """
 
@@ -56,7 +56,7 @@ def test_each_generator_writes_a_values_file_named_after_its_chart(shell):
 def test_nothing_is_generated_once_the_charts_are_installed(shell):
     charts, markers, generated, env = _setup(shell)
     _generator(charts, "10-alpha", "echo 'a: 1'\n")
-    (markers / "charts-installed").write_text("earlier boot\n")
+    (markers / "charts-installed").write_text("earlier run\n")
 
     result = shell.run(RUNNER, env=env, require=REQUIRE)
 
