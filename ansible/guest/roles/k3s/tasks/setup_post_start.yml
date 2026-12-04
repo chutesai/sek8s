@@ -57,6 +57,14 @@
   notify:
     - reload systemd
 
+- name: Create k3s-user-kubeconfig script
+  ansible.builtin.copy:
+    src: files/k3s-user-kubeconfig.sh
+    dest: /usr/local/bin/k3s-user-kubeconfig.sh
+    owner: root
+    group: root
+    mode: '0755'
+
 - name: Copy k3s initialization scripts
   copy:
     src: "{{ item }}"

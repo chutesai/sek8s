@@ -1045,6 +1045,55 @@ deny contains msg if {
 }
 
 # =============================================================================
+# CHUTES NAMESPACE: NO SECRET REFERENCES IN ENV
+# =============================================================================
+# The volume type allowlist and the envFrom rule keep Secrets out of a pod's filesystem and bulk
+# env. An env entry with valueFrom.secretKeyRef reads one Secret key the same way, so it is
+# refused too: a user who may create pods here needs no Secret from this namespace in them.
+# System and controller users are exempt (the chart's own workloads read miner-credentials).
+
+chutes_secret_env_msg(container, env) := sprintf(
+	"Chutes namespace: container '%s' env '%s' must not use valueFrom.secretKeyRef",
+	[container.name, env.name],
+)
+
+chutes_secret_env(spec) := [[container, env] |
+	some container in chutes_all_containers(spec)
+	some env in object.get(container, "env", [])
+	env.valueFrom.secretKeyRef
+]
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "Pod"
+	helpers.is_pod_resource
+	not helpers.is_system_or_controller_user
+	some pair in chutes_secret_env(input.request.object.spec)
+	msg := chutes_secret_env_msg(pair[0], pair[1])
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
+	helpers.is_pod_resource
+	not helpers.is_system_or_controller_user
+	some pair in chutes_secret_env(input.request.object.spec.template.spec)
+	msg := chutes_secret_env_msg(pair[0], pair[1])
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "CronJob"
+	helpers.is_pod_resource
+	not helpers.is_system_or_controller_user
+	some pair in chutes_secret_env(input.request.object.spec.jobTemplate.spec.template.spec)
+	msg := chutes_secret_env_msg(pair[0], pair[1])
+}
+
+# =============================================================================
 # CHUTES NAMESPACE: NO PROJECTED VOLUMES ON CHUTE WORKLOADS
 # =============================================================================
 # `projected` is a container for exactly the source types the volume allowlist denies: secret,

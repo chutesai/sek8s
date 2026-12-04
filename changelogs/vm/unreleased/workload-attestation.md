@@ -5,6 +5,12 @@
 - Cosign registry config accepts `signature_repository`. When set, the admission controller
   looks up that registry's signatures there (cosign's `COSIGN_REPOSITORY`); the image is still
   resolved and pulled from its own registry.
+- A `validator` cluster user. New cluster-init step `03-k3s-validator-kubeconfig.sh` mints its
+  client certificate and kubeconfig on every boot, the same way as the miner user's, and stores
+  it as `attestation-system/validator-kubeconfig`. The attestation proxy mounts that Secret and
+  serves it on its external port (`GET /kubeconfig`) to the VM's allowed validator key. The
+  validator user is bound to the miner user's roles, in the Chutes chart and in the proxy
+  manifest, without Secret access.
 
 ### Changed
 - Cluster state is created at boot; the image ships none. The image build removes the
@@ -18,6 +24,17 @@
   every boot: k3s creates its certificate authorities, keys and tokens, the charts are
   installed from their archives, and the miner kubeconfig and credentials are written again.
   The image store is kept.
+- Chutes chart 0.4.0 → 0.4.1 (validator user bindings; the miner user's Secret access moves to
+  its own `miner-secrets` role).
+- The miner user's access to `attestation-system/miner-credentials` moves from the `miner` role
+  to a `miner-secrets` role bound to the miner user only.
+- The kubeconfig minting moves from `03-k3s-miner-kubeconfig.sh` into
+  `/usr/local/bin/k3s-user-kubeconfig.sh`, which takes the cluster user (`CERT_NAME`) and where
+  the kubeconfig is stored (`STORE_NAMESPACE`). `03-k3s-miner-kubeconfig.sh` and
+  `03-k3s-validator-kubeconfig.sh` each run it for their user.
+- Admission policy refuses env entries that use `valueFrom.secretKeyRef` on pods and pod
+  templates created in the `chutes` namespace by the miner or validator user. Volumes and
+  `envFrom` already took no Secrets there.
 - Admission policy refuses `args` on the `cache-init` init container in every pod of the
   `chutes` namespace, not only in chute workloads, so it runs its image entrypoint only.
 - Admission policy lets the boot-time cluster admin (`system:masters`) create the resources

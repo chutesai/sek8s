@@ -8,7 +8,7 @@ chart_archive_dir: /etc/chutes/charts/archives
 # Chutes chart (chutes-miner-gpu). Signed: the build pulls it with a signature check
 # and keeps the .prov file, and the boot-time reconcile checks it again. Bump the
 # version only.
-chutes_chart_version: "0.4.0"
+chutes_chart_version: "0.4.1"
 chutes_helm_repo_url: "https://chutesai.github.io/chutes-miner"
 
 # GPU Operator chart (gpu-operator). Unsigned upstream, so the build checks the pulled

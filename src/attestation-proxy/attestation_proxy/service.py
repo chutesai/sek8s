@@ -1,10 +1,12 @@
 import asyncio
 import inspect
+import json
 import logging
 import os
 import stat
 from contextlib import asynccontextmanager
 from functools import wraps
+from pathlib import Path
 from typing import Dict, Optional
 from urllib.parse import urljoin
 
@@ -465,6 +467,7 @@ class ExternalProxyServer(BaseProxyServer):
         self._miner_keypair = load_miner_keypair(
             config.miner_ss58, config.miner_private_key, config.miner_seed
         )
+        self._validator_kubeconfig_path = config.validator_kubeconfig_path
 
     @backoff.on_exception(backoff.expo, httpx.ConnectError, max_tries=2, max_time=5)
     async def proxy_request(self, *args, **kwargs) -> Response:
@@ -495,6 +498,10 @@ class ExternalProxyServer(BaseProxyServer):
             "/server/devices", self.proxy_devices_authenticated, methods=["GET"]
         )
 
+        self.app.add_api_route(
+            "/kubeconfig", self.validator_kubeconfig, methods=["GET"]
+        )
+
         self._add_host_service_routes(
             evidence_handler=self.proxy_evidence_authenticated,
             default_handler=self.proxy_to_host_service_authenticated,
@@ -522,6 +529,35 @@ class ExternalProxyServer(BaseProxyServer):
         ),
     ):
         return await self.proxy_to_host_service(path="devices", request=request)
+
+    async def validator_kubeconfig(
+        self,
+        _auth: bool = Depends(authorize(allow_validator=True, purpose="kubeconfig")),
+    ):
+        """The validator user's kubeconfig, for the validator key only.
+
+        Its own signing purpose, so a signature made for another route does not authorize it.
+        The miner user's kubeconfig is served elsewhere (the agent), to the miner key only.
+        """
+        path = self._validator_kubeconfig_path
+        try:
+            if not path:
+                raise FileNotFoundError("VALIDATOR_KUBECONFIG_PATH is not set")
+            kubeconfig = await asyncio.to_thread(Path(path).read_text)
+        except OSError as e:
+            logger.warning(f"Validator kubeconfig not available: {e}")
+            raise HTTPException(
+                status_code=503, detail="Validator kubeconfig not available"
+            )
+        body = json.dumps({"kubeconfig": kubeconfig}).encode()
+        assert (
+            self._private_key is not None
+        )  # nosec B101 -- guaranteed by __init__ guard
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={"X-Signature": sign_response_body(self._private_key, body)},
+        )
 
     @attach_hotkey_headers
     @expose_upstream_errors

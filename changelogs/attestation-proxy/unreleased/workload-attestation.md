@@ -1,0 +1,7 @@
+### Added
+- `GET /kubeconfig` on the external port returns the validator cluster user's kubeconfig as
+  `{"kubeconfig": "..."}`, read from the file named by `VALIDATOR_KUBECONFIG_PATH`. The request
+  is signed by the VM's allowed validator key with the purpose `kubeconfig`; no other key and
+  no other purpose is accepted, and the internal port does not serve the route. The response
+  carries the same `X-Signature` body signature as proxied responses. When the file is absent
+  or the setting is unset the route answers 503.
