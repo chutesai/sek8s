@@ -47,13 +47,10 @@ chutes_apply_pod_spec_rules if {
 	input.request.kind.kind != "Pod"
 }
 
-# In chutes namespace no pod/container may run as root (UID 0). There is exactly
-# one exception: the init container named "cache-init" with image parachutes/cache-cleaner*
-# may run as root to chmod the hostPath cache dir that kubelet may create as root.
-# To allow root anywhere else, the only place to change is chutes_is_cache_cleaner_init
-# and the logic in chutes_container_runs_root_denied below.
+# In chutes namespace no pod/container may run as root (UID 0), with no exception.
 
-# ONLY root exception: cache-init with parachutes/cache-cleaner (name + image).
+# The cache cleaner init container: cache-init with parachutes/cache-cleaner (name + image).
+# It is the one container that may mount the cache root, and it runs its entrypoint only.
 # Image from Docker Hub is e.g. parachutes/cache-cleaner:release-next-latest (no docker.io prefix in spec).
 chutes_is_cache_cleaner_init(container) if {
 	container.name == "cache-init"
@@ -70,18 +67,10 @@ chutes_effective_run_as_user(container, pod_spec) := uid if {
 	uid := pod_spec.securityContext.runAsUser
 }
 
-# True when this container runs as root and that is not allowed (deny).
-# Single place for root-denial logic: main/ephemeral always denied if root;
-# init denied if root unless chutes_is_cache_cleaner_init(container).
-chutes_container_runs_root_denied(container, pod_spec, is_init_container) if {
+# True when this container runs as root (deny). Single place for root-denial logic: main,
+# init and ephemeral containers alike.
+chutes_container_runs_root_denied(container, pod_spec, _) if {
 	chutes_effective_run_as_user(container, pod_spec) == 0
-	not is_init_container
-}
-
-chutes_container_runs_root_denied(container, pod_spec, is_init_container) if {
-	chutes_effective_run_as_user(container, pod_spec) == 0
-	is_init_container
-	not chutes_is_cache_cleaner_init(container)
 }
 
 # Deny chutes namespace if pod-level runAsUser is root
@@ -254,7 +243,8 @@ deny contains msg if {
 # CHUTES NAMESPACE: runAsNonRoot FOR NON-CHUTE WORKLOADS
 # =============================================================================
 # All pods in chutes must set runAsNonRoot: true except the chute workload: a Job
-# (and the Pod that Job creates) from build_chute_job, which uses cache-init with runAsUser: 0.
+# (and the Pod that Job creates) from build_chute_job, which sets runAsUser on the pod and its
+# containers instead; the rules above refuse UID 0 there.
 # Only Job and Pod with label chutes/chute: "true" are treated as chute workloads;
 # Deployment/StatefulSet/DaemonSet/ReplicaSet/CronJob with that label are not legitimate.
 
@@ -488,9 +478,9 @@ deny contains msg if {
 # CHUTES NAMESPACE: CONTAINER PRIVILEGES
 # =============================================================================
 # Every container of a Pod runs with allowPrivilegeEscalation: false and drops all
-# capabilities, so a non-root process holds none and cannot gain any. cache-init, the one
-# root container, keeps the default set less NET_RAW. No container in the namespace can
-# then open a raw socket, and a pod sends only from the address the network plugin gave it.
+# capabilities, so a non-root process holds none and cannot gain any. No container in the
+# namespace can then open a raw socket, and a pod sends only from the address the network
+# plugin gave it.
 #
 # The mutating webhook sets these fields on Pod CREATE; this is the check that it did.
 
@@ -501,15 +491,6 @@ chutes_pod_containers(spec) := array.concat(
 
 chutes_dropped_capabilities(container) := {normalized_capability(cap) |
 	some cap in object.get(container, ["securityContext", "capabilities", "drop"], [])
-}
-
-chutes_drops_required_capabilities(container) if {
-	"ALL" in chutes_dropped_capabilities(container)
-}
-
-chutes_drops_required_capabilities(container) if {
-	chutes_is_cache_cleaner_init(container)
-	"NET_RAW" in chutes_dropped_capabilities(container)
 }
 
 deny contains msg if {
@@ -528,7 +509,7 @@ deny contains msg if {
 	input.request.kind.kind == "Pod"
 	helpers.is_pod_resource
 	some container in chutes_pod_containers(input.request.object.spec)
-	not chutes_drops_required_capabilities(container)
+	not "ALL" in chutes_dropped_capabilities(container)
 	msg := sprintf("Chutes namespace: container '%s' must drop its default capabilities", [container.name])
 }
 

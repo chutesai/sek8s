@@ -41,9 +41,6 @@ logger = logging.getLogger(__name__)
 
 _ACCESS_LOG_INTERVAL_SECONDS = 60
 
-# The chute pod's root init container; the admission policy ties the name to its image.
-CACHE_INIT_CONTAINER = "cache-init"
-
 # Pre-serialized SubjectAccessReview "no opinion" response.  Returned for the
 # vast majority of authorize requests; avoids Pydantic validation/serialization
 # and JSON encoding on every call (~16 req/s at steady state).
@@ -414,8 +411,8 @@ class AdmissionWebhookServer(WebServer):
           a signature is replaced with the digest cosign verified.
         - automountServiceAccountToken: false for all pods in chutes namespace
           (chute workloads have no reason to access the k8s API)
-        - No privilege escalation and no default capabilities for the containers
-          of a new Pod in chutes namespace
+        - No privilege escalation and no capabilities beyond those the spec adds
+          for the containers of a new Pod in chutes namespace
         """
         try:
             request_data = await request.json()
@@ -578,8 +575,7 @@ class AdmissionWebhookServer(WebServer):
         """Build JSON Patch ops that take privileges away from a new chutes Pod's containers.
 
         Every container and init container gets allowPrivilegeEscalation: false and drops
-        all capabilities; capabilities the spec adds are kept. cache-init runs as root to
-        manage the cache directory and keeps the default set less NET_RAW.
+        all capabilities; capabilities the spec adds are kept.
 
         Pod CREATE only: a container's securityContext is immutable afterwards, and the
         validating policy requires the result on the Pod.
@@ -597,13 +593,7 @@ class AdmissionWebhookServer(WebServer):
                     str(cap).upper().removeprefix("CAP_")
                     for cap in capabilities.get("drop") or []
                 }
-                if container.get("name") == CACHE_INIT_CONTAINER:
-                    if not dropped & {"ALL", "NET_RAW"}:
-                        capabilities["drop"] = [
-                            *(capabilities.get("drop") or []),
-                            "NET_RAW",
-                        ]
-                elif "ALL" not in dropped:
+                if "ALL" not in dropped:
                     capabilities["drop"] = ["ALL"]
 
                 wanted = {

@@ -1,6 +1,5 @@
 # OPA tests for container privileges in chutes namespace.
-# Every container of a Pod sets allowPrivilegeEscalation: false and drops all capabilities;
-# cache-init with the cache-cleaner image keeps the default set less NET_RAW.
+# Every container of a Pod sets allowPrivilegeEscalation: false and drops all capabilities.
 # Run locally: make test-opa-policies (or: opa test <policies-dir> tests/opa -v)
 package kubernetes.admission
 
@@ -43,7 +42,7 @@ privileges_chute := privileges_container("chute", "registry.example/owner/app:1"
 
 privileges_cache_init := privileges_container(
 	"cache-init", "parachutes/cache-cleaner:latest",
-	{"runAsUser": 0, "allowPrivilegeEscalation": false, "capabilities": {"drop": ["NET_RAW"]}},
+	{"runAsUser": 1000, "allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}},
 )
 
 test_pod_with_both_fields_on_every_container_is_not_denied if {
@@ -65,7 +64,7 @@ test_capability_spellings_are_normalized if {
 	})
 	init := privileges_container("cache-init", "parachutes/cache-cleaner@sha256:abc", {
 		"allowPrivilegeEscalation": false,
-		"capabilities": {"drop": ["CAP_NET_RAW"]},
+		"capabilities": {"drop": ["CAP_ALL"]},
 	})
 	count(privileges_denials(privileges_request("CREATE", "miner", [container], [init]))) == 0
 }
@@ -91,19 +90,10 @@ test_single_dropped_capability_is_denied_for_a_chute_container if {
 	msgs == {"Chutes namespace: container 'chute' must drop its default capabilities"}
 }
 
-test_cache_init_name_with_another_image_must_drop_all if {
-	init := privileges_container("cache-init", "registry.example/owner/app:1", {
-		"allowPrivilegeEscalation": false,
-		"capabilities": {"drop": ["NET_RAW"]},
-	})
-	msgs := privileges_denials(privileges_request("CREATE", "miner", [privileges_chute], [init]))
-	msgs == {"Chutes namespace: container 'cache-init' must drop its default capabilities"}
-}
-
-test_cache_init_that_keeps_net_raw_is_denied if {
+test_cache_init_must_drop_all_like_any_container if {
 	init := privileges_container("cache-init", "parachutes/cache-cleaner:latest", {
 		"allowPrivilegeEscalation": false,
-		"capabilities": {"drop": ["MKNOD"]},
+		"capabilities": {"drop": ["NET_RAW"]},
 	})
 	msgs := privileges_denials(privileges_request("CREATE", "miner", [privileges_chute], [init]))
 	msgs == {"Chutes namespace: container 'cache-init' must drop its default capabilities"}

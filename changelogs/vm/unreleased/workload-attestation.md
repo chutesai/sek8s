@@ -28,8 +28,7 @@
   the profile and `/etc/cri-list` are measured.
 - The mutating admission webhook sets `allowPrivilegeEscalation: false` and drops all
   capabilities on every container and init container of a new Pod in the `chutes` namespace,
-  keeping capabilities the spec adds. `cache-init` keeps its default set less `NET_RAW`. The
-  admission policy requires both on Pod creation.
+  keeping capabilities the spec adds. The admission policy requires both on Pod creation.
 ### Changed
 - Cluster state is created at boot; the image ships none. The image build removes the
   k3s datastore, tokens and credential files (`server/db`, `server/cred`, `server/token`,
@@ -60,6 +59,9 @@
   root to mode 2770 and, on every boot, gives owner and group read and write (and search on
   directories) across the tree and removes access for other users; a file is executable only
   if it already was. The system manager creates its directories and downloads with mode 2770.
+- Admission policy refuses UID 0 for every container in the `chutes` namespace, including
+  the `cache-init` init container, which runs as the pod's user with cache cleaner images
+  that create the chute's cache directory themselves.
 - Admission policy allows a cache host path only as `/var/snap/cache` or one directory
   directly below it (`/var/snap/cache/<name>`); deeper paths are refused.
 - Admission policy refuses `args` on the `cache-init` init container in every pod of the

@@ -1,7 +1,7 @@
 """The securityContext patches the mutating webhook builds for a new Pod in chutes namespace.
 
 Every container and init container ends up with allowPrivilegeEscalation: false and without
-its default capabilities; cache-init keeps the default set less NET_RAW.
+its default capabilities.
 """
 
 import pytest
@@ -88,8 +88,8 @@ def test_every_container_and_init_container_is_patched_at_its_own_path():
     assert all(p["value"] == NO_PRIVILEGES for p in patches)
 
 
-def test_cache_init_keeps_its_default_capabilities_less_net_raw():
-    current = {"runAsUser": 0, "runAsGroup": 0}
+def test_cache_init_is_patched_like_any_container():
+    current = {"runAsUser": 1000, "runAsGroup": 1000}
 
     (patch,) = build(
         _req(
@@ -101,28 +101,8 @@ def test_cache_init_keeps_its_default_capabilities_less_net_raw():
     assert patch == {
         "op": "add",
         "path": "/spec/initContainers/0/securityContext",
-        "value": {
-            "runAsUser": 0,
-            "runAsGroup": 0,
-            "allowPrivilegeEscalation": False,
-            "capabilities": {"drop": ["NET_RAW"]},
-        },
+        "value": {"runAsUser": 1000, "runAsGroup": 1000, **NO_PRIVILEGES},
     }
-
-
-def test_cache_init_drop_list_gains_net_raw():
-    current = {"capabilities": {"drop": ["MKNOD"]}}
-
-    (patch,) = build(_req([], [_container("cache-init", current)]))
-
-    assert patch["value"]["capabilities"] == {"drop": ["MKNOD", "NET_RAW"]}
-
-
-@pytest.mark.parametrize("drop", [["NET_RAW"], ["CAP_NET_RAW"], ["net_raw"], ["ALL"]])
-def test_cache_init_that_already_drops_net_raw_is_not_patched(drop):
-    current = {"allowPrivilegeEscalation": False, "capabilities": {"drop": drop}}
-
-    assert build(_req([], [_container("cache-init", current)])) == []
 
 
 @pytest.mark.parametrize(
