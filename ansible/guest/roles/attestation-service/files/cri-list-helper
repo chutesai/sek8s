@@ -1,0 +1,38 @@
+#!/bin/sh
+# cri-list-helper: writes the container runtime's view of the chute pods to stdout.
+#
+# Run per connection by cri-list@.service. It takes no arguments and reads no input,
+# so a client chooses nothing about what is asked of the runtime: every connection gets the
+# ready pod sandboxes in the chutes namespace (with their IPs), the running containers and
+# the images.
+#
+# POSIX sh, not bash: bash sources $BASH_ENV before the script body runs.
+
+set -eu
+
+K3S_BIN="/usr/local/bin/k3s"
+# k3s crictl forces its own root-only config; --config points at a readable copy instead.
+CRICTL_CONFIG="/etc/cri-list/crictl.yaml"
+
+# inspectp prints one object for one pod, an array for several and usage text for none.
+pods="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+    inspectp --namespace '^chutes$' --state ready --quiet -o json 2>/dev/null || true)"
+case "$pods" in
+    "{"*) pods="[$pods]" ;;
+    "["*) ;;
+    *) pods="[]" ;;
+esac
+
+# crictl warns about k3s's own config on every run; report a failure once instead.
+if ! containers="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+    ps --state running -o json 2>/dev/null)"; then
+    echo "error: crictl ps failed" >&2
+    exit 1
+fi
+if ! images="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+    images -o json 2>/dev/null)"; then
+    echo "error: crictl images failed" >&2
+    exit 1
+fi
+
+printf '{"pods":%s,"containers":%s,"images":%s}\n' "$pods" "$containers" "$images"

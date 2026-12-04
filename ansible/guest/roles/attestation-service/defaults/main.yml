@@ -16,3 +16,9 @@ sek8s_image_tag: "latest"
 # (parachutes/busybox — a signed shell image, cosign-signed with dockerhub.pub).
 # Override via inventory to pin to a specific built+signed tag (e.g., busybox_image_tag: "1.37")
 busybox_image_tag: "latest"
+
+# cri-list account (runs cri-list-helper). Pinned: /etc/passwd is measured.
+# Next free slot after system-manager 10150, chute-log-shipper 10151, vm-tls 10152 and the
+# containerd group 10153.
+cri_list_uid: 10154
+cri_list_gid: 10154

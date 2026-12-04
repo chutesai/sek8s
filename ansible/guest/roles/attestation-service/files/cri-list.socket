@@ -1,0 +1,15 @@
+[Unit]
+Description=Container runtime view of the chute pods, for the attestation service
+
+[Socket]
+ListenStream=/run/cri-list/list.sock
+# One helper run per connection; the helper reads nothing from the connection.
+Accept=yes
+SocketUser=root
+SocketGroup=tdx-attest
+SocketMode=0660
+DirectoryMode=0755
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

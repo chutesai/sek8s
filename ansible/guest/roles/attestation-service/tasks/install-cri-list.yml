@@ -1,0 +1,67 @@
+---
+# cri-list — a socket the attestation service reads the container runtime's view of
+# the chute pods from. The attestation service itself has no access to the CRI socket; each
+# connection runs cri-list-helper, which takes no input and writes the pod, container
+# and image lists.
+
+- name: Create cri-list group
+  ansible.builtin.group:
+    name: cri-list
+    gid: "{{ cri_list_gid }}"
+    state: present
+    system: true
+
+# Pinned uid above the system range, like the other sek8s service accounts; listed in
+# lock_accounts_preserve. CRI socket access comes from SupplementaryGroups=containerd in the
+# unit, so the account itself carries no extra group.
+- name: Create cri-list user
+  ansible.builtin.user:
+    name: cri-list
+    uid: "{{ cri_list_uid }}"
+    group: cri-list
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+    home: /nonexistent
+
+- name: Create cri-list config directory
+  ansible.builtin.file:
+    path: /etc/cri-list
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Readable crictl config: the non-root helper cannot read k3s's own root-only crictl.yaml.
+- name: Deploy cri-list crictl config
+  ansible.builtin.copy:
+    src: cri-list-crictl.yaml
+    dest: /etc/cri-list/crictl.yaml
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install cri-list helper
+  ansible.builtin.copy:
+    src: cri-list-helper
+    dest: /usr/local/bin/cri-list-helper
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install cri-list units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - cri-list.socket
+    - cri-list@.service
+
+- name: Enable cri-list socket
+  ansible.builtin.systemd:
+    name: cri-list.socket
+    enabled: true
+    daemon_reload: true
