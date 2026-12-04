@@ -39,6 +39,9 @@
 - Admission policy refuses env entries that use `valueFrom.secretKeyRef` on pods and pod
   templates created in the `chutes` namespace by the miner or validator user. Volumes and
   `envFrom` already took no Secrets there.
+- The attestation service's unix socket is created with mode 0660 (`UDS_MODE` in
+  `attestation-service.env`; servers accept `UDS_MODE` to bind their socket with a set mode).
+  The attestation proxy reaches it through the `tdx-attest` group, as before.
 - Admission policy allows a cache host path only as `/var/snap/cache` or one directory
   directly below it (`/var/snap/cache/<name>`); deeper paths are refused.
 - Admission policy refuses `args` on the `cache-init` init container in every pod of the

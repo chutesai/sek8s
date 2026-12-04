@@ -1,6 +1,8 @@
 import hashlib
 import os
+import socket
 import ssl
+import stat
 from abc import abstractmethod
 from typing import FrozenSet, Optional
 
@@ -80,7 +82,10 @@ class WebServer:
 
         if self.config.uds_path:
             logger.info(f"Starting server on Unix socket {self.config.uds_path}")
-            uvicorn_kwargs["uds"] = self.config.uds_path
+            if self.config.uds_mode:
+                uvicorn_kwargs["fd"] = self._bind_uds().fileno()
+            else:
+                uvicorn_kwargs["uds"] = self.config.uds_path
             return uvicorn_kwargs
 
         logger.info(f"Starting server on {self.config.bind_address}:{self.config.port}")
@@ -113,6 +118,29 @@ class WebServer:
             )
 
         return uvicorn_kwargs
+
+    def _bind_uds(self) -> socket.socket:
+        """Bind the unix socket with the configured mode and return it.
+
+        uvicorn gives a socket it binds itself a fixed mode, so a server with ``uds_mode``
+        binds its own and hands uvicorn the descriptor. The mode is applied through the
+        umask, so the socket never exists with wider permissions.
+        """
+        path = str(self.config.uds_path)
+        mode = int(str(self.config.uds_mode), 8)
+        # A socket left by an earlier run; anything else at the path makes bind fail.
+        if os.path.lexists(path) and stat.S_ISSOCK(os.lstat(path).st_mode):
+            os.unlink(path)
+
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        previous = os.umask(0o777 & ~mode)
+        try:
+            sock.bind(path)
+        finally:
+            os.umask(previous)
+        # Kept for the life of the server: uvicorn duplicates the descriptor it is given.
+        self._uds_socket = sock
+        return sock
 
     def run(self):
         """Run the server (blocking). For a single server owning the process."""
