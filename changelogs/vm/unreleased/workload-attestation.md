@@ -11,6 +11,10 @@
   serves it on its external port (`GET /kubeconfig`) to the VM's allowed validator key. The
   validator user is bound to the miner user's roles, in the Chutes chart and in the proxy
   manifest, without Secret access.
+- The mutating admission webhook sets `allowPrivilegeEscalation: false` and drops all
+  capabilities on every container and init container of a new Pod in the `chutes` namespace,
+  keeping capabilities the spec adds. `cache-init` keeps its default set less `NET_RAW`. The
+  admission policy requires both on Pod creation.
 
 ### Changed
 - Cluster state is created at boot; the image ships none. The image build removes the

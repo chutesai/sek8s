@@ -485,6 +485,54 @@ deny contains msg if {
 }
 
 # =============================================================================
+# CHUTES NAMESPACE: CONTAINER PRIVILEGES
+# =============================================================================
+# Every container of a Pod runs with allowPrivilegeEscalation: false and drops all
+# capabilities, so a non-root process holds none and cannot gain any. cache-init, the one
+# root container, keeps the default set less NET_RAW. No container in the namespace can
+# then open a raw socket, and a pod sends only from the address the network plugin gave it.
+#
+# The mutating webhook sets these fields on Pod CREATE; this is the check that it did.
+
+chutes_pod_containers(spec) := array.concat(
+	object.get(spec, "containers", []),
+	object.get(spec, "initContainers", []),
+)
+
+chutes_dropped_capabilities(container) := {normalized_capability(cap) |
+	some cap in object.get(container, ["securityContext", "capabilities", "drop"], [])
+}
+
+chutes_drops_required_capabilities(container) if {
+	"ALL" in chutes_dropped_capabilities(container)
+}
+
+chutes_drops_required_capabilities(container) if {
+	chutes_is_cache_cleaner_init(container)
+	"NET_RAW" in chutes_dropped_capabilities(container)
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "Pod"
+	helpers.is_pod_resource
+	some container in chutes_pod_containers(input.request.object.spec)
+	object.get(container, ["securityContext", "allowPrivilegeEscalation"], true) != false
+	msg := sprintf("Chutes namespace: container '%s' must set allowPrivilegeEscalation: false", [container.name])
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "Pod"
+	helpers.is_pod_resource
+	some container in chutes_pod_containers(input.request.object.spec)
+	not chutes_drops_required_capabilities(container)
+	msg := sprintf("Chutes namespace: container '%s' must drop its default capabilities", [container.name])
+}
+
+# =============================================================================
 # CHUTES NAMESPACE: NO envFrom
 # =============================================================================
 # envFrom bulk-injects all keys from a ConfigMap/Secret as env vars, bypassing

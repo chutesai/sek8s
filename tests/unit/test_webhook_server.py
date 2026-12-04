@@ -3,6 +3,7 @@
 Unit tests for Admission Webhook Server
 """
 
+import base64
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -243,9 +244,8 @@ def test_mutate_pod_in_chutes_adds_patch(client):
     )
 
 
-def test_mutate_pod_already_false_no_patch(client):
-    """Pod with automountServiceAccountToken: false gets no patch."""
-    review = {
+def _chutes_pod_review(container):
+    return {
         "apiVersion": "admission.k8s.io/v1",
         "kind": "AdmissionReview",
         "request": {
@@ -256,16 +256,50 @@ def test_mutate_pod_already_false_no_patch(client):
             "object": {
                 "spec": {
                     "automountServiceAccountToken": False,
-                    "containers": [{"name": "app", "image": "busybox"}],
+                    "containers": [container],
                 }
             },
         },
     }
+
+
+def test_mutate_pod_already_false_no_patch(client):
+    """Pod that already carries every field the webhook sets gets no patch."""
+    review = _chutes_pod_review(
+        {
+            "name": "app",
+            "image": "busybox",
+            "securityContext": {
+                "allowPrivilegeEscalation": False,
+                "capabilities": {"drop": ["ALL"]},
+            },
+        }
+    )
     resp = client.post("/mutate", json=review)
     assert resp.status_code == 200
     data = resp.json()
     assert data["response"]["allowed"] is True
     assert data["response"].get("patch") is None
+
+
+def test_mutate_pod_in_chutes_sets_container_privileges(client):
+    """Pod in chutes namespace gets its containers' securityContext patched."""
+    resp = client.post(
+        "/mutate", json=_chutes_pod_review({"name": "app", "image": "busybox"})
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["response"]["patchType"] == "JSONPatch"
+    assert json.loads(base64.b64decode(data["response"]["patch"])) == [
+        {
+            "op": "add",
+            "path": "/spec/containers/0/securityContext",
+            "value": {
+                "allowPrivilegeEscalation": False,
+                "capabilities": {"drop": ["ALL"]},
+            },
+        }
+    ]
 
 
 def test_mutate_job_in_chutes_adds_patch(client):
