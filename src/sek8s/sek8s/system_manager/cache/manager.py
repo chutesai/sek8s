@@ -185,7 +185,7 @@ class HuggingFaceSnapshot:
         that is not PRESENT — in-progress rate/ETA, and the residue a cancelled or
         crashed download leaves behind, which cleanup() has to be able to see.
 
-        Runs du without sudo; cache dir is 2775 and system-manager is in group tdx.
+        Runs du without sudo; cache dir is 2770 and system-manager is in group tdx.
         """
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -363,9 +363,9 @@ class HuggingFaceSnapshot:
             await self.delete()
 
         self.path.mkdir(parents=True, exist_ok=True)
-        chmod_if_owned(self.path, 0o2775)  # nosec B103
+        chmod_if_owned(self.path, 0o2770)  # nosec B103
         self.hub_path.mkdir(exist_ok=True)
-        chmod_if_owned(self.hub_path, 0o2775)  # nosec B103
+        chmod_if_owned(self.hub_path, 0o2770)  # nosec B103
 
         total_bytes: Optional[int] = None
         fetched = await fetch_repo_total_size(repo_id, revision)

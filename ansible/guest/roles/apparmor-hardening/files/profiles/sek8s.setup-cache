@@ -10,17 +10,15 @@ include <tunables/global>
 profile sek8s.setup-cache flags=(enforce) {
   include <abstractions/base>
 
-  # chown -R / chmod 2775 on the cache tree (owned 1000:1000, not root)
+  # chown -R / chmod -R on the cache tree (owned 1000:1000, not root)
   capability chown,
   capability fowner,
   capability fsetid,
-  # The recursive chown above hands the cache dir to uid 1000 (mode 2775 -- no write for other),
-  # and the script then mkdirs .xdg-cache inside it as root. That needs DAC_OVERRIDE, and
-  # AppArmor mediates capability use per profile, so the kernel granting it to root is not
-  # enough. Only bites on an enforcing build with an empty cache: where .xdg-cache already
-  # exists `mkdir -p` is a no-op and never needs the write. Bounded by this profile's file
-  # rules to the cache tree. sek8s system-manager already carries CAP_DAC_OVERRIDE for the
-  # same reason (unlinking pod-owned files under the same directory).
+  # The cache tree belongs to uid 1000 with no access for other users, so root crosses its
+  # directories, and creates .xdg-cache inside it, with DAC_OVERRIDE. AppArmor mediates
+  # capability use per profile, so the kernel granting it to root is not enough. Bounded by
+  # this profile's file rules to the cache tree. sek8s system-manager already carries
+  # CAP_DAC_OVERRIDE for the same reason (unlinking pod-owned files under the same directory).
   capability dac_override,
 
   # The script and its interpreter

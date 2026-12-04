@@ -158,29 +158,27 @@ def test_default_profile_still_denies_the_sensitive_paths(include_dir):
     )
 
 
-def test_setup_cache_needs_no_dac_bypass_for_the_recursive_walk():
-    """The recursive walk must stay ordering-based, never capability-based.
+def test_setup_cache_walk_needs_no_read_bypass_and_repairs_modes_first():
+    """The recursive walk repairs modes before ownership and needs no read-only bypass.
 
-    The walk runs as uid 0 over a tree owned by uid 1000, so root sits in the "other" class and any
-    directory without o+rx stops it. chmod -R repairs each directory's mode on the pre-order visit
-    so the walk can descend; chown -R repairs nothing. If that order ever flips, the fix is to flip
-    it back, NOT to reach for a capability.
+    The tree is owned by uid 1000 with no access for other users, so the walk, which runs as
+    uid 0, crosses those directories with `capability dac_override`. The profile grants it and
+    bounds it to the cache tree. `.xdg-cache` needs the same capability: it is created inside
+    the tree after the recursive chown has handed the root to uid 1000.
 
-    `capability dac_override` IS present, for a different and narrower reason: `.xdg-cache` is
-    created inside the tree AFTER the recursive chown has handed it to uid 1000 at mode 2775, so
-    root has to write into a directory it does not own. Moving that creation earlier would avoid
-    the capability on a fresh volume, but bricks a volume that has the cache tree without
-    `.xdg-cache` — root would need the same bypass and the unit powers the VM off on failure.
+    chmod -R still comes first: it gives each directory owner and group access on the
+    pre-order visit, and chown -R repairs nothing.
 
-    `dac_read_search` stays out: nothing here needs a read bypass.
+    `dac_read_search` stays out: nothing here needs a separate read bypass.
     """
     profile = (PROFILE_DIR / "sek8s.setup-cache").read_text()
     assert "capability dac_read_search," not in profile
+    assert "capability dac_override," in profile
 
     script = (
         REPO / "ansible/guest/roles/cache-volume/files/setup-cache.sh"
     ).read_text()
-    chmod_at = script.index('chmod -R 2775 "$SNAP_CACHE"')
+    chmod_at = script.index('chmod -R u=rwX,g=rwX,o= "$SNAP_CACHE"')
     chown_at = script.index('chown -R "$SNAP_OWNER" "$SNAP_CACHE"')
     assert chmod_at < chown_at, (
         "chown -R now runs before chmod -R; an unreadable directory will abort the script "
@@ -198,7 +196,7 @@ def test_setup_cache_repairs_modes_before_changing_ownership():
     script = (
         REPO / "ansible/guest/roles/cache-volume/files/setup-cache.sh"
     ).read_text()
-    chmod_at = script.index('chmod -R 2775 "$SNAP_CACHE"')
+    chmod_at = script.index('chmod -R u=rwX,g=rwX,o= "$SNAP_CACHE"')
     chown_at = script.index('chown -R "$SNAP_OWNER" "$SNAP_CACHE"')
     assert (
         chmod_at < chown_at

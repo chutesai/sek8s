@@ -30,7 +30,6 @@
   capabilities on every container and init container of a new Pod in the `chutes` namespace,
   keeping capabilities the spec adds. `cache-init` keeps its default set less `NET_RAW`. The
   admission policy requires both on Pod creation.
-
 ### Changed
 - Cluster state is created at boot; the image ships none. The image build removes the
   k3s datastore, tokens and credential files (`server/db`, `server/cred`, `server/token`,
@@ -57,6 +56,10 @@
 - The attestation service's unix socket is created with mode 0660 (`UDS_MODE` in
   `attestation-service.env`; servers accept `UDS_MODE` to bind their socket with a set mode).
   The attestation proxy reaches it through the `tdx-attest` group, as before.
+- The cache tree is accessible to its owner and group only. `setup-cache.sh` sets the cache
+  root to mode 2770 and, on every boot, gives owner and group read and write (and search on
+  directories) across the tree and removes access for other users; a file is executable only
+  if it already was. The system manager creates its directories and downloads with mode 2770.
 - Admission policy allows a cache host path only as `/var/snap/cache` or one directory
   directly below it (`/var/snap/cache/<name>`); deeper paths are refused.
 - Admission policy refuses `args` on the `cache-init` init container in every pod of the
