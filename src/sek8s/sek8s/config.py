@@ -29,6 +29,13 @@ class AttestationServiceConfig(ServerConfig):
 
     hostname: Optional[str] = os.getenv("HOSTNAME")
 
+    cri_list_socket: str = Field(
+        default="/run/cri-list/list.sock", alias="CRI_LIST_SOCKET"
+    )
+    cri_list_timeout_seconds: float = Field(
+        default=15.0, alias="CRI_LIST_TIMEOUT_SECONDS", gt=0.0, le=60.0
+    )
+
     model_config = SettingsConfigDict(
         env_file_encoding="utf-8", case_sensitive=False, extra="ignore"
     )

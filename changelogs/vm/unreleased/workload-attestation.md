@@ -11,6 +11,15 @@
   serves it on its external port (`GET /kubeconfig`) to the VM's allowed validator key. The
   validator user is bound to the miner user's roles, in the Chutes chart and in the proxy
   manifest, without Secret access.
+- Workload attestation. A runtime quote issued to a chute pod binds the image the pod runs:
+  for a request the attestation proxy's internal port marks with the pod address it arrived
+  from, the first 32 bytes of the report data are `sha256(nonce ‖ digest)` over raw bytes,
+  where `nonce` is the caller's 32-byte value and `digest` is the 32 bytes of the registry
+  digest of the pod's `chute` container. `/attest` returns that digest as
+  `workload.image_digest`; `/quote` and `/tdx/quote` bind it the same way. The digest is the
+  one the pod's image reference is pinned to, used only when the container runtime holds it
+  for the image ID the container runs. A pod with no running `chute` container gets no
+  quote. GPU evidence and requests from the proxy's external port are unchanged.
 - `cri-list.socket` (`/run/cri-list/list.sock`, readable by the
   attestation service) answers each connection with the container runtime's ready pod
   sandboxes of the `chutes` namespace, running containers and images, from

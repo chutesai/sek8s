@@ -2,17 +2,26 @@ import base64
 import logging
 from typing import Optional
 
-from fastapi import HTTPException, Query, status
+from fastapi import HTTPException, Query, Request, status
 from loguru import logger
+from sek8s_common.constants import CHUTE_POD_IP_HEADER
 
 from sek8s.config import AttestationServiceConfig
-from sek8s.exceptions import AttestationException, NonceError, NvmlException
+from sek8s.exceptions import (
+    AttestationException,
+    NonceError,
+    NvmlException,
+    WorkloadDigestError,
+)
 from sek8s.models import DeviceInfo
+from sek8s.nonce import validate_quote_nonce
 from sek8s.providers.base import QuoteProvider
 from sek8s.providers.gpu import GpuDeviceProvider
 from sek8s.providers.nvtrust import NvEvidenceProvider
-from sek8s.responses import AttestationResponse
+from sek8s.responses import AttestationResponse, Workload
 from sek8s.server import WebServer
+from sek8s.workload.digest import bind_nonce
+from sek8s.workload.runtime import caller_image_digest
 
 
 def _normalize_gpu_ids(gpu_ids: Optional[list[str]]) -> Optional[list[str]]:
@@ -43,7 +52,13 @@ class AttestationServer(WebServer):
     def _setup_routes(self):
         """Setup web routes."""
         self.app.add_api_route("/health", self.ping, methods=["GET"])
-        self.app.add_api_route("/attest", self.attest, methods=["GET"])
+        self.app.add_api_route(
+            "/attest",
+            self.attest,
+            methods=["GET"],
+            response_model=AttestationResponse,
+            response_model_exclude_none=True,
+        )
         self.app.add_api_route("/devices", self.get_device_info, methods=["GET"])
         # Aliases onto one handler, not two formats: both return the same unqualified
         # base64 blob. /tdx/quote predates AMD support and its name is now a misnomer on
@@ -58,8 +73,29 @@ class AttestationServer(WebServer):
     async def ping(self):
         return "pong"
 
+    async def _quote_nonce(
+        self, request: Request, nonce: str
+    ) -> tuple[str, Optional[Workload]]:
+        """The nonce a quote carries for this caller, and the workload it stands for.
+
+        A request the proxy marked with a chute pod's address gets sha256(nonce ‖ image
+        digest) of that pod's chute container; any other request gets its nonce as given.
+        """
+        pod_ip = request.headers.get(CHUTE_POD_IP_HEADER)
+        if pod_ip is None:
+            return nonce, None
+
+        validate_quote_nonce(nonce)
+        digest = await caller_image_digest(
+            pod_ip,
+            self.config.cri_list_socket,
+            self.config.cri_list_timeout_seconds,
+        )
+        return bind_nonce(nonce, digest), Workload(image_digest=digest)
+
     async def attest(
         self,
+        request: Request,
         nonce: str = Query(..., description="Nonce to include in the quote"),
         gpu_ids: Optional[list[str]] = Query(
             None,
@@ -68,21 +104,27 @@ class AttestationServer(WebServer):
     ):
         try:
             gpu_ids = _normalize_gpu_ids(gpu_ids)
+            quote_nonce, workload = await self._quote_nonce(request, nonce)
             quote_provider = QuoteProvider.create()
             with NvEvidenceProvider() as nvtrust_provider:
-                quote_content = await quote_provider.get_quote(nonce)
+                quote_content = await quote_provider.get_quote(quote_nonce)
                 nvtrust_evidence = await nvtrust_provider.get_evidence(
                     self.config.hostname, nonce, gpu_ids
                 )
 
             encoded_quote = base64.b64encode(quote_content).decode("utf-8")
             return AttestationResponse(
-                quote=encoded_quote, nvtrust_evidence=nvtrust_evidence
+                quote=encoded_quote,
+                nvtrust_evidence=nvtrust_evidence,
+                workload=workload,
             )
 
         except NonceError as e:
             logger.warning(f"Rejected attestation request with invalid nonce: {e}")
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        except WorkloadDigestError as e:
+            logger.warning(f"Rejected attestation request from a pod: {e}")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
         except AttestationException as e:
             logger.error(f"Error generating attestation evidence: {e}")
             raise HTTPException(
@@ -124,7 +166,9 @@ class AttestationServer(WebServer):
             )
 
     async def get_quote(
-        self, nonce: str = Query(..., description="Nonce to include in the quote")
+        self,
+        request: Request,
+        nonce: str = Query(..., description="Nonce to include in the quote"),
     ):
         """A nonce-bound quote as bare base64, with no indication of which TEE made it.
 
@@ -138,8 +182,9 @@ class AttestationServer(WebServer):
         inside the guest changed.
         """
         try:
+            quote_nonce, _ = await self._quote_nonce(request, nonce)
             provider = QuoteProvider.create()
-            quote_content = await provider.get_quote(nonce)
+            quote_content = await provider.get_quote(quote_nonce)
 
             return base64.b64encode(quote_content).decode("utf-8")
         except HTTPException:
@@ -147,6 +192,9 @@ class AttestationServer(WebServer):
         except NonceError as e:
             logger.warning(f"Rejected quote request with invalid nonce: {e}")
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        except WorkloadDigestError as e:
+            logger.warning(f"Rejected quote request from a pod: {e}")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
         except Exception as e:
             logger.error(f"Unexpected error generating attestation evidence:{e}")
             raise HTTPException(

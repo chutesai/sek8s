@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from loguru import logger
 from sek8s_common.auth import authorize
+from sek8s_common.constants import CHUTE_POD_IP_HEADER
 from sek8s_common.server import WebServer
 
 SERVICE_NAMESPACE = os.getenv("WORKLOAD_NAMESPACE", "chutes")
@@ -32,6 +33,7 @@ MAX_CONSECUTIVE_FAILURES = 5
 
 # Host-service routes that fork chutes-nvevidence; everything else on the socket is cheap.
 EVIDENCE_PATHS = frozenset({"attest", "nvtrust/evidence"})
+_CHUTE_POD_IP_KEY = CHUTE_POD_IP_HEADER.lower()
 
 EXTERNAL_PORT = int(os.getenv("EXTERNAL_PORT", "8443"))
 INTERNAL_PORT = int(os.getenv("INTERNAL_PORT", "8444"))
@@ -334,8 +336,9 @@ class BaseProxyServer(WebServer):
         headers = self.extract_client_cert_info(request)
 
         for key, value in request.headers.items():
-            if key.lower() not in ["host", "content-length"]:
+            if key.lower() not in ["host", "content-length", _CHUTE_POD_IP_KEY]:
                 headers[key] = value
+        headers.update(self._chute_pod_headers(request))
 
         return await self.proxy_request(
             target_url="http://localhost",
@@ -347,6 +350,10 @@ class BaseProxyServer(WebServer):
             use_unix_socket=True,
             expose_errors=self._exposes_errors(request),
         )
+
+    def _chute_pod_headers(self, request: Request) -> Dict[str, str]:
+        """Headers this port adds to a request it forwards to the host service."""
+        return {}
 
     def _add_host_service_routes(self, *, evidence_handler, default_handler):
         """Register the /server/* routes, evidence first.
@@ -619,6 +626,12 @@ class InternalProxyServer(BaseProxyServer):
     ):
 
         super().__init__(config, shared_resources, "INTERNAL")
+
+    def _chute_pod_headers(self, request: Request) -> Dict[str, str]:
+        """The chute pod address the request arrived from; chute pods call this port."""
+        if request.client is None:
+            raise HTTPException(status_code=400, detail="Caller address not available")
+        return {CHUTE_POD_IP_HEADER: request.client.host}
 
     def _setup_routes(self):
         """Setup routes with no authentication."""

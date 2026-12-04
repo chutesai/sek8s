@@ -1,9 +1,11 @@
+import hashlib
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from sek8s.config import AttestationServiceConfig
+from sek8s.exceptions import WorkloadDigestError, WorkloadRuntimeError
 from sek8s.models import DeviceInfo
 from sek8s.providers.gpu import sanitize_gpu_id
 from sek8s.services.attestation import AttestationServer
@@ -174,3 +176,118 @@ def test_nvtrust_endpoint_with_comma_separated_gpu_ids(attestation_client):
         "123",
         ["GPU-a", "GPU-b"],
     )
+
+
+POD_IP_HEADER = "X-Chute-Pod-IP"
+POD_DIGEST = "sha256:" + "c" * 64
+
+
+@pytest.fixture
+def pod_digest(monkeypatch):
+    """Stub the runtime lookup; records the addresses it was asked about."""
+    lookup = AsyncMock(return_value=POD_DIGEST)
+    monkeypatch.setattr("sek8s.services.attestation.caller_image_digest", lookup)
+    return lookup
+
+
+def _bound(nonce, digest=POD_DIGEST):
+    return hashlib.sha256(
+        bytes.fromhex(nonce) + bytes.fromhex(digest.removeprefix("sha256:"))
+    ).hexdigest()
+
+
+def test_attest_without_a_chute_pod_address_uses_the_nonce_as_given(
+    attestation_client, pod_digest
+):
+    nonce = "a" * 64
+    response = attestation_client.get("/attest", params={"nonce": nonce})
+
+    assert response.status_code == 200
+    assert "workload" not in response.json()
+    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(nonce)
+    pod_digest.assert_not_awaited()
+
+
+def test_attest_for_a_pod_binds_its_image_digest_into_the_quote_nonce(
+    attestation_client, pod_digest
+):
+    nonce = "a" * 64
+    response = attestation_client.get(
+        "/attest", params={"nonce": nonce}, headers={POD_IP_HEADER: "10.42.0.20"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["workload"] == {"image_digest": POD_DIGEST}
+    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(_bound(nonce))
+    assert pod_digest.await_args.args[0] == "10.42.0.20"
+
+
+def test_attest_for_a_pod_leaves_the_gpu_evidence_nonce_as_given(
+    attestation_client, pod_digest
+):
+    nonce = "a" * 64
+    attestation_client.get(
+        "/attest", params={"nonce": nonce}, headers={POD_IP_HEADER: "10.42.0.20"}
+    )
+
+    attestation_client.nvtrust_provider.get_evidence.assert_awaited_once_with(
+        "test-node", nonce, None
+    )
+
+
+@pytest.mark.parametrize("route", ["/quote", "/tdx/quote"])
+def test_quote_for_a_pod_binds_its_image_digest(attestation_client, pod_digest, route):
+    nonce = "a" * 64
+    response = attestation_client.get(
+        route, params={"nonce": nonce}, headers={POD_IP_HEADER: "10.42.0.20"}
+    )
+
+    assert response.status_code == 200
+    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(_bound(nonce))
+
+
+@pytest.mark.parametrize("route", ["/quote", "/tdx/quote"])
+def test_quote_without_a_chute_pod_address_uses_the_nonce_as_given(
+    attestation_client, pod_digest, route
+):
+    nonce = "a" * 64
+    response = attestation_client.get(route, params={"nonce": nonce})
+
+    assert response.status_code == 200
+    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(nonce)
+
+
+@pytest.mark.parametrize("route", ["/attest", "/quote", "/tdx/quote"])
+def test_pod_without_a_chute_workload_gets_no_quote(
+    attestation_client, pod_digest, route
+):
+    pod_digest.side_effect = WorkloadDigestError("Pod has no 'chute' container")
+    response = attestation_client.get(
+        route, params={"nonce": "a" * 64}, headers={POD_IP_HEADER: "10.42.0.20"}
+    )
+
+    assert response.status_code == 403
+    attestation_client.tdx_provider.get_quote.assert_not_awaited()
+
+
+@pytest.mark.parametrize("route", ["/attest", "/quote", "/tdx/quote"])
+def test_unreadable_runtime_gets_a_pod_no_quote(attestation_client, pod_digest, route):
+    pod_digest.side_effect = WorkloadRuntimeError("Could not read the runtime")
+    response = attestation_client.get(
+        route, params={"nonce": "a" * 64}, headers={POD_IP_HEADER: "10.42.0.20"}
+    )
+
+    assert response.status_code == 500
+    attestation_client.tdx_provider.get_quote.assert_not_awaited()
+
+
+@pytest.mark.parametrize("route", ["/attest", "/quote", "/tdx/quote"])
+def test_pod_request_with_an_invalid_nonce_is_refused_before_the_lookup(
+    attestation_client, pod_digest, route
+):
+    response = attestation_client.get(
+        route, params={"nonce": "abc"}, headers={POD_IP_HEADER: "10.42.0.20"}
+    )
+
+    assert response.status_code == 400
+    pod_digest.assert_not_awaited()

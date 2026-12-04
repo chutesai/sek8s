@@ -5,3 +5,6 @@
   no other purpose is accepted, and the internal port does not serve the route. The response
   carries the same `X-Signature` body signature as proxied responses. When the file is absent
   or the setting is unset the route answers 503.
+- The internal port, which chute pods call, sets `X-Chute-Pod-IP` on requests it forwards to
+  the attestation service to the address the request arrived from, replacing any value the
+  request carried. The external port does not forward that header.
