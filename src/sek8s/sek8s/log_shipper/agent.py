@@ -30,10 +30,9 @@ from .shipper import PodLogShipper
 def build_ssl_context(config: LogShipperConfig) -> ssl.SSLContext:
     """TLS context presenting the registry mTLS leaf as the client identity.
 
-    Server verification stays on (default CA bundle) — the CVM proxy presents a
-    publicly-trusted cert.
+    The server certificate must chain to the Chutes root certificates.
     """
-    context = ssl.create_default_context()
+    context = ssl.create_default_context(cafile=str(config.tls_roots_path))
     context.load_cert_chain(
         certfile=str(config.mtls_cert_path), keyfile=str(config.mtls_key_path)
     )

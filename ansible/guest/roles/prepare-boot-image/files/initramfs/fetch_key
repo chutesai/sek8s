@@ -62,9 +62,10 @@ if [ -d /etc/netplan ]; then
     cp /etc/netplan/*.yaml $DESTDIR/etc/network/ 2>/dev/null || true
 fi
 
-# SSL certificates for HTTPS
-mkdir -p $DESTDIR/etc/ssl/certs
-cp /etc/ssl/certs/ca-certificates.crt $DESTDIR/etc/ssl/certs/
+# TLS trust store: the Chutes root certificates (chutes-tls-roots role). Every HTTPS call the
+# initramfs makes goes to a Chutes host.
+mkdir -p $DESTDIR/etc/chutes/tls
+cp /etc/chutes/tls/chutes-roots.crt $DESTDIR/etc/chutes/tls/
 
 # TDX configuration
 if [ -f /etc/tdx-luks.conf ]; then

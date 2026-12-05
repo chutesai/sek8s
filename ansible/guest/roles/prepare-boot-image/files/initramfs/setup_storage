@@ -246,7 +246,7 @@ confirm_rotation() {
     fi
 
     local timeout="${TDX_TIMEOUT:-30}"
-    local ca_cert="/etc/ssl/certs/ca-certificates.crt"
+    local ca_cert="/etc/chutes/tls/chutes-roots.crt"
     local client_cert="/run/chutes/vm-root-ca/ca.crt"
     local client_key="/run/chutes/vm-root-ca/ca.key"
     local confirm_url

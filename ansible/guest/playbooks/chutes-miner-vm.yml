@@ -268,6 +268,19 @@
         apply:
           tags: signing-keys
 
+- name: Install the Chutes TLS root certificates
+  hosts: vm
+  become: true
+  tags:
+    - chutes-tls-roots
+    - build
+  tasks:
+    - name: Chutes TLS roots
+      ansible.builtin.include_role:
+        name: chutes-tls-roots
+        apply:
+          tags: chutes-tls-roots
+
 - name: Install VM mTLS initramfs cert lifecycle
   hosts: vm
   become: true

@@ -11,7 +11,7 @@ from typing import Any, List
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sek8s_common.constants import MTLS_CLIENT_CERT, MTLS_CLIENT_KEY
+from sek8s_common.constants import CHUTES_TLS_ROOTS, MTLS_CLIENT_CERT, MTLS_CLIENT_KEY
 
 
 class LogShipperConfig(BaseSettings):
@@ -34,6 +34,11 @@ class LogShipperConfig(BaseSettings):
         default=Path(MTLS_CLIENT_KEY),
         alias="SEK8S_MTLS_CLIENT_KEY",
         description="Private key for the mTLS client leaf",
+    )
+    tls_roots_path: Path = Field(
+        default=Path(CHUTES_TLS_ROOTS),
+        alias="CHUTES_TLS_ROOTS",
+        description="Root certificates the validator's server certificate must chain to",
     )
     # HTTP status the validator returns to signal "stop capturing this pod".
     # Any other 2xx = keep sending; non-2xx / connection error = transient retry.

@@ -18,3 +18,8 @@ CHUTE_POD_IP_HEADER = "X-Chute-Pod-IP"
 # registry-tls/ for legacy reasons — the identity is not registry-specific.)
 MTLS_CLIENT_CERT = "/run/chutes/registry-tls/client.crt"
 MTLS_CLIENT_KEY = "/run/chutes/registry-tls/client.key"
+
+# The root certificates Chutes hosts (cvm.chutes.ai, registry.chutes.ai, api.chutes.ai) chain
+# to, installed by the chutes-tls-roots role. Connections to those hosts use this file as their
+# trust store; its directory holds nothing else.
+CHUTES_TLS_ROOTS = "/etc/chutes/tls/chutes-roots.crt"

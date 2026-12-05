@@ -32,6 +32,8 @@ case $1 in prereqs) prereqs; exit 0;; esac
 
 CONF_FILE="/etc/chutes/signing-keys.conf"
 ROOT_KEY="/etc/chutes/root-signing-key.pem"
+# The Chutes root certificates (chutes-tls-roots role), copied in by the fetch_key hook.
+TLS_ROOTS="${TLS_ROOTS:-/etc/chutes/tls/chutes-roots.crt}"
 OUTPUT_DIR="/run/chutes/signing-keys"
 SIGNING_KEYS_URL=""
 TIMEOUT=30
@@ -64,7 +66,7 @@ BUNDLE=""
 ATTEMPT=0
 while [ "$ATTEMPT" -lt "$RETRY_COUNT" ]; do
     ATTEMPT=$((ATTEMPT + 1))
-    BUNDLE=$(curl -sf --max-time "$TIMEOUT" "$SIGNING_KEYS_URL" 2>/dev/null) && \
+    BUNDLE=$(curl -sf --max-time "$TIMEOUT" --cacert "$TLS_ROOTS" "$SIGNING_KEYS_URL" 2>/dev/null) && \
         [ -n "$BUNDLE" ] && break
     log_warning_msg "fetch-signing-keys: attempt $ATTEMPT/$RETRY_COUNT failed"
     BUNDLE=""

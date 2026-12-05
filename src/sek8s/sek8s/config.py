@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sek8s_common.config import AuthConfig, ServerConfig
+from sek8s_common.constants import CHUTES_TLS_ROOTS
 from sek8s_common.hotkey import load_miner_keypair
 from substrateinterface import Keypair
 
@@ -98,6 +99,11 @@ class CacheConfig(AuthConfig):
         default="https://api.chutes.ai",
         alias="VALIDATOR_BASE_URL",
         description="Base URL for validator API (e.g. GET /chutes/{chute_id}/hf_info, GET /misc/hf_repo_info)",
+    )
+    tls_roots_path: Path = Field(
+        default=Path(CHUTES_TLS_ROOTS),
+        alias="CHUTES_TLS_ROOTS",
+        description="Root certificates the validator's server certificate must chain to",
     )
 
     model_config = SettingsConfigDict(

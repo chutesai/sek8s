@@ -29,6 +29,11 @@
 - The mutating admission webhook sets `allowPrivilegeEscalation: false` and drops all
   capabilities on every container and init container of a new Pod in the `chutes` namespace,
   keeping capabilities the spec adds. The admission policy requires both on Pod creation.
+- New `chutes-tls-roots` role installs `/etc/chutes/tls/chutes-roots.crt` (measured): the root
+  certificates that `cvm.chutes.ai`, `registry.chutes.ai` and `api.chutes.ai` chain to
+  (Go Daddy Root Certificate Authority - G2 and GoDaddy TLS Root CA - R1). The file is joined
+  from the role's `files/roots/`, one PEM file per certificate.
+
 ### Changed
 - Cluster state is created at boot; the image ships none. The image build removes the
   k3s datastore, tokens and credential files (`server/db`, `server/cred`, `server/token`,
@@ -55,6 +60,13 @@
 - The attestation service's unix socket is created with mode 0660 (`UDS_MODE` in
   `attestation-service.env`; servers accept `UDS_MODE` to bind their socket with a set mode).
   The attestation proxy reaches it through the `tdx-attest` group, as before.
+- Connections to Chutes hosts trust the Chutes root certificates
+  (`/etc/chutes/tls/chutes-roots.crt`) and nothing else: the boot calls in the initramfs
+  (boot attestation, provisioning, key and signing key fetches), the log shipper, the system
+  manager's validator calls, and cosign runs where the image and its signatures are both on
+  `registry.chutes.ai`. The initramfs carries that file in place of the system certificate
+  bundle. Other connections, including containerd's image pulls and model downloads, keep
+  the system store.
 - The cache tree is accessible to its owner and group only. `setup-cache.sh` sets the cache
   root to mode 2770 and, on every boot, gives owner and group read and write (and search on
   directories) across the tree and removes access for other users; a file is executable only

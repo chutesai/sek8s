@@ -46,7 +46,7 @@ FETCH_ATTEMPTS=0
 CA_DIR="/run/chutes/vm-root-ca"
 CLIENT_CERT="${CA_DIR}/ca.crt"
 CLIENT_KEY="${CA_DIR}/ca.key"
-API_CA_CERT="/etc/ssl/certs/ca-certificates.crt"
+API_CA_CERT="/etc/chutes/tls/chutes-roots.crt"
 
 # Endpoints (paths are stable, not configurable). TDX_BASE_URL comes from /etc/tdx-luks.conf.
 API_ENDPOINT="${TDX_BASE_URL}/servers/boot/attestation"
