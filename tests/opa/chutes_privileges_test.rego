@@ -57,16 +57,25 @@ test_added_capabilities_are_kept_alongside_the_drop if {
 	count(privileges_denials(privileges_request("CREATE", "miner", [container], []))) == 0
 }
 
-test_capability_spellings_are_normalized if {
+test_drop_all_is_accepted_in_any_case if {
 	container := privileges_container("chute", "registry.example/owner/app:1", {
 		"allowPrivilegeEscalation": false,
 		"capabilities": {"drop": ["all"]},
 	})
 	init := privileges_container("cache-init", "parachutes/cache-cleaner@sha256:abc", {
 		"allowPrivilegeEscalation": false,
-		"capabilities": {"drop": ["CAP_ALL"]},
+		"capabilities": {"drop": ["NET_RAW", "All"]},
 	})
 	count(privileges_denials(privileges_request("CREATE", "miner", [container], [init]))) == 0
+}
+
+test_cap_prefixed_all_is_not_accepted_as_all if {
+	container := privileges_container("chute", "registry.example/owner/app:1", {
+		"allowPrivilegeEscalation": false,
+		"capabilities": {"drop": ["CAP_ALL"]},
+	})
+	msgs := privileges_denials(privileges_request("CREATE", "miner", [container], []))
+	"Chutes namespace: container 'chute' must drop its default capabilities" in msgs
 }
 
 test_container_without_a_security_context_is_denied if {

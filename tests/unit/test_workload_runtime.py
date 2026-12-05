@@ -23,13 +23,17 @@ DIGEST_B = "sha256:" + "b" * 64
 POD_A, POD_B = "a" * 64, "b" * 64
 
 
-def _pod(sandbox_id, ip):
+CHUTE_LABELS = {"chutes/chute": "true", "chutes/config-id": "cfg-1"}
+
+
+def _pod(sandbox_id, ip, labels=CHUTE_LABELS):
     return {
         "status": {
             "id": sandbox_id,
             "metadata": {"name": "pod-name-1", "namespace": "chutes"},
             "network": {"additionalIps": [], "ip": ip},
             "state": "SANDBOX_READY",
+            "labels": labels,
         }
     }
 
@@ -69,7 +73,6 @@ STATE = _state(
     [
         _container(POD_A, digest=DIGEST_A),
         _container(POD_B, digest=DIGEST_B),
-        _container(POD_B, name="other"),
     ],
 )
 
@@ -97,10 +100,27 @@ async def runtime_socket(tmp_path):
 
 
 def test_containers_are_those_of_the_pod_at_the_address():
-    containers = pod_containers(STATE, "10.42.0.21")
+    state = _state(
+        [_pod(POD_A, "10.42.0.20"), _pod(POD_B, "10.42.0.21")],
+        [_container(POD_A), _container(POD_B), _container(POD_B, name="other")],
+    )
+
+    containers = pod_containers(state, "10.42.0.21")
 
     assert [c["metadata"]["name"] for c in containers] == ["chute", "other"]
     assert {c["podSandboxId"] for c in containers} == {POD_B}
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [{}, None, {"chutes/config-id": "cfg-1"}, {"chutes/chute": "false"}],
+    ids=["empty", "absent", "no-chute-label", "other-value"],
+)
+def test_pod_without_the_chute_label_is_refused(labels):
+    state = _state([_pod(POD_A, "10.42.0.20", labels)], [_container(POD_A)])
+
+    with pytest.raises(WorkloadDigestError, match="not a chute workload"):
+        pod_containers(state, "10.42.0.20")
 
 
 def test_address_is_compared_as_an_address_not_as_text():
@@ -162,6 +182,20 @@ async def test_caller_digest_is_the_chute_digest_of_the_pod_at_the_address(
 
     assert await caller_image_digest("10.42.0.20", path, 5.0) == DIGEST_A
     assert await caller_image_digest("10.42.0.21", path, 5.0) == DIGEST_B
+
+
+@pytest.mark.asyncio
+async def test_caller_digest_is_refused_for_a_pod_running_another_container(
+    runtime_socket,
+):
+    state = _state(
+        [_pod(POD_A, "10.42.0.20")],
+        [_container(POD_A), _container(POD_A, name="sidecar", digest=DIGEST_B)],
+    )
+    runtime_socket["payload"] = json.dumps(state).encode()
+
+    with pytest.raises(WorkloadDigestError, match="other than 'chute': sidecar"):
+        await caller_image_digest("10.42.0.20", runtime_socket["path"], 5.0)
 
 
 @pytest.mark.asyncio

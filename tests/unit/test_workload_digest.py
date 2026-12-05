@@ -2,7 +2,8 @@
 
 Inputs mirror a pod's entries in `crictl ps -o json` and the entries of `crictl images -o
 json`. The result is the digest the container named `chute` was pinned to, confirmed against
-the image ID the runtime ran, and nothing else from the runtime's data.
+the image ID the runtime ran, and nothing else from the runtime's data. A pod running any other
+container gets no digest.
 """
 
 import hashlib
@@ -56,12 +57,18 @@ IMAGES = [_image(ID_A, (DIGEST_A,)), _image(ID_B, (DIGEST_B,))]
 
 
 def test_digest_is_the_one_the_chute_container_was_pinned_to():
+    assert chute_image_digest([_container("chute", DIGEST_A, ID_A)], IMAGES) == DIGEST_A
+
+
+@pytest.mark.parametrize("other", ["cache-init", "sidecar"])
+def test_pod_running_any_other_container_is_refused(other):
     containers = [
-        _container("cache-init", DIGEST_B, ID_B),
+        _container(other, DIGEST_B, ID_B),
         _container("chute", DIGEST_A, ID_A),
     ]
 
-    assert chute_image_digest(containers, IMAGES) == DIGEST_A
+    with pytest.raises(WorkloadDigestError, match=f"other than 'chute': {other}"):
+        chute_image_digest(containers, IMAGES)
 
 
 def test_the_latest_attempt_of_the_chute_container_is_the_one_reported():
@@ -74,7 +81,7 @@ def test_the_latest_attempt_of_the_chute_container_is_the_one_reported():
 
 
 def test_digest_does_not_depend_on_input_order():
-    one, two = _container("chute"), _container("cache-init", DIGEST_B, ID_B)
+    one, two = _container("chute", attempt=0), _container("chute", attempt=1)
 
     assert chute_image_digest([one, two], IMAGES) == chute_image_digest(
         [two, one], list(reversed(IMAGES))
@@ -122,10 +129,9 @@ def test_chute_container_not_referenced_by_digest_is_refused(reference):
         chute_image_digest([container], IMAGES)
 
 
-@pytest.mark.parametrize("containers", [[], [_container("cache-init", DIGEST_B, ID_B)]])
-def test_pod_without_a_chute_container_is_refused(containers):
+def test_pod_without_a_chute_container_is_refused():
     with pytest.raises(WorkloadDigestError, match="no 'chute' container"):
-        chute_image_digest(containers, IMAGES)
+        chute_image_digest([], IMAGES)
 
 
 def _without(key):

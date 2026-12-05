@@ -489,8 +489,11 @@ chutes_pod_containers(spec) := array.concat(
 	object.get(spec, "initContainers", []),
 )
 
-chutes_dropped_capabilities(container) := {normalized_capability(cap) |
+# The runtime treats only the word ALL (any case) as every capability; another spelling such as
+# CAP_ALL names no capability and drops nothing.
+chutes_drops_all(container) if {
 	some cap in object.get(container, ["securityContext", "capabilities", "drop"], [])
+	upper(cap) == "ALL"
 }
 
 deny contains msg if {
@@ -509,7 +512,7 @@ deny contains msg if {
 	input.request.kind.kind == "Pod"
 	helpers.is_pod_resource
 	some container in chutes_pod_containers(input.request.object.spec)
-	not "ALL" in chutes_dropped_capabilities(container)
+	not chutes_drops_all(container)
 	msg := sprintf("Chutes namespace: container '%s' must drop its default capabilities", [container.name])
 }
 

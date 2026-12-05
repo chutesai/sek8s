@@ -131,6 +131,26 @@
   are no longer read.
 - The image no longer registers any Helm repo (`chutes`, `nvidia`, `prometheus-community`,
   `metrics-server`) or carries their cached indexes.
+- Admission policy (new `chute_identity.rego`) in the `chutes` namespace:
+  - A Pod or Job with a container named `chute` or an image from the validator registry must
+    carry `chutes/chute=true`; other workload kinds may not hold such a container.
+  - On Pod UPDATE, `chutes/*` labels and container images may not change.
+  - A chute workload runs only the `chute` container and at most the `cache-init` init
+    container, with no `shareProcessNamespace`, `PATH`/`HOME` env, `workingDir` or
+    `subPath`/`subPathExpr`; the `chute` container mounts only at `/cache`, `/tmp` and
+    `/dev/shm`, and `cache-init` only at `/cache`. Group IDs are 1000; `sysctls`,
+    `seLinuxOptions`, `appArmorProfile` (and its annotation), `procMount`, `hostUsers` and
+    `hostAliases` are absent; `runtimeClassName` is `nvidia` if set.
+  - A chute workload may not be named with a prefix the pods/log authorizer reserves for
+    system workloads (`agent-`, `chutes-registry-`, `failed-chute-cleanup-`).
+  - No container created by a user sets `args`.
+- Admission policy refuses `hostPort` and `hostIP` for users in every namespace.
+- Users may only rollout-restart Deployments and DaemonSets in the `chutes` namespace too (a
+  `restartedAt`-only change), as in every other namespace.
+- The admission policy and the mutating webhook accept only `ALL` (any case) as dropping every
+  capability; the webhook replaces any other drop list with `["ALL"]`.
+- The attestation service issues a workload quote only for a pod that carries
+  `chutes/chute=true` and runs no container other than `chute`.
 
 ### Removed
 - `process-config.py` no longer copies the miner credentials to

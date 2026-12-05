@@ -44,7 +44,13 @@ def _reference_digest(reference: Any) -> str:
 
 
 def _chute_container(containers: Iterable[dict]) -> dict:
-    """The most recent attempt of the pod's chute container."""
+    """The most recent attempt of the pod's chute container, the only container it runs."""
+    containers = list(containers)
+    others = sorted({c["metadata"]["name"] for c in containers} - {CHUTE_CONTAINER})
+    if others:
+        raise WorkloadDigestError(
+            f"Pod runs containers other than {CHUTE_CONTAINER!r}: {', '.join(others)}"
+        )
     attempts = [c for c in containers if c["metadata"]["name"] == CHUTE_CONTAINER]
     if not attempts:
         raise WorkloadDigestError(f"Pod has no {CHUTE_CONTAINER!r} container")

@@ -397,7 +397,7 @@ test_allow_miner_restart_deployment_outside_chutes if {
 		},
 		"userInfo": {"username": "miner"},
 	}
-	not deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	not deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 test_allow_miner_restart_daemonset_in_kube_system if {
@@ -423,7 +423,7 @@ test_allow_miner_restart_daemonset_in_kube_system if {
 		},
 		"userInfo": {"username": "miner"},
 	}
-	not deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	not deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 # =============================================================================
@@ -455,7 +455,7 @@ test_deny_miner_inject_annotation_alongside_restart_outside_chutes if {
 		},
 		"userInfo": {"username": "miner"},
 	}
-	deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 test_deny_miner_inject_volume_alongside_restart_outside_chutes if {
@@ -490,7 +490,7 @@ test_deny_miner_inject_volume_alongside_restart_outside_chutes if {
 		},
 		"userInfo": {"username": "miner"},
 	}
-	deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 test_deny_miner_inject_privileged_alongside_restart_outside_chutes if {
@@ -524,7 +524,7 @@ test_deny_miner_inject_privileged_alongside_restart_outside_chutes if {
 		},
 		"userInfo": {"username": "miner"},
 	}
-	deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 test_deny_miner_modify_deployment_without_restart_outside_chutes if {
@@ -552,7 +552,7 @@ test_deny_miner_modify_deployment_without_restart_outside_chutes if {
 		},
 		"userInfo": {"username": "miner"},
 	}
-	deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 # No-op patch where restartedAt already exists but didn't change — must be
@@ -586,7 +586,7 @@ test_deny_miner_noop_patch_with_stale_restarted_at if {
 		},
 		"userInfo": {"username": "miner"},
 	}
-	deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 # Subsequent rollout restart on a deployment that already has restartedAt
@@ -620,7 +620,7 @@ test_allow_miner_re_restart_with_new_timestamp if {
 		},
 		"userInfo": {"username": "miner"},
 	}
-	not deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	not deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 # =============================================================================
@@ -652,7 +652,7 @@ test_allow_system_controller_full_update_outside_chutes if {
 		},
 		"userInfo": {"username": "system:serviceaccount:gpu-operator:gpu-operator"},
 	}
-	not deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	not deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 # =============================================================================
@@ -686,7 +686,7 @@ test_deny_miner_arbitrary_patch_deployment_kube_system if {
 		},
 		"userInfo": {"username": "miner"},
 	}
-	deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 test_allow_system_controller_update_deployment_kube_system if {
@@ -714,7 +714,7 @@ test_allow_system_controller_update_deployment_kube_system if {
 		},
 		"userInfo": {"username": "system:serviceaccount:kube-system:deployment-controller"},
 	}
-	not deny["Outside chutes namespace, PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
+	not deny["PATCH on Deployment/DaemonSet may only change spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]"] with input as {"request": req}
 }
 
 test_allow_privileged_ephemeral_container_for_system_user if {

@@ -65,6 +65,15 @@ def test_privilege_escalation_set_true_becomes_false():
     assert patch["value"]["allowPrivilegeEscalation"] is False
 
 
+@pytest.mark.parametrize("drop", [["CAP_ALL"], ["cap_all"]])
+def test_cap_prefixed_all_becomes_all(drop):
+    current = {"allowPrivilegeEscalation": False, "capabilities": {"drop": drop}}
+
+    (patch,) = build(_req([_container(security_context=current)]))
+
+    assert patch["value"]["capabilities"] == {"drop": ["ALL"]}
+
+
 @pytest.mark.parametrize("drop", [["ALL"], ["all"], ["NET_RAW", "ALL"]])
 def test_container_that_already_has_both_fields_is_not_patched(drop):
     current = {"allowPrivilegeEscalation": False, "capabilities": {"drop": drop}}

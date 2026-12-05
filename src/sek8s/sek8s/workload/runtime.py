@@ -6,7 +6,7 @@ document holds the ready pod sandboxes of the chutes namespace (`crictl inspectp
 carries each pod's IP), the running containers (`crictl ps`) and the images
 (`crictl images`).
 
-A pod is found by the IP its request arrived from.
+A pod is found by the IP its request arrived from, and must carry the chute workload label.
 """
 
 import asyncio
@@ -19,6 +19,9 @@ from sek8s.workload.digest import chute_image_digest
 
 # Well above a full node's worth of pods and containers.
 MAX_STATE_BYTES = 8 * 1024 * 1024
+
+# The label the admission policy requires on every chute workload.
+CHUTE_LABEL = ("chutes/chute", "true")
 
 
 async def read_runtime_state(socket_path: str, timeout: float) -> dict:
@@ -64,25 +67,28 @@ def _address(value: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None
 
 
 def pod_containers(state: dict, pod_ip: str) -> list[dict]:
-    """The runtime's container entries for the one ready pod that holds ``pod_ip``."""
+    """The runtime's container entries for the one ready chute pod that holds ``pod_ip``."""
     address = _address(pod_ip)
     if address is None:
         raise WorkloadDigestError(f"Not a pod address: {pod_ip!r}")
 
     try:
-        sandbox_ids = [
-            pod["status"]["id"]
+        sandboxes = [
+            pod["status"]
             for pod in state["pods"]
             if _address(pod["status"]["network"]["ip"]) == address
         ]
-        if len(sandbox_ids) != 1:
+        if len(sandboxes) != 1:
             raise WorkloadDigestError(
-                f"Expected one ready chute pod at {address}, found {len(sandbox_ids)}"
+                f"Expected one ready chute pod at {address}, found {len(sandboxes)}"
             )
+        key, value = CHUTE_LABEL
+        if (sandboxes[0].get("labels") or {}).get(key) != value:
+            raise WorkloadDigestError(f"Pod at {address} is not a chute workload")
         return [
             container
             for container in state["containers"]["containers"]
-            if container["podSandboxId"] == sandbox_ids[0]
+            if container["podSandboxId"] == sandboxes[0]["id"]
         ]
     except (KeyError, TypeError) as e:
         raise WorkloadRuntimeError(f"Unexpected container runtime data: {e!r}") from e

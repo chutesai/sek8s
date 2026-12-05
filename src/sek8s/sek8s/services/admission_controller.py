@@ -589,10 +589,8 @@ class AdmissionWebhookServer(WebServer):
             for idx, container in enumerate(spec.get(field) or []):
                 current = container.get("securityContext") or {}
                 capabilities = dict(current.get("capabilities") or {})
-                dropped = {
-                    str(cap).upper().removeprefix("CAP_")
-                    for cap in capabilities.get("drop") or []
-                }
+                # The runtime treats only the word ALL as every capability.
+                dropped = {str(cap).upper() for cap in capabilities.get("drop") or []}
                 if "ALL" not in dropped:
                     capabilities["drop"] = ["ALL"]
 
