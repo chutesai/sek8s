@@ -9,7 +9,6 @@
   loop:
     - /usr/local/bin/k3s-init-scripts
     - /var/lib/rancher/k3s/init-markers
-    - /var/lib/rancher/k3s/credentials
     - /var/log
 
 # Written on EVERY build, not just debug. /etc/systemd/system is measured as a whole directory,

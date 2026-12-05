@@ -1,9 +1,8 @@
 """process-config.py carries exactly one miner key from the config volume into the guest.
 
 The config volume holds miner-ss58 plus either miner-private-key (128 hex, current hotkey files)
-or miner-seed (64 hex). The key is copied to the k3s credentials dir and exported to
-system-manager's miner.env; the other key never appears, even when an earlier boot left it on the
-storage-backed credentials dir.
+or miner-seed (64 hex). The key is exported to system-manager's miner.env; the other key never
+appears.
 """
 
 import importlib.machinery
@@ -41,21 +40,17 @@ def pc(monkeypatch, tmp_path):
     loader.exec_module(module)
 
     volume = tmp_path / "config"
-    creds = tmp_path / "credentials"
     volume.mkdir()
     monkeypatch.setattr(
         module,
         "EXPECTED_FILES",
         {name: str(volume / name) for name in module.EXPECTED_FILES},
     )
-    monkeypatch.setattr(module, "MINER_CREDS_DIR", str(creds))
-    monkeypatch.setattr(module, "MINER_SS58_TARGET", str(creds / "miner-ss58"))
     monkeypatch.setattr(module, "SYSTEM_MANAGER_MINER_ENV", str(tmp_path / "miner.env"))
     monkeypatch.setattr(module, "LOG_FILE", str(tmp_path / "log" / "validator.log"))
     monkeypatch.setattr(os, "chown", lambda *args, **kwargs: None)
 
     module.volume = volume
-    module.creds = creds
     module.miner_env = tmp_path / "miner.env"
     return module
 
@@ -72,14 +67,12 @@ def _apply(pc):
 
 
 def test_seed_only_volume_writes_exactly_what_it_did_before(pc):
-    """Existing VMs: miner.env and the credentials dir are byte-identical to today's."""
+    """Existing VMs: miner.env is byte-identical to today's."""
     _write_volume(pc, miner_ss58=SS58, miner_seed=SEED)
 
     _apply(pc)
 
     assert pc.miner_env.read_text() == f"MINER_SS58={SS58}\nMINER_SEED={SEED}\n"
-    assert sorted(p.name for p in pc.creds.iterdir()) == ["miner-seed", "miner-ss58"]
-    assert (pc.creds / "miner-seed").read_text() == SEED + "\n"
 
 
 def test_private_key_only_volume_exports_the_private_key(pc):
@@ -90,30 +83,7 @@ def test_private_key_only_volume_exports_the_private_key(pc):
     assert pc.miner_env.read_text() == (
         f"MINER_SS58={SS58}\nMINER_PRIVATE_KEY={PRIVATE_KEY}\n"
     )
-    assert sorted(p.name for p in pc.creds.iterdir()) == [
-        "miner-private-key",
-        "miner-ss58",
-    ]
-    assert (pc.creds / "miner-private-key").stat().st_mode & 0o777 == 0o600
-
-
-@pytest.mark.parametrize(
-    "previous, current, value",
-    [
-        ("miner-seed", "miner_private_key", PRIVATE_KEY),
-        ("miner-private-key", "miner_seed", SEED),
-    ],
-)
-def test_switching_keys_removes_the_previous_boots_copy(pc, previous, current, value):
-    """The credentials dir lives on the storage volume and survives reboots."""
-    pc.creds.mkdir()
-    (pc.creds / previous).write_text("left over from an earlier boot\n")
-    _write_volume(pc, miner_ss58=SS58, **{current: value})
-
-    _apply(pc)
-
-    assert not (pc.creds / previous).exists()
-    assert (pc.creds / current.replace("_", "-")).read_text() == value + "\n"
+    assert pc.miner_env.stat().st_mode & 0o777 == 0o640
 
 
 @pytest.mark.parametrize(

@@ -226,7 +226,6 @@ done
 
 # k3s: ensure required subdirectories exist
 mkdir -p "${STORAGE_BASE}/k3s/init-markers"
-mkdir -p "${STORAGE_BASE}/k3s/credentials"
 mkdir -p "$MARKER_DIR"
 
 # chutes-agent: pod-friendly ownership (must match runAsUser/runAsGroup in pod spec)

@@ -31,8 +31,6 @@ EXPECTED_FILES = {
 
 # Target paths for configuration
 HOSTNAME_TARGET = "/etc/hostname"
-MINER_CREDS_DIR = "/var/lib/rancher/k3s/credentials"
-MINER_SS58_TARGET = os.path.join(MINER_CREDS_DIR, "miner-ss58")
 # Miner key files: the config volume carries exactly one. Each maps to the env var the services
 # read and its hex length. The private key (current hotkey files) is the 64-byte sr25519 key.
 MINER_KEYS = {
@@ -414,24 +412,7 @@ def read_miner_credentials():
     return ss58, key_name, key
 
 def apply_miner_credentials(ss58, key_name, key):
-    """Write the ss58 + the one key to the credentials dir and system-manager's miner.env.
-
-    The credentials dir is on the storage volume, so the other key's copy from an earlier boot is
-    removed: the VM holds only the credential its config volume carries.
-    """
-    if not write_target_file(ss58 + "\n", MINER_SS58_TARGET, 0o600):
-        return False
-    if not write_target_file(key + "\n", os.path.join(MINER_CREDS_DIR, key_name), 0o600):
-        return False
-    for other in MINER_KEYS:
-        stale = os.path.join(MINER_CREDS_DIR, other)
-        if other != key_name and os.path.lexists(stale):
-            try:
-                os.remove(stale)
-                log(f"Removed {stale} (config volume now carries {key_name})")
-            except OSError as e:
-                log(f"Failed to remove {stale}: {e}", "ERROR")
-                return False
+    """Write the ss58 and the one key to system-manager's miner.env."""
     SYSTEM_MANAGER_GID = 10150
     miner_env_content = f"MINER_SS58={ss58}\n{MINER_KEYS[key_name][0]}={key}\n"
     return write_target_file(miner_env_content, SYSTEM_MANAGER_MINER_ENV, 0o640, owner_uid=0, owner_gid=SYSTEM_MANAGER_GID)

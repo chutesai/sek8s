@@ -2,53 +2,85 @@
 # /usr/local/bin/k3s-cluster-reset.sh
 # Starts every boot from an empty k3s cluster.
 #
-# Cluster setup is done at boot from this image: k3s creates its datastore, certificates and
-# tokens, and the cluster-init scripts install the measured charts and write the miner
-# credentials. Before k3s starts, anything of that kind left on the storage volume is removed:
-# the k3s datastore, certificates and keys, tokens and credential files, agent certificates and
-# kubeconfigs, and cluster-init markers. The image store, the containerd config and the
-# preloaded image archives are kept.
+# The k3s data, config and kubelet directories are on the storage volume, which outlives the VM
+# image. Before k3s starts, everything in them is removed except what this boot has already
+# placed there or must keep:
 #
-# A new volume has none of this, so the same pass removes nothing. Every path is confirmed
-# absent afterwards; any failure exits non-zero, which keeps k3s from starting.
+#   k3s data dir   server/manifests/     the image's manifests (setup-storage-bind-mounts)
+#                  agent/images/         preloaded image archives (k3s-sync-containerd-assets)
+#                  agent/containerd/     the image store
+#   k3s config dir registries.yaml       the image's registry config, merged by config-manager
+#   kubelet dir    seccomp/              the image's seccomp profiles
 #
-# Args (both optional): $1 = k3s data dir, $2 = k3s config dir
+# Everything else is rebuilt from this image at boot: k3s re-extracts its userspace bundle from
+# the measured /usr/local/bin/k3s and creates its datastore, certificates and tokens,
+# k3s-pre-start writes the k3s and kubelet config, k3s-sync-containerd-assets places the
+# containerd config template, and the cluster-init scripts install the charts.
+#
+# A kept entry must not be a symbolic link and a kept directory must be a directory; otherwise
+# this exits non-zero. Removal never follows a symbolic link or crosses into another filesystem.
+# Any failure exits non-zero, which keeps k3s from starting.
+#
+# Args (all optional): $1 = k3s data dir, $2 = k3s config dir, $3 = kubelet dir
 set -euo pipefail
 
 DATA_DIR="${1:-/var/lib/rancher/k3s}"
 CONFIG_DIR="${2:-/etc/rancher/k3s}"
+KUBELET_DIR="${3:-/var/lib/kubelet}"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [k3s-cluster-reset] $1"
 }
 
-paths=(
-    "$DATA_DIR/server/db"
-    "$DATA_DIR/server/tls"
-    "$DATA_DIR/server/cred"
-    "$DATA_DIR/server/token"
-    "$DATA_DIR/server/agent-token"
-    "$DATA_DIR/server/node-token"
-    "$DATA_DIR/init-markers"
-    "$CONFIG_DIR/k3s.yaml"
-)
-shopt -s nullglob
-paths+=("$DATA_DIR"/agent/*.crt "$DATA_DIR"/agent/*.key "$DATA_DIR"/agent/*.kubeconfig)
-shopt -u nullglob
+fail() {
+    log "ERROR: $1"
+    exit 1
+}
 
 removed=0
-for path in "${paths[@]}"; do
-    if [[ -e "$path" || -L "$path" ]]; then
-        rm -rf -- "$path"
+
+# Remove every entry of $1 whose name is not in the remaining arguments. A name ending in "/"
+# must be a directory, any other name a regular file. Kept entries are checked, not entered.
+keep_only() {
+    local dir="$1"
+    shift
+    local -A keep=()
+    local name entry
+    for name in "$@"; do
+        keep["${name%/}"]="$name"
+    done
+
+    [[ -L "$dir" ]] && fail "$dir is a symbolic link"
+    [[ -e "$dir" ]] || return 0
+    [[ -d "$dir" ]] || fail "$dir is not a directory"
+
+    shopt -s nullglob dotglob
+    for entry in "$dir"/*; do
+        name="${entry##*/}"
+        if [[ -n "${keep[$name]+set}" ]]; then
+            [[ -L "$entry" ]] && fail "$entry is a symbolic link"
+            if [[ "${keep[$name]}" == */ ]]; then
+                [[ -d "$entry" ]] || fail "$entry is not a directory"
+            else
+                [[ -f "$entry" ]] || fail "$entry is not a regular file"
+            fi
+            continue
+        fi
+        rm -rf --one-file-system -- "$entry"
         removed=$((removed + 1))
-    fi
-done
+    done
 
-for path in "${paths[@]}"; do
-    if [[ -e "$path" || -L "$path" ]]; then
-        log "ERROR: $path is still present"
-        exit 1
-    fi
-done
+    for entry in "$dir"/*; do
+        name="${entry##*/}"
+        [[ -n "${keep[$name]+set}" ]] || fail "$entry is still present"
+    done
+    shopt -u nullglob dotglob
+}
 
-log "Removed $removed cluster state path(s) from $DATA_DIR"
+keep_only "$DATA_DIR" server/ agent/
+keep_only "$DATA_DIR/server" manifests/
+keep_only "$DATA_DIR/agent" images/ containerd/
+keep_only "$CONFIG_DIR" registries.yaml
+keep_only "$KUBELET_DIR" seccomp/
+
+log "Removed $removed path(s) from $DATA_DIR, $CONFIG_DIR and $KUBELET_DIR"

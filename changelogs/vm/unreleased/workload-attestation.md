@@ -41,11 +41,13 @@
   (`/etc/rancher/node/password`) along with `server/tls`, and `setup-storage-bind-mounts.sh`
   no longer places a token.
 - Cluster credentials rotate on every boot. New `k3s-cluster-reset.sh` runs before k3s starts
-  and removes any k3s datastore, certificates, keys, tokens, agent certificates and
-  cluster-init markers from the storage volume, so the cluster is set up from this image on
-  every boot: k3s creates its certificate authorities, keys and tokens, the charts are
-  installed from their archives, and the miner kubeconfig and credentials are written again.
-  The image store is kept.
+  and empties the k3s data, k3s config and kubelet directories on the storage volume except
+  for the image's manifests, image archives, registry config and seccomp profiles, and the
+  image store. Everything else is set up from this image on every
+  boot: k3s extracts its userspace bundle from `/usr/local/bin/k3s` and creates its
+  certificate authorities, keys and tokens, the k3s and kubelet config are written again, the
+  charts are installed from their archives, and the miner kubeconfig and credentials are
+  written again. A kept entry that is a symbolic link, or of the wrong type, stops the boot.
 - Chutes chart 0.4.0 → 0.4.1 (validator user bindings; the miner user's Secret access moves to
   its own `miner-secrets` role).
 - The miner user's access to `attestation-system/miner-credentials` moves from the `miner` role
@@ -109,8 +111,9 @@
 - New `k3s-sync-containerd-assets.sh`, run before `k3s-pre-start.sh` on every boot, places the
   containerd config template and the image archives from `/etc/chutes/containerd/` into the k3s
   data directory on the storage volume, where k3s imports the archives at start. It compares
-  by checksum, replaces copies that differ and removes archives the image does not ship, so a
-  volume first used with an earlier VM image picks them up on its first boot with this image.
+  by checksum, replaces copies that differ and removes anything else in the archive directory,
+  including k3s's import cache, so k3s imports this image's archives on every boot and a volume
+  first used with an earlier VM image picks them up on its first boot with this image.
 - New cluster-init step `97-prune-sandbox-images.sh` removes sandbox images other than the
   configured one from the runtime's image store.
 - The mutating admission webhook's `timeoutSeconds` is `admission_webhook_timeout_seconds`
@@ -130,4 +133,7 @@
   `metrics-server`) or carries their cached indexes.
 
 ### Removed
+- `process-config.py` no longer copies the miner credentials to
+  `/var/lib/rancher/k3s/credentials`; nothing read them there. The miner hotkey still reaches
+  system-manager through `/etc/system-manager/miner.env`.
 - `k3s-images-helper pull` subcommand (no caller; the helper's profile grants it no network).

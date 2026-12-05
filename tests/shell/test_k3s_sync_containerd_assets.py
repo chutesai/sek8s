@@ -88,13 +88,23 @@ def test_copies_that_differ_by_content_are_replaced_every_run(run):
 def test_archives_the_image_does_not_ship_are_removed(run):
     assert run().returncode == 0
     (run.agent / "images/previous.tar").write_text("archive-0")
-    (run.agent / "images/.cache.json").write_text("{}")
+    (run.agent / "images/.hidden.tar").write_text("archive-0")
 
     result = run()
 
     assert result.returncode == 0, result.stderr
     names = sorted(p.name for p in (run.agent / "images").iterdir())
-    assert names == [".cache.json", "mirrored-pause.tar"]
+    assert names == ["mirrored-pause.tar"]
+
+
+def test_import_cache_is_removed_so_the_archives_are_imported_again(run):
+    assert run().returncode == 0
+    (run.agent / "images/.cache.json").write_text('{"mirrored-pause.tar": {}}')
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert not (run.agent / "images/.cache.json").exists()
 
 
 def test_missing_template_in_the_image_exits_nonzero(run):

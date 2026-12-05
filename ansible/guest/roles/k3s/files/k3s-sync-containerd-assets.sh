@@ -5,8 +5,8 @@
 # first used with another VM image holds that image's copies until this runs.
 #
 # Runs every boot and compares by checksum: files that already match are left alone, files
-# that differ are replaced, and archives this image does not ship are removed. Dot-files in the
-# archive directory belong to k3s and are left alone.
+# that differ are replaced, and anything in the archive directory this image does not ship is
+# removed, including k3s's import cache, so k3s imports this image's archives at start.
 #
 # Args (both optional): $1 = source dir, $2 = k3s agent dir
 set -euo pipefail
@@ -26,7 +26,7 @@ fi
 
 mkdir -p "$DEST/etc/containerd" "$DEST/images"
 if changed="$(rsync -c --chmod=F0644 --out-format='%n' "$SRC/$TMPL" "$DEST/etc/containerd/$TMPL" &&
-    rsync -rc --delete --exclude='.*' --chmod=F0644 --out-format='images/%n' "$SRC/images/" "$DEST/images/")"; then
+    rsync -rc --delete --chmod=F0644 --out-format='images/%n' "$SRC/images/" "$DEST/images/")"; then
     if [[ -n "$changed" ]]; then
         log "Updated in $DEST: $(echo "$changed" | tr '\n' ' ')"
     else
