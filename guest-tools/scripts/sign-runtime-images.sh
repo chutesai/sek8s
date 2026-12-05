@@ -10,6 +10,7 @@
 # Environment:
 #   SIGNATURE_REPOSITORY  repository the signatures are pushed to (required)
 #   COSIGN_PRIVATE_KEY    signing key passed to `cosign sign --key` (required unless DRY_RUN=1)
+#   COSIGN_PASSWORD       the key's password; asked for once on the terminal when unset
 #   RUNTIME_IMAGES_LIST   image list (default: ansible/guest/runtime-images.txt)
 #   DRY_RUN=1             resolve the tags and print the plan; sign nothing
 #
@@ -36,6 +37,15 @@ command -v crane >/dev/null || die "crane not found"
 if [[ "$DRY_RUN" != "1" ]]; then
     [[ -n "${COSIGN_PRIVATE_KEY:-}" ]] || die "COSIGN_PRIVATE_KEY is required"
     command -v cosign >/dev/null || die "cosign not found"
+    # cosign reads the password from COSIGN_PASSWORD; asked for once here so it is entered
+    # once per run, not once per image. An empty value is a valid password, so only an unset
+    # variable is asked for.
+    if [[ -z "${COSIGN_PASSWORD+set}" ]]; then
+        [[ -t 0 ]] || die "COSIGN_PASSWORD is required when not run from a terminal"
+        read -rs -p "Password for ${COSIGN_PRIVATE_KEY}: " COSIGN_PASSWORD
+        echo >&2
+    fi
+    export COSIGN_PASSWORD
 fi
 
 entries=()

@@ -27,7 +27,10 @@ esac
     "a" * 64,
     "b" * 64,
 )
-STUB_COSIGN = 'echo "cosign[${COSIGN_REPOSITORY:-}] $*" >> "$TOOL_RECORD"\nexit 0\n'
+STUB_COSIGN = 'echo "cosign[${COSIGN_REPOSITORY:-}] $*" >> "$TOOL_RECORD"\n'
+STUB_COSIGN += (
+    'echo "password=${COSIGN_PASSWORD-unset}" >> "$PASSWORD_RECORD"\nexit 0\n'
+)
 
 
 def _setup(shell, list_text=LIST, **extra):
@@ -35,6 +38,7 @@ def _setup(shell, list_text=LIST, **extra):
     images.write_text(list_text)
     record = shell.tmp / "tools.txt"
     record.write_text("")
+    (shell.tmp / "passwords.txt").write_text("")
     shell.stub("crane", STUB_CRANE)
     shell.stub("cosign", STUB_COSIGN)
     env = {
@@ -42,6 +46,8 @@ def _setup(shell, list_text=LIST, **extra):
         "SIGNATURE_REPOSITORY": "sigs.example.test/signatures",
         "COSIGN_PRIVATE_KEY": "/keys/cosign.key",
         "TOOL_RECORD": str(record),
+        "PASSWORD_RECORD": str(shell.tmp / "passwords.txt"),
+        "COSIGN_PASSWORD": "key-password",
         **extra,
     }
     return record, env
@@ -130,6 +136,38 @@ def test_missing_signing_key_is_refused(shell):
     assert result.returncode == 1
     assert "COSIGN_PRIVATE_KEY is required" in result.stderr
     assert record.read_text() == ""
+
+
+def test_every_signature_uses_the_password_given_once(shell):
+    _, env = _setup(shell)
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 0, result.stderr
+    passwords = (shell.tmp / "passwords.txt").read_text().splitlines()
+    assert passwords == ["password=key-password"] * 2
+
+
+def test_an_empty_password_is_passed_on_without_asking(shell):
+    _, env = _setup(shell, COSIGN_PASSWORD="")
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 0, result.stderr
+    assert (shell.tmp / "passwords.txt").read_text().splitlines() == ["password="] * 2
+
+
+def test_without_a_password_or_a_terminal_nothing_is_signed(shell):
+    record, env = _setup(shell)
+    env["COSIGN_PASSWORD"] = None
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 1
+    assert "COSIGN_PASSWORD is required" in result.stderr
+    assert record.read_text() == ""
+
+
+def test_dry_run_does_not_ask_for_a_password(shell):
+    record, env = _setup(shell, DRY_RUN="1", COSIGN_PRIVATE_KEY="")
+    env["COSIGN_PASSWORD"] = None
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 0, result.stderr
+    assert "cosign" not in record.read_text()
 
 
 def test_empty_list_is_refused(shell):
