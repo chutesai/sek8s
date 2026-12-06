@@ -22,3 +22,11 @@
   30 s Kubernetes allows a webhook call, and a cosign process that reaches the limit is stopped.
   Concurrent admissions of one image share a single cosign run, and validating a controller
   template reuses a digest verified within its TTL instead of running cosign again.
+- The authorization webhook denies `pods/log` in the `chutes` namespace, which holds only chute
+  workloads, to every user outside `system:masters`, and has no opinion on other requests. It
+  replaces the per-pod-name allowlist for the miner user.
+
+### Removed
+- `AUTHZ_ALLOWED_LOG_PREFIXES` (`authz_allowed_log_prefixes`).
+- The mutating webhook's `automountServiceAccountToken` exemption for the agent in the `chutes`
+  namespace; the agent runs in `chutes-system`.

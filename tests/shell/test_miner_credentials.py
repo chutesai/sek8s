@@ -9,7 +9,7 @@ tests/integration/test_miner_credentials_kind.py.
 import pytest
 
 SCRIPT = "ansible/guest/roles/k3s/files/cluster-init/03-k3s-miner-credentials.sh"
-NAMESPACES = ("chutes", "attestation-system")
+NAMESPACES = ("chutes-system", "attestation-system")
 
 SS58 = "5H1oTw5YnpYau6ViMURhEjS3Nar8AJc2wuzusNFbrWGpp4MP"
 SEED = "30e940aa8b6ba8ff49951b7366326d60bfc64c9a7807787bca239b81009fb888"

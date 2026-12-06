@@ -7,25 +7,19 @@ import future.keywords.in
 import data.helpers
 
 # =============================================================================
-# CHUTES NAMESPACE: WHAT IS A CHUTE WORKLOAD, AND WHAT IT MAY LOOK LIKE
+# CHUTES NAMESPACE: CHUTE WORKLOADS ONLY, IN ONE SHAPE
 # =============================================================================
-# The chute rules in chutes.rego, the internal attestation port's NetworkPolicy and the log
-# shipper all recognise a chute workload by the label chutes/chute=true. This file makes that
-# label a property of the workload rather than a choice of its author:
+# The chutes namespace holds chute workloads and nothing else; the Chutes chart's system
+# workloads run in chutes-system. The chute rules in chutes.rego, the internal attestation
+# port's NetworkPolicy and the log shipper recognise a chute workload by the label
+# chutes/chute=true, and this file makes that label hold for everything in the namespace:
 #
-#   - a Pod or Job with a container named `chute`, or a container image from the validator
-#     registry, must carry the label, and no other workload kind may hold such a container;
+#   - every Pod and Job carries the label, and no other workload kind is created here;
 #   - on Pod UPDATE the chutes/* labels and the container images may not change;
 #   - a chute workload has one fixed shape: the `chute` container plus at most the cache-init
 #     init container, with the process, environment, mounts and security fields the chute Job
 #     builder sets and nothing else;
-#   - a chute workload may not take a name that the pods/log authorizer reserves for system
-#     workloads;
 #   - no container in the namespace sets `args` unless a system component created it.
-
-# Names the pods/log authorizer treats as system workloads (authz_allowed_log_prefixes in
-# src/sek8s/sek8s/config.py; a unit test keeps the two lists equal).
-chute_reserved_name_prefixes := ["agent-", "chutes-registry-", "failed-chute-cleanup-"]
 
 # Mount paths of the chute Job builder (chutes-miner api/k8s/util.py build_chute_job).
 chute_mount_paths := {"/cache", "/tmp", "/dev/shm"}
@@ -37,14 +31,6 @@ chute_gid := 1000
 
 # Environment variables that change which program `chutes run` resolves to.
 chute_forbidden_env := {"PATH", "HOME"}
-
-chute_from_validator_registry(container) if {
-	startswith(lower(container.image), concat("", [lower(data.config.validator_registry), "/"]))
-}
-
-chute_like_container(container) if container.name == "chute"
-
-chute_like_container(container) if chute_from_validator_registry(container)
 
 # ── pod specs of every pod-creating kind ────────────────────────────────────
 
@@ -66,33 +52,23 @@ chute_spec_containers(spec) := [container |
 ]
 
 # =============================================================================
-# 1. A CHUTE-LIKE CONTAINER MAKES THE WORKLOAD A CHUTE WORKLOAD
+# 1. EVERY POD AND JOB IS A CHUTE WORKLOAD
 # =============================================================================
-
-chute_is_chute_like if {
-	input.request.namespace == "chutes"
-	input.request.kind.kind in ["Pod", "Job"]
-	some container in chutes_workload_all_containers
-	chute_like_container(container)
-}
+# Applies to every user: the job controller copies the Job template's labels onto its Pods.
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
-	chute_is_chute_like
+	input.request.namespace == "chutes"
+	input.request.kind.kind in ["Pod", "Job"]
 	not chutes_is_chute_workload
-	msg := "Chutes namespace: a workload with a container named 'chute' or a validator-registry image must carry the label chutes/chute=true"
+	msg := sprintf("Chutes namespace: a %s must carry the label chutes/chute=true", [input.request.kind.kind])
 }
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
 	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "CronJob"]
-	some container in chute_spec_containers(chute_pod_spec)
-	chute_like_container(container)
-	msg := sprintf(
-		"Chutes namespace: container '%s' belongs in a chute Job; a %s may not run a chute container or a validator-registry image",
-		[container.name, input.request.kind.kind],
-	)
+	msg := sprintf("Chutes namespace: a %s may not run here; chute workloads are Jobs", [input.request.kind.kind])
 }
 
 # =============================================================================
@@ -136,8 +112,8 @@ deny contains msg if {
 # =============================================================================
 # 3. NO ARGS IN THE NAMESPACE
 # =============================================================================
-# chutes.rego denies args on chute workloads; an unlabelled pod was outside that rule, and a
-# forge-built image has no entrypoint or command of its own, so args would be its whole argv.
+# Covers every pod-creating kind, including those section 1 refuses: a forge-built image has no
+# entrypoint or command of its own, so args would be its whole argv.
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
@@ -167,12 +143,6 @@ chute_workload_annotations := object.get(input.request.object.metadata, "annotat
 
 chute_workload_annotations := object.get(input.request.object.spec.template.metadata, "annotations", {}) if {
 	input.request.kind.kind == "Job"
-}
-
-chute_workload_name contains name if {
-	some field in ["name", "generateName"]
-	name := object.get(input.request.object.metadata, field, "")
-	name != ""
 }
 
 chute_shape_violation contains sprintf("container '%s' is not the chute container", [container.name]) if {
@@ -259,12 +229,6 @@ chute_shape_violation contains sprintf("runtimeClassName is '%s'", [runtime]) if
 chute_shape_violation contains sprintf("annotation '%s' is set", [key]) if {
 	some key, _ in chute_workload_annotations
 	startswith(key, "container.apparmor.security.beta.kubernetes.io/")
-}
-
-chute_shape_violation contains sprintf("name '%s' is reserved for system workloads", [name]) if {
-	some name in chute_workload_name
-	some prefix in chute_reserved_name_prefixes
-	startswith(name, prefix)
 }
 
 deny contains msg if {

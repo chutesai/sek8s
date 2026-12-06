@@ -87,7 +87,7 @@ is_boot_admin_chart_crd_create if {
 is_boot_admin_chart_namespace_create if {
     input.request.operation == "CREATE"
     "system:masters" in input.request.userInfo.groups
-    input.request.object.metadata.name in ["gpu-operator", "monitoring", "chutes"]
+    input.request.object.metadata.name in ["gpu-operator", "monitoring", "chutes-system", "chutes"]
 }
 
 # GPU operator v26+ bundles Node Feature Discovery (NFD); its upgrade job also updates

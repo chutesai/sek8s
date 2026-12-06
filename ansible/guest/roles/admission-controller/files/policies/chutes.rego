@@ -304,31 +304,12 @@ deny contains msg if {
 # =============================================================================
 # Defense-in-depth: the mutating webhook sets automountServiceAccountToken: false
 # before validation runs. These rules catch anything the mutator misses.
-#
-# Exception: the agent Deployment needs in-cluster API access. At the Pod level
-# we verify the request originates from a system controller (replicaset-controller),
-# not the miner, to prevent a miner from creating a bare pod that mimics the agent.
-
-chutes_agent_sa_token_exempt if {
-	input.request.kind.kind == "Pod"
-	helpers.is_system_or_controller_user
-	input.request.object.metadata.labels["app.kubernetes.io/name"] == "agent"
-	has_agent_image(input.request.object.spec)
-}
-
-chutes_agent_sa_token_exempt if {
-	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
-	helpers.is_system_or_controller_user
-	input.request.object.spec.template.metadata.labels["app.kubernetes.io/name"] == "agent"
-	has_agent_image(input.request.object.spec.template.spec)
-}
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
 	input.request.kind.kind == "Pod"
 	helpers.is_pod_resource
-	not chutes_agent_sa_token_exempt
 	not input.request.object.spec.automountServiceAccountToken == false
 	msg := "Chutes namespace: pod spec must set automountServiceAccountToken: false"
 }
@@ -338,7 +319,6 @@ deny contains msg if {
 	input.request.namespace == "chutes"
 	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
 	helpers.is_pod_resource
-	not chutes_agent_sa_token_exempt
 	not input.request.object.spec.template.spec.automountServiceAccountToken == false
 	msg := "Chutes namespace: pod spec must set automountServiceAccountToken: false"
 }
@@ -1082,7 +1062,7 @@ deny contains msg if {
 # The volume type allowlist and the envFrom rule keep Secrets out of a pod's filesystem and bulk
 # env. An env entry with valueFrom.secretKeyRef reads one Secret key the same way, so it is
 # refused too: a user who may create pods here needs no Secret from this namespace in them.
-# System and controller users are exempt (the chart's own workloads read miner-credentials).
+# System and controller users are exempt.
 
 chutes_secret_env_msg(container, env) := sprintf(
 	"Chutes namespace: container '%s' env '%s' must not use valueFrom.secretKeyRef",
@@ -1171,13 +1151,9 @@ deny contains msg if {
 # =============================================================================
 # CHUTES NAMESPACE: CHUTE WORKLOADS MAY NOT CHOOSE A SERVICE ACCOUNT
 # =============================================================================
-# Nothing restricted spec.serviceAccountName, so a chute could name any SA in the namespace. The
-# `agent` SA holds secrets get/list/watch in chutes, and 03-k3s-miner-credentials.sh reconciles
-# miner-credentials -- which contains the miner seed -- into that namespace. Combined with a
-# projected serviceAccountToken source (denied above) that was a direct read of the seed over the
-# kube API. Denying both independently means neither step alone suffices.
-#
-# Real chute specs set no serviceAccountName, so they run as `default`, which has no RoleBinding.
+# A chute workload runs as the namespace's `default` service account, which has no RoleBinding.
+# This rule and the projected serviceAccountToken rule above each keep a chute from holding the
+# token of any other account. Real chute specs set no serviceAccountName.
 
 chutes_sa_msg(name) := sprintf(
 	"Chutes namespace: chute workload may not select serviceAccountName '%s'; chutes run as the unprivileged default account",

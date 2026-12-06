@@ -74,10 +74,11 @@ remove_other_key() {
 }
 
 # Upsert into each consuming namespace:
-#   chutes             — miner workloads / control plane sign with the hotkey.
+#   chutes-system      — the Chutes chart's system workloads (agent, cleanup) sign with the
+#                        hotkey. The chutes namespace holds only chute workloads and no copy.
 #   attestation-system — the attestation proxy signs responses with the hotkey (rc proof-of-
 #                        possession) so the validator authorizes release-candidate measurements.
-for ns in chutes attestation-system; do
+for ns in chutes-system attestation-system; do
     log "Reconciling miner-credentials secret in ${ns}..."
     retry_kubectl apply_miner_secret "$ns"
     retry_kubectl remove_other_key "$ns"

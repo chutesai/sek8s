@@ -1,6 +1,5 @@
 # Deployments and DaemonSets may only be rollout-restarted (a restartedAt-only patch) by users,
-# in every namespace. In chutes this covers the agent Deployment: its pods carry a name the
-# pods/log authorizer reserves for system workloads, so its template may not be rewritten.
+# in every namespace.
 # System/controller users are exempt so operators can reconcile their own resources.
 package kubernetes.admission
 

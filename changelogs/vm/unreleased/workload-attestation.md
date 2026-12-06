@@ -48,8 +48,15 @@
   certificate authorities, keys and tokens, the k3s and kubelet config are written again, the
   charts are installed from their archives, and the miner kubeconfig and credentials are
   written again. A kept entry that is a symbolic link, or of the wrong type, stops the boot.
-- Chutes chart 0.4.0 → 0.4.1 (validator user bindings; the miner user's Secret access moves to
-  its own `miner-secrets` role).
+- Chutes chart 0.4.0 → 0.5.0 (validator user bindings; the miner user's Secret access moves to
+  its own `miner-secrets` role; namespace layout below).
+- The Chutes chart is installed into `chutes-system`, which holds its release, its system
+  workloads (the agent and the failed-chute cleanup) and `miner-credentials`. The chart creates
+  `chutes`, which holds only chute workloads. `03-k3s-miner-credentials.sh` reconciles
+  `miner-credentials` into `chutes-system` and `attestation-system`, and admission policy allows
+  the agent's `/var/lib/chutes/agent` host path in `chutes-system` only.
+- The attestation proxy's NetworkPolicies select namespaces by the `kubernetes.io/metadata.name`
+  label, which the API server sets on every namespace.
 - The miner user's access to `attestation-system/miner-credentials` moves from the `miner` role
   to a `miner-secrets` role bound to the miner user only.
 - The kubeconfig minting moves from `03-k3s-miner-kubeconfig.sh` into
@@ -82,7 +89,8 @@
   `chutes` namespace, not only in chute workloads, so it runs its image entrypoint only.
 - Admission policy lets the boot-time cluster admin (`system:masters`) create the resources
   the chart install at boot needs and nothing else of their kind: CRDs named `*.nvidia.com`
-  or `*.nfd.k8s-sigs.io`, and the namespaces `gpu-operator`, `monitoring` and `chutes`.
+  or `*.nfd.k8s-sigs.io`, and the namespaces `gpu-operator`, `monitoring`, `chutes-system` and
+  `chutes`.
   Updates and deletes of both stay as they were.
 - New cluster-init step `02-helm-chart-install.sh` installs the measured charts from their
   baked archives when there is no `charts-installed` marker for this boot, in spec file-name
@@ -132,8 +140,8 @@
 - The image no longer registers any Helm repo (`chutes`, `nvidia`, `prometheus-community`,
   `metrics-server`) or carries their cached indexes.
 - Admission policy (new `chute_identity.rego`) in the `chutes` namespace:
-  - A Pod or Job with a container named `chute` or an image from the validator registry must
-    carry `chutes/chute=true`; other workload kinds may not hold such a container.
+  - Every Pod and Job carries `chutes/chute=true`, whoever creates it; Deployments,
+    StatefulSets, DaemonSets, ReplicaSets and CronJobs are refused.
   - On Pod UPDATE, `chutes/*` labels and container images may not change.
   - A chute workload runs only the `chute` container and at most the `cache-init` init
     container, with no `shareProcessNamespace`, `PATH`/`HOME` env, `workingDir` or
@@ -141,18 +149,18 @@
     `/dev/shm`, and `cache-init` only at `/cache`. Group IDs are 1000; `sysctls`,
     `seLinuxOptions`, `appArmorProfile` (and its annotation), `procMount`, `hostUsers` and
     `hostAliases` are absent; `runtimeClassName` is `nvidia` if set.
-  - A chute workload may not be named with a prefix the pods/log authorizer reserves for
-    system workloads (`agent-`, `chutes-registry-`, `failed-chute-cleanup-`).
   - No container created by a user sets `args`.
 - Admission policy refuses `hostPort` and `hostIP` for users in every namespace.
-- Users may only rollout-restart Deployments and DaemonSets in the `chutes` namespace too (a
-  `restartedAt`-only change), as in every other namespace.
+- The rule that users may only rollout-restart Deployments and DaemonSets (a `restartedAt`-only
+  change) applies in every namespace, including `chutes`.
 - The admission policy and the mutating webhook accept only `ALL` (any case) as dropping every
   capability; the webhook replaces any other drop list with `["ALL"]`.
 - The attestation service issues a workload quote only for a pod that carries
   `chutes/chute=true` and runs no container other than `chute`.
 
 ### Removed
+- The `automountServiceAccountToken` exemption for the agent in the `chutes` namespace, in the
+  admission policy; the agent runs in `chutes-system`.
 - `process-config.py` no longer copies the miner credentials to
   `/var/lib/rancher/k3s/credentials`; nothing read them there. The miner hotkey still reaches
   system-manager through `/etc/system-manager/miner.env`.

@@ -5,7 +5,7 @@
 # by 03-k3s-miner-credentials.sh. Every chart is fatal (see reconciler header): a
 # failed reconcile powers off the node.
 RELEASE="chutes"
-NAMESPACE="chutes"
+NAMESPACE="chutes-system"
 CHART="{{ chart_archive_dir }}/chutes-miner-gpu-{{ chutes_chart_version }}.tgz"
 VERSION="{{ chutes_chart_version }}"
 HELM_SET=""

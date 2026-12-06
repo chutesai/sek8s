@@ -89,7 +89,7 @@
   ansible.builtin.shell: |
     helm upgrade --install chutes \
       {{ chart_archive_dir }}/chutes-miner-gpu-{{ chutes_chart_version }}.tgz \
-      --namespace chutes \
+      --namespace chutes-system \
       --create-namespace \
       --verify --keyring /tmp/build-helm-pubkey.gpg \
       --set-string minerCredentials.ss58Address="REPLACE_ME" \
@@ -162,5 +162,5 @@
     name: miner-credentials
     api_version: v1
     kind: Secret
-    namespace: chutes
+    namespace: chutes-system
     state: absent

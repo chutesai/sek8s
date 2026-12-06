@@ -19,7 +19,7 @@ _namespace_request(operation, name, username, groups) := req if {
 _admin := ["system:masters", "system:authenticated"]
 
 test_allow_boot_admin_create_chart_namespaces if {
-	every name in ["gpu-operator", "monitoring", "chutes"] {
+	every name in ["gpu-operator", "monitoring", "chutes-system", "chutes"] {
 		req := _namespace_request("CREATE", name, "system:admin", _admin)
 		count({m | deny[m]; contains(m, "Namespace")}) == 0 with input as {"request": req}
 	}

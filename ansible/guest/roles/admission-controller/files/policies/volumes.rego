@@ -129,13 +129,13 @@ is_allowed_hostpath(path, obj) if {
 }
 
 # =============================================================================
-# AGENT HOSTPATH: agent label + parachutes/chutes-agent image + chutes namespace
+# AGENT HOSTPATH: agent label + parachutes/chutes-agent image + chutes-system namespace
 # =============================================================================
 
 # Pod
 is_allowed_hostpath(path, obj) if {
 	path == "/var/lib/chutes/agent"
-	input.request.namespace == "chutes"
+	input.request.namespace == "chutes-system"
 	obj.metadata.labels["app.kubernetes.io/name"] == "agent"
 	has_agent_image(obj.spec)
 }
@@ -143,7 +143,7 @@ is_allowed_hostpath(path, obj) if {
 # Deployment/etc: agent label on template
 is_allowed_hostpath(path, obj) if {
 	path == "/var/lib/chutes/agent"
-	input.request.namespace == "chutes"
+	input.request.namespace == "chutes-system"
 	obj.spec.template.metadata.labels["app.kubernetes.io/name"] == "agent"
 	has_agent_image(obj.spec.template.spec)
 }

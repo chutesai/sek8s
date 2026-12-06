@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 _ACCESS_LOG_INTERVAL_SECONDS = 60
 
+CHUTES_NAMESPACE = "chutes"
+
 # Pre-serialized SubjectAccessReview "no opinion" response.  Returned for the
 # vast majority of authorize requests; avoids Pydantic validation/serialization
 # and JSON encoding on every call (~16 req/s at steady state).
@@ -261,9 +263,9 @@ class AdmissionController:
     ) -> SubjectAccessReviewResponse:
         """Core authorization logic operating on plain dicts.
 
-        Enforces an allowlist for miner pod log access in the chutes namespace.
-        Returns NoOpinion for everything outside scope; returns Denied for
-        miner log requests not matching an allowed pod name prefix.
+        Denies pods/log in the chutes namespace, which holds only chute workloads, to every
+        user outside system:masters. Returns NoOpinion for everything else, leaving the
+        decision to RBAC.
 
         The handler calls this directly with orjson-parsed dicts to avoid
         Pydantic model construction on the hot path.
@@ -271,32 +273,23 @@ class AdmissionController:
         if not resource_attrs:
             return SubjectAccessReviewResponse.no_opinion()
 
-        is_miner_chutes_log = (
-            spec.get("user") == "miner"
-            and resource_attrs.get("resource") == "pods"
+        is_chute_log = (
+            resource_attrs.get("resource") == "pods"
             and resource_attrs.get("subresource") == "log"
-            and resource_attrs.get("namespace") == "chutes"
+            and resource_attrs.get("namespace") == CHUTES_NAMESPACE
         )
-
-        if not is_miner_chutes_log:
+        if not is_chute_log or "system:masters" in (spec.get("groups") or []):
             return SubjectAccessReviewResponse.no_opinion()
 
         name = resource_attrs.get("name", "")
-        is_allowed_pod = any(
-            name.startswith(p) for p in self.config.authz_allowed_log_prefixes
-        )
-
-        if is_allowed_pod:
-            return SubjectAccessReviewResponse.no_opinion()
-
         logger.info(
-            "Authorization denied: miner pods/log for %s/%s",
-            resource_attrs.get("namespace"),
+            "Authorization denied: pods/log for %s/%s by %s",
+            CHUTES_NAMESPACE,
             name,
+            spec.get("user"),
         )
         return SubjectAccessReviewResponse.denied(
-            f"Log access denied for pod '{name}' "
-            f"in namespace '{resource_attrs.get('namespace')}'"
+            f"Log access denied for pod '{name}' in namespace '{CHUTES_NAMESPACE}'"
         )
 
     async def build_image_pin_patches(self, request: dict) -> List[dict]:
@@ -498,36 +491,13 @@ class AdmissionWebhookServer(WebServer):
             return JSONResponse(content=denied.model_dump(exclude_none=True))
 
     @staticmethod
-    def _is_agent_workload(labels: dict, containers: list) -> bool:
-        """Check if the workload is the agent (label + image match).
-
-        The OPA validating webhook enforces the full exemption (including
-        userInfo checks at the Pod level); the mutator only needs to avoid
-        clobbering automountServiceAccountToken on the agent.
-        """
-        is_agent_label = labels.get("app.kubernetes.io/name") == "agent"
-        has_agent_image = any(
-            c.get("image", "").startswith("parachutes/chutes-agent") for c in containers
-        )
-        return is_agent_label and has_agent_image
-
-    @staticmethod
     def _build_sa_token_patches(req: dict) -> list:
-        """Build JSON Patch ops to set automountServiceAccountToken: false.
-
-        Skips the agent Deployment/Pod which legitimately needs a service
-        account token for in-cluster API access.
-        """
+        """Build JSON Patch ops to set automountServiceAccountToken: false."""
         kind = req.get("kind", {}).get("kind", "")
         obj = req.get("object", {})
 
         if kind == "Pod":
-            labels = obj.get("metadata", {}).get("labels", {})
             spec = obj.get("spec", {})
-            if AdmissionWebhookServer._is_agent_workload(
-                labels, spec.get("containers", [])
-            ):
-                return []
             if spec.get("automountServiceAccountToken") is not False:
                 return [
                     {
@@ -538,12 +508,7 @@ class AdmissionWebhookServer(WebServer):
                 ]
         elif kind in ("Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"):
             template = obj.get("spec", {}).get("template", {})
-            labels = template.get("metadata", {}).get("labels", {})
             spec = template.get("spec", {})
-            if kind != "Job" and AdmissionWebhookServer._is_agent_workload(
-                labels, spec.get("containers", [])
-            ):
-                return []
             if spec.get("automountServiceAccountToken") is not False:
                 return [
                     {

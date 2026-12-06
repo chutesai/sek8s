@@ -400,7 +400,7 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels:
-          name: chutes
+          kubernetes.io/metadata.name: chutes
       podSelector:
         matchLabels:
           chutes/chute: "true"
@@ -432,7 +432,7 @@ spec:
   - to:
     - namespaceSelector:
         matchLabels:
-          name: attestation-system
+          kubernetes.io/metadata.name: attestation-system
       podSelector:
         matchLabels:
           app: attestation-proxy
@@ -444,7 +444,7 @@ spec:
   - to:
     - namespaceSelector:
         matchLabels:
-          name: kube-system
+          kubernetes.io/metadata.name: kube-system
       podSelector:
         matchLabels:
           k8s-app: kube-dns
@@ -484,7 +484,7 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels:
-          name: attestation-system
+          kubernetes.io/metadata.name: attestation-system
       podSelector:
         matchLabels:
           app: attestation-proxy

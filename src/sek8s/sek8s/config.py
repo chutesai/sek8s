@@ -205,14 +205,6 @@ class AdmissionConfig(ServerConfig):
     # Metrics configuration
     metrics_enabled: bool = Field(default=True, alias="METRICS_ENABLED")
 
-    # Authorization webhook: pod name prefixes the miner is allowed to read logs
-    # from in the chutes namespace. All other pod logs are denied for the miner.
-    authz_allowed_log_prefixes: List[str] = Field(
-        default=["agent-", "chutes-registry-", "failed-chute-cleanup-"],
-        alias="AUTHZ_ALLOWED_LOG_PREFIXES",
-        description="Pod name prefixes the miner may read logs from in chutes namespace",
-    )
-
     # Cosign public keys for chutes namespace enforcement.
     # Keys are fetched at boot by the fetch-signing-keys initramfs script,
     # RSA-verified against the attested root key, and written to tmpfs.

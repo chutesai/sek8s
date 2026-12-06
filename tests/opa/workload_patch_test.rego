@@ -1,6 +1,5 @@
-# OPA tests: in the chutes namespace, as elsewhere, a user may only rollout-restart a
-# Deployment or DaemonSet. The agent Deployment's pods carry a name the pods/log authorizer
-# reserves for system workloads, so its template may not be rewritten.
+# OPA tests: a user may only rollout-restart a Deployment or DaemonSet, including the agent
+# Deployment in chutes-system.
 # Run locally: make test-opa-policies
 package kubernetes.admission
 
@@ -18,7 +17,7 @@ wp_agent(image, annotations) := {
 }
 
 wp_update(kind, new_spec, user) := {
-	"namespace": "chutes",
+	"namespace": "chutes-system",
 	"operation": "UPDATE",
 	"kind": {"kind": kind},
 	"object": {"metadata": {"name": "agent"}, "spec": new_spec},
@@ -26,23 +25,23 @@ wp_update(kind, new_spec, user) := {
 	"userInfo": {"username": user},
 }
 
-test_deny_rewriting_the_agent_template_in_chutes if {
+test_deny_rewriting_the_agent_template if {
 	req := wp_update("Deployment", wp_agent("parachutes/other:1", {}), "miner")
 	deny[wp_msg] with input as {"request": req}
 }
 
-test_deny_rewriting_a_daemonset_template_in_chutes_as_validator if {
+test_deny_rewriting_a_daemonset_template_as_validator if {
 	req := wp_update("DaemonSet", wp_agent("parachutes/other:1", {}), "validator")
 	deny[wp_msg] with input as {"request": req}
 }
 
-test_allow_rollout_restart_of_the_agent_in_chutes if {
+test_allow_rollout_restart_of_the_agent if {
 	restarted := {"kubectl.kubernetes.io/restartedAt": "2026-12-05T20:00:00Z"}
 	req := wp_update("Deployment", wp_agent("parachutes/chutes-agent:1", restarted), "miner")
 	not deny[wp_msg] with input as {"request": req}
 }
 
-test_allow_chart_upgrade_by_the_cluster_admin_in_chutes if {
+test_allow_chart_upgrade_by_the_cluster_admin if {
 	req := object.union(
 		wp_update("Deployment", wp_agent("parachutes/chutes-agent:2", {}), "system:admin"),
 		{"userInfo": {"username": "system:admin", "groups": ["system:masters"]}},

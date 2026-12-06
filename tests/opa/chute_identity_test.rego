@@ -89,7 +89,7 @@ ci_ours(m) if startswith(m, "Chutes namespace: chute workload:")
 
 ci_ours(m) if contains(m, "must carry the label chutes/chute=true")
 
-ci_ours(m) if contains(m, "belongs in a chute Job")
+ci_ours(m) if contains(m, "may not run here; chute workloads are Jobs")
 
 ci_denies(req) := result if {
 	result := {m | deny[m]; ci_ours(m)} with input as {"request": req}
@@ -121,50 +121,58 @@ test_unset_group_fields_are_admitted if {
 	count(ci_denies(ci_job(object.remove(spec, ["runtimeClassName"]), ci_labels, "chute-dep-1"))) == 0
 }
 
-# ── a chute-like container requires the label ───────────────────────────────
+# ── every Pod and Job in the namespace is a labelled chute workload ────────
 
 test_deny_unlabelled_pod_with_a_container_named_chute if {
 	req := ci_pod({"containers": [{"name": "chute", "image": "parachutes/x:1"}]}, {"app": "x"}, "p", "miner")
-	ci_denied_with(req, "must carry the label chutes/chute=true")
+	ci_denied_with(req, "a Pod must carry the label chutes/chute=true")
 }
 
 test_deny_unlabelled_pod_with_a_validator_registry_image if {
 	req := ci_pod({"containers": [{"name": "main", "image": ci_image}]}, {}, "p", "validator")
-	ci_denied_with(req, "must carry the label chutes/chute=true")
+	ci_denied_with(req, "a Pod must carry the label chutes/chute=true")
 }
 
-test_deny_unlabelled_job_with_a_chute_container if {
-	ci_denied_with(ci_job(ci_spec, {"chutes/config-id": "cfg-1"}, "chute-dep-1"), "must carry the label")
+test_deny_unlabelled_pod_with_any_other_image if {
+	req := ci_pod({"containers": [{"name": "agent", "image": "parachutes/chutes-agent:1"}]}, {"app": "agent"}, "agent-1", "miner")
+	ci_denied_with(req, "a Pod must carry the label chutes/chute=true")
+}
+
+test_deny_unlabelled_job if {
+	ci_denied_with(ci_job(ci_spec, {"chutes/config-id": "cfg-1"}, "chute-dep-1"), "a Job must carry the label")
 }
 
 test_deny_chute_label_set_to_another_value if {
-	ci_denied_with(ci_job(ci_spec, object.union(ci_labels, {"chutes/chute": "false"}), "c"), "must carry the label")
+	ci_denied_with(ci_job(ci_spec, object.union(ci_labels, {"chutes/chute": "false"}), "c"), "a Job must carry the label")
 }
 
-test_deny_unlabelled_chute_pod_created_by_a_controller if {
+test_deny_unlabelled_pod_created_by_a_controller if {
 	req := ci_pod(ci_spec, {"app": "x"}, "agent-5d9c-abcde", "system:serviceaccount:kube-system:replicaset-controller")
-	ci_denied_with(req, "must carry the label")
+	ci_denied_with(req, "a Pod must carry the label")
 }
 
-test_allow_unlabelled_system_image_pod if {
-	req := ci_pod({"containers": [{"name": "agent", "image": "parachutes/chutes-agent:1"}]}, {"app": "agent"}, "agent-1", "miner")
-	count(ci_denies(req)) == 0
+test_deny_unlabelled_pod_created_by_the_cluster_admin if {
+	req := object.union(
+		ci_pod({"containers": [{"name": "x", "image": "parachutes/x:1"}]}, {}, "p", "system:admin"),
+		{"userInfo": {"username": "system:admin", "groups": ["system:masters"]}},
+	)
+	ci_denied_with(req, "a Pod must carry the label")
 }
 
-test_deny_chute_container_in_other_workload_kinds if {
+test_deny_other_workload_kinds if {
 	every kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"] {
 		req := {
 			"operation": "CREATE",
 			"namespace": "chutes",
 			"kind": {"kind": kind},
 			"object": {"spec": {"template": {"metadata": {"labels": ci_labels}, "spec": ci_spec}}},
-			"userInfo": {"username": "system:admin"},
+			"userInfo": {"username": "system:admin", "groups": ["system:masters"]},
 		}
-		ci_denied_with(req, "belongs in a chute Job")
+		ci_denied_with(req, sprintf("a %s may not run here", [kind]))
 	}
 }
 
-test_deny_chute_container_in_a_cronjob if {
+test_deny_a_cronjob if {
 	req := {
 		"operation": "CREATE",
 		"namespace": "chutes",
@@ -172,12 +180,20 @@ test_deny_chute_container_in_a_cronjob if {
 		"object": {"spec": {"jobTemplate": {"spec": {"template": {"spec": ci_spec}}}}},
 		"userInfo": {"username": "miner"},
 	}
-	ci_denied_with(req, "belongs in a chute Job")
+	ci_denied_with(req, "a CronJob may not run here")
+}
+
+test_allow_unlabelled_pod_update if {
+	# Pod specs are immutable; an UPDATE (finalizer removal, status) is not a new workload.
+	req := object.union(ci_pod({"containers": [{"name": "x", "image": "i"}]}, {}, "p", "miner"), {"operation": "UPDATE"})
+	count(ci_denies(req)) == 0
 }
 
 test_rules_apply_only_in_the_chutes_namespace if {
-	req := object.union(ci_pod({"containers": [{"name": "chute", "image": "i"}]}, {}, "p", "miner"), {"namespace": "monitoring"})
-	count(ci_denies(req)) == 0
+	every ns in ["chutes-system", "monitoring"] {
+		req := object.union(ci_pod({"containers": [{"name": "agent", "image": "i"}]}, {}, "p", "miner"), {"namespace": ns})
+		count(ci_denies(req)) == 0
+	}
 }
 
 # ── the shape: each departure from the real spec is denied ──────────────────
@@ -237,30 +253,6 @@ test_deny_legacy_apparmor_annotation if {
 		"userInfo": {"username": "miner"},
 	}
 	ci_denied_with(req, "annotation 'container.apparmor.security.beta.kubernetes.io/chute' is set")
-}
-
-# ── names the pods/log authorizer reserves ──────────────────────────────────
-
-test_deny_reserved_names_on_a_chute_job if {
-	every name in ["agent-x", "chutes-registry-x", "failed-chute-cleanup-x"] {
-		ci_denied_with(ci_job(ci_spec, ci_labels, name), sprintf("name '%s' is reserved", [name]))
-	}
-}
-
-test_deny_reserved_generate_name_on_a_chute_job if {
-	req := ci_job(ci_spec, ci_labels, "")
-	gen := json.patch(req, [{"op": "add", "path": "/object/metadata/generateName", "value": "agent-"}])
-	ci_denied_with(gen, "name 'agent-' is reserved")
-}
-
-test_deny_reserved_name_on_a_chute_pod_from_any_creator if {
-	req := ci_pod(ci_spec, ci_labels, "agent-x-abcde", "system:serviceaccount:kube-system:job-controller")
-	ci_denied_with(req, "name 'agent-x-abcde' is reserved")
-}
-
-test_allow_reserved_name_on_a_system_workload if {
-	req := ci_pod({"containers": [{"name": "agent", "image": "parachutes/chutes-agent:1"}]}, {"app": "agent"}, "agent-5d9c-abcde", "system:serviceaccount:kube-system:replicaset-controller")
-	count(ci_denies(req)) == 0
 }
 
 # ── Pod UPDATE: identity labels and images are fixed ────────────────────────

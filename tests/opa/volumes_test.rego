@@ -243,13 +243,13 @@ test_deny_cache_hostpath_in_default_namespace if {
 }
 
 # =============================================================================
-# regression: agent hostPath requires correct image
+# agent hostPath: chutes-system only, with the agent label and image
 # =============================================================================
 
 test_allow_agent_hostpath_with_correct_image if {
 	req := {
 		"operation": "CREATE",
-		"namespace": "chutes",
+		"namespace": "chutes-system",
 		"kind": {"kind": "Pod"},
 		"object": {
 			"metadata": {"labels": {"app.kubernetes.io/name": "agent"}},
@@ -266,7 +266,7 @@ test_allow_agent_hostpath_with_correct_image if {
 test_deny_agent_hostpath_with_wrong_image if {
 	req := {
 		"operation": "CREATE",
-		"namespace": "chutes",
+		"namespace": "chutes-system",
 		"kind": {"kind": "Pod"},
 		"object": {
 			"metadata": {"labels": {"app.kubernetes.io/name": "agent"}},
@@ -283,7 +283,7 @@ test_deny_agent_hostpath_with_wrong_image if {
 test_deny_agent_hostpath_without_label if {
 	req := {
 		"operation": "CREATE",
-		"namespace": "chutes",
+		"namespace": "chutes-system",
 		"kind": {"kind": "Pod"},
 		"object": {
 			"metadata": {"labels": {"app": "sneaky"}},
@@ -300,7 +300,7 @@ test_deny_agent_hostpath_without_label if {
 test_allow_agent_deployment_with_correct_image if {
 	req := {
 		"operation": "CREATE",
-		"namespace": "chutes",
+		"namespace": "chutes-system",
 		"kind": {"kind": "Deployment"},
 		"object": {
 			"metadata": {},
@@ -317,6 +317,23 @@ test_allow_agent_deployment_with_correct_image if {
 		}
 	}
 	not deny["hostPath volume '/var/lib/chutes/agent' not allowed."] with input as {"request": req}
+}
+
+test_deny_agent_hostpath_in_the_chutes_namespace if {
+	req := {
+		"operation": "CREATE",
+		"namespace": "chutes",
+		"kind": {"kind": "Pod"},
+		"object": {
+			"metadata": {"labels": {"app.kubernetes.io/name": "agent"}},
+			"spec": {
+				"securityContext": {"runAsUser": 1000},
+				"containers": [{"name": "agent", "image": "parachutes/chutes-agent:k3s-latest"}],
+				"volumes": [{"name": "state", "hostPath": {"path": "/var/lib/chutes/agent"}}]
+			}
+		}
+	}
+	deny["hostPath volume '/var/lib/chutes/agent' not allowed."] with input as {"request": req}
 }
 
 # =============================================================================
