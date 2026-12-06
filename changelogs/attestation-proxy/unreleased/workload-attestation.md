@@ -8,3 +8,7 @@
 - The internal port, which chute pods call, sets `X-Chute-Pod-IP` on requests it forwards to
   the attestation service to the address the request arrived from, replacing any value the
   request carried. The external port does not forward that header.
+
+### Changed
+- The internal port takes the calling pod's address from the connection only; uvicorn no longer
+  trusts `X-Forwarded-For` (sek8s-common servers run with `proxy_headers=False`).

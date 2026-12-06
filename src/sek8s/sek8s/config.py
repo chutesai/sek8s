@@ -486,10 +486,7 @@ class CosignConfig(BaseSettings):
                 elif isinstance(config_data, list):
                     registry_data = config_data
                 else:
-                    logger.warning(
-                        f"Invalid cosign config format in {config_file_path}"
-                    )
-                    registry_data = []
+                    raise ValueError("expected a list or an object with 'registries'")
 
                 # Parse registry configurations
                 configs = []
@@ -526,9 +523,11 @@ class CosignConfig(BaseSettings):
                         )
 
             except Exception as e:
-                logger.error(
+                # No partial or empty rule set: without its config the cosign validator would
+                # have no rules outside chutes, so the service does not start.
+                raise ValueError(
                     f"Failed to load cosign config from {config_file_path}: {e}"
-                )
+                ) from e
         else:
             # Fall back to default configuration
             logger.info("Using default cosign registry configuration")

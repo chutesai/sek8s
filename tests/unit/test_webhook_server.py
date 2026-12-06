@@ -244,7 +244,13 @@ def test_mutate_pod_in_chutes_adds_patch(client):
     )
 
 
-def _chutes_pod_review(container):
+CHUTES_SECCOMP = {"type": "Localhost", "localhostProfile": "user-workload.json"}
+
+
+def _chutes_pod_review(container, security_context=None):
+    spec = {"automountServiceAccountToken": False, "containers": [container]}
+    if security_context is not None:
+        spec["securityContext"] = security_context
     return {
         "apiVersion": "admission.k8s.io/v1",
         "kind": "AdmissionReview",
@@ -253,12 +259,7 @@ def _chutes_pod_review(container):
             "operation": "CREATE",
             "namespace": "chutes",
             "kind": {"kind": "Pod"},
-            "object": {
-                "spec": {
-                    "automountServiceAccountToken": False,
-                    "containers": [container],
-                }
-            },
+            "object": {"spec": spec},
         },
     }
 
@@ -273,7 +274,8 @@ def test_mutate_pod_already_false_no_patch(client):
                 "allowPrivilegeEscalation": False,
                 "capabilities": {"drop": ["ALL"]},
             },
-        }
+        },
+        security_context={"seccompProfile": CHUTES_SECCOMP},
     )
     resp = client.post("/mutate", json=review)
     assert resp.status_code == 200
@@ -298,7 +300,12 @@ def test_mutate_pod_in_chutes_sets_container_privileges(client):
                 "allowPrivilegeEscalation": False,
                 "capabilities": {"drop": ["ALL"]},
             },
-        }
+        },
+        {
+            "op": "add",
+            "path": "/spec/securityContext",
+            "value": {"seccompProfile": CHUTES_SECCOMP},
+        },
     ]
 
 

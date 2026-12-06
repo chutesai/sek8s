@@ -28,6 +28,13 @@
 - A cosign run that talks only to `registry.chutes.ai` always uses the Chutes roots path as its
   trust store, so it trusts nothing if the file is missing instead of the system store. The
   registry is matched case-insensitively and with or without `:443`.
+- The mutating webhook sets the pod-level seccomp profile of a new Pod in the `chutes` namespace
+  to `Localhost` `user-workload.json` (`CHUTES_SECCOMP_PROFILE`).
+- sek8s-common servers take the client address from the connection only (`proxy_headers=False`
+  for uvicorn).
+- The admission controller does not start when `cosign-registries.json` exists but cannot be
+  read or is not a list or an object with `registries`. A missing file keeps the
+  require-signature default.
 
 ### Removed
 - `AUTHZ_ALLOWED_LOG_PREFIXES` (`authz_allowed_log_prefixes`).

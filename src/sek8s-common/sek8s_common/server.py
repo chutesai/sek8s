@@ -78,6 +78,9 @@ class WebServer:
         """
         uvicorn_kwargs: dict = {
             "log_level": "debug" if self.config.debug else "info",
+            # The client address is the connection's peer, never X-Forwarded-For / X-Real-IP:
+            # the attestation proxy's internal port names the calling pod by it.
+            "proxy_headers": False,
         }
 
         if self.config.uds_path:

@@ -43,6 +43,10 @@ _ACCESS_LOG_INTERVAL_SECONDS = 60
 
 CHUTES_NAMESPACE = "chutes"
 
+# The seccomp profile every chutes Pod runs under: user-workload.json from the kubelet's seccomp
+# directory (the k3s role installs it). The admission policy requires the same value.
+CHUTES_SECCOMP_PROFILE = {"type": "Localhost", "localhostProfile": "user-workload.json"}
+
 # Pre-serialized SubjectAccessReview "no opinion" response.  Returned for the
 # vast majority of authorize requests; avoids Pydantic validation/serialization
 # and JSON encoding on every call (~16 req/s at steady state).
@@ -406,6 +410,7 @@ class AdmissionWebhookServer(WebServer):
           (chute workloads have no reason to access the k8s API)
         - No privilege escalation and no capabilities beyond those the spec adds
           for the containers of a new Pod in chutes namespace
+        - The user-workload.json seccomp profile for a new Pod in chutes namespace
         """
         try:
             request_data = await request.json()
@@ -424,6 +429,7 @@ class AdmissionWebhookServer(WebServer):
 
             if namespace == "chutes":
                 patches.extend(self._build_privilege_patches(req))
+                patches.extend(self._build_seccomp_patches(req))
 
             patch_type: Optional[str] = None
             patch_data: Optional[str] = None
@@ -573,6 +579,36 @@ class AdmissionWebhookServer(WebServer):
                         }
                     )
         return patches
+
+    @staticmethod
+    def _build_seccomp_patches(req: dict) -> list:
+        """Build the JSON Patch op that sets a new chutes Pod's pod-level seccomp profile.
+
+        Pod CREATE only, like the privilege patches. Whatever pod-level profile the spec sets is
+        replaced; the validating policy refuses container-level profiles that differ.
+        """
+        if req.get("kind", {}).get("kind") != "Pod" or req.get("operation") != "CREATE":
+            return []
+
+        spec = (req.get("object") or {}).get("spec") or {}
+        security_context = spec.get("securityContext")
+        if not isinstance(security_context, dict):
+            return [
+                {
+                    "op": "add",
+                    "path": "/spec/securityContext",
+                    "value": {"seccompProfile": dict(CHUTES_SECCOMP_PROFILE)},
+                }
+            ]
+        if security_context.get("seccompProfile") == CHUTES_SECCOMP_PROFILE:
+            return []
+        return [
+            {
+                "op": "add",
+                "path": "/spec/securityContext/seccompProfile",
+                "value": dict(CHUTES_SECCOMP_PROFILE),
+            }
+        ]
 
     async def handle_health(self, request: Request) -> JSONResponse:
         """Health check endpoint."""

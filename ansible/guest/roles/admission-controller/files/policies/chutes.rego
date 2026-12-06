@@ -594,86 +594,44 @@ deny contains msg if {
 }
 
 # =============================================================================
-# CHUTES NAMESPACE: SECCOMP PROFILE ENFORCEMENT
+# CHUTES NAMESPACE: SECCOMP PROFILE
 # =============================================================================
-# Containerd defaults to user-workload.json (set at VM build time). Any
-# explicit seccompProfile override — even RuntimeDefault or Localhost —
-# would weaken or replace it. Deny all seccompProfile specifications.
+# Every chutes Pod runs under user-workload.json from the kubelet's seccomp directory. The
+# mutating webhook sets it at pod level on Pod CREATE (CHUTES_SECCOMP_PROFILE in
+# admission_controller.py); a Pod without it is refused, and no other profile is accepted at pod
+# or container level, in a Pod or in a pod template.
 
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind == "Pod"
-	helpers.is_pod_resource
-	input.request.object.spec.securityContext.seccompProfile
-	msg := "Chutes namespace: seccompProfile must not be specified (containerd default is enforced at build time)"
+chutes_seccomp_profile := {"type": "Localhost", "localhostProfile": "user-workload.json"}
+
+chutes_seccomp_other(security_context) if {
+	profile := object.get(security_context, "seccompProfile", null)
+	profile != null
+	profile != chutes_seccomp_profile
 }
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
 	input.request.kind.kind == "Pod"
-	helpers.is_pod_resource
-	container := input.request.object.spec.containers[_]
-	container.securityContext.seccompProfile
-	msg := sprintf("Chutes namespace: container '%s' must not specify seccompProfile", [container.name])
+	object.get(input.request.object.spec, ["securityContext", "seccompProfile"], null) != chutes_seccomp_profile
+	msg := "Chutes namespace: pod securityContext.seccompProfile must be Localhost user-workload.json"
 }
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
-	input.request.kind.kind == "Pod"
 	helpers.is_pod_resource
-	container := input.request.object.spec.initContainers[_]
-	container.securityContext.seccompProfile
-	msg := sprintf("Chutes namespace: init container '%s' must not specify seccompProfile", [container.name])
+	chutes_seccomp_other(object.get(chute_pod_spec, "securityContext", {}))
+	msg := "Chutes namespace: pod securityContext.seccompProfile may only be Localhost user-workload.json"
 }
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
-	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
 	helpers.is_pod_resource
-	input.request.object.spec.template.spec.securityContext.seccompProfile
-	msg := "Chutes namespace: seccompProfile must not be specified (containerd default is enforced at build time)"
-}
-
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
-	helpers.is_pod_resource
-	container := input.request.object.spec.template.spec.containers[_]
-	container.securityContext.seccompProfile
-	msg := sprintf("Chutes namespace: container '%s' must not specify seccompProfile", [container.name])
-}
-
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind == "Job"
-	helpers.is_pod_resource
-	input.request.object.spec.template.spec.securityContext.seccompProfile
-	msg := "Chutes namespace: seccompProfile must not be specified (containerd default is enforced at build time)"
-}
-
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind == "Job"
-	helpers.is_pod_resource
-	container := input.request.object.spec.template.spec.containers[_]
-	container.securityContext.seccompProfile
-	msg := sprintf("Chutes namespace: container '%s' must not specify seccompProfile", [container.name])
-}
-
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind == "CronJob"
-	helpers.is_pod_resource
-	input.request.object.spec.jobTemplate.spec.template.spec.securityContext.seccompProfile
-	msg := "Chutes namespace: seccompProfile must not be specified (containerd default is enforced at build time)"
+	some container in chute_spec_containers(chute_pod_spec)
+	chutes_seccomp_other(object.get(container, "securityContext", {}))
+	msg := sprintf("Chutes namespace: container '%s' securityContext.seccompProfile may only be Localhost user-workload.json", [container.name])
 }
 
 # =============================================================================

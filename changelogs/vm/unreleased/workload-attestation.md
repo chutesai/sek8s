@@ -201,7 +201,19 @@
 - On production builds `k3s-post-start` powers the VM off when the unit fails after its
   restarts (`FailureAction=poweroff-force`), covering exits before its own poweroff.
 
+- Chutes Pods run under the `user-workload.json` seccomp profile, set at pod level by the
+  mutating webhook. Admission policy requires it on every Pod in the `chutes` namespace and
+  accepts no other profile at pod or container level, in a Pod or a pod template. The profile
+  also refuses `unshare` and `clone`
+  with `CLONE_NEWUSER` and answers `clone3` with `ENOSYS`, so the C library falls back to
+  `clone`.
+- Admission policy for Services in the `chutes` namespace created or updated by users: the
+  selector may not be empty, the type is `ClusterIP` or `NodePort`, and `externalIPs`,
+  `loadBalancerIP` and `loadBalancerSourceRanges` are not set.
+
 ### Removed
+- The containerd config template no longer carries a `SeccompProfile` line; the kubelet applies
+  the profile from the Pod spec.
 - The `automountServiceAccountToken` exemption for the agent in the `chutes` namespace, in the
   admission policy; the agent runs in `chutes-system`.
 - `process-config.py` no longer copies the miner credentials to
