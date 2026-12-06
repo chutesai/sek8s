@@ -2,6 +2,7 @@
 
 import re
 
+import pytest
 from conftest import REPO
 
 SCRIPT = "guest-tools/scripts/sign-runtime-images.sh"
@@ -10,8 +11,8 @@ DIGEST_A = "sha256:" + "a" * 64
 DIGEST_B = "sha256:" + "b" * 64
 LIST = (
     "# comment\n\n"
-    "docker.io/rancher/local-path-provisioner:v0.0.35\n"
-    "nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3  # trailing comment\n"
+    f"docker.io/rancher/local-path-provisioner:v0.0.35@{DIGEST_A}\n"
+    f"nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3@{DIGEST_B}  # trailing comment\n"
 )
 
 # `crane digest <ref>` answers from CRANE_<name>; cosign records its repository and arguments.
@@ -86,15 +87,26 @@ def test_dry_run_resolves_tags_and_signs_nothing(shell):
     )
 
 
-def test_a_tag_that_moved_is_signed_at_the_digest_it_now_names(shell):
+def test_a_tag_that_moved_stops_before_any_signature(shell):
     moved = "sha256:" + "c" * 64
     record, env = _setup(shell, CRANE_FIRST=moved)
     result = shell.run(SCRIPT, env=env)
-    assert result.returncode == 0, result.stderr
-    assert f"docker.io/rancher/local-path-provisioner@{moved}" in record.read_text()
+    assert result.returncode == 1
     assert (
-        f"docker.io/rancher/local-path-provisioner:v0.0.35 = {moved}" in result.stdout
+        f"docker.io/rancher/local-path-provisioner:v0.0.35 resolves to {moved}, "
+        f"not the recorded {DIGEST_A}" in result.stderr
     )
+    assert "nothing was signed" in result.stderr
+    assert "cosign" not in record.read_text()
+
+
+def test_dry_run_also_stops_on_a_moved_tag(shell):
+    record, env = _setup(
+        shell, DRY_RUN="1", COSIGN_PRIVATE_KEY="", CRANE_FIRST="sha256:" + "c" * 64
+    )
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 1
+    assert "resolves to" in result.stderr
 
 
 def test_a_reply_that_is_not_a_digest_stops_before_any_signature(shell):
@@ -113,10 +125,17 @@ def test_an_unresolvable_tag_stops_before_any_signature(shell):
     assert "cosign" not in record.read_text()
 
 
-def test_malformed_entry_stops_before_any_lookup(shell):
-    record, env = _setup(
-        shell, LIST + f"docker.io/rancher/klipper-lb:v0.4.13@{DIGEST_A}\n"
-    )
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "docker.io/rancher/klipper-lb:v0.4.13",
+        f"docker.io/rancher/klipper-lb@{DIGEST_A}",
+        "docker.io/rancher/klipper-lb:v0.4.13@sha256:abc",
+    ],
+    ids=["no-digest", "no-tag", "short-digest"],
+)
+def test_malformed_entry_stops_before_any_lookup(shell, entry):
+    record, env = _setup(shell, LIST + entry + "\n")
     result = shell.run(SCRIPT, env=env)
     assert result.returncode == 1
     assert "malformed entry" in result.stderr
@@ -178,7 +197,7 @@ def test_empty_list_is_refused(shell):
 
 
 def test_repository_list_is_well_formed():
-    entry = re.compile(r"^[^/\s]+/[^:@\s]+:[^:@\s]+$")
+    entry = re.compile(r"^[^/\s]+/[^:@\s]+:[^:@\s]+@sha256:[0-9a-f]{64}$")
     lines = [
         line.strip()
         for line in (REPO / "ansible/guest/runtime-images.txt").read_text().splitlines()

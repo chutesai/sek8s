@@ -41,6 +41,10 @@ nvidia_version: "595"
 # reach Fabric=Completed -> CUDA 802), so this stays on the 595 branch: 595.91.07 is the newest
 # 595 driver on NVIDIA's Secure AI compatibility matrix.
 nvidia_pkg_version: "595.91.07-1ubuntu1"
+# NVIDIA Container Toolkit (the runtime handler chute pods run under), from the same CUDA repo.
+# Versioned separately from the driver, so the driver pin above does not cover it; all four
+# packages are installed at this exact version.
+nvidia_container_toolkit_version: "1.20.2-1"
 # 595 requires DKMS for kernel modules (no prebuilt linux-modules-nvidia-*-open).
 # linux-headers and dkms are installed automatically by the gpu role.
 # NVLSM (InfiniBand subnet manager) version pin from the CUDA repo. Pinned because

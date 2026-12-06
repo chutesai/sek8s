@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Sign every image in ansible/guest/runtime-images.txt, storing the signatures in a separate
-# repository. Each tag is resolved at its registry and the digest it currently names is signed. The images are not copied; guests pull them from their own registries
-# and the admission controller looks the signature up in that repository.
+# repository. Each entry records the digest its tag named when it was reviewed; that digest is
+# what gets signed, and only if the tag still resolves to it at its registry. The images are not
+# copied; guests pull them from their own registries and the admission controller looks the
+# signature up in that repository.
 # Uses the caller's existing registry login and signing key.
 #
 #   SIGNATURE_REPOSITORY=<registry>/<repository> COSIGN_PRIVATE_KEY=/path/cosign.key \
@@ -12,10 +14,11 @@
 #   COSIGN_PRIVATE_KEY    signing key passed to `cosign sign --key` (required unless DRY_RUN=1)
 #   COSIGN_PASSWORD       the key's password; asked for once on the terminal when unset
 #   RUNTIME_IMAGES_LIST   image list (default: ansible/guest/runtime-images.txt)
-#   DRY_RUN=1             resolve the tags and print the plan; sign nothing
+#   DRY_RUN=1             resolve the tags, check them and print the plan; sign nothing
 #
-# Each entry is `<registry>/<repository>:<tag>`. Every tag is resolved before anything is signed,
-# and the output lists the digest signed for each one.
+# Each entry is `<registry>/<repository>:<tag>@sha256:<digest>`. Every tag is resolved and
+# compared before anything is signed; any tag that names another digest stops the run, and the
+# output lists what it resolves to now so the file can be updated through review.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -23,7 +26,7 @@ LIST="${RUNTIME_IMAGES_LIST:-${REPO_ROOT}/ansible/guest/runtime-images.txt}"
 SIGNATURES="${SIGNATURE_REPOSITORY:-}"
 DRY_RUN="${DRY_RUN:-0}"
 
-ENTRY_RE='^([^/]+)/([^:@]+):([^:@]+)$'
+ENTRY_RE='^([^/]+)/([^:@]+):([^:@]+)@(sha256:[0-9a-f]{64})$'
 DIGEST_RE='^sha256:[0-9a-f]{64}$'
 
 die() {
@@ -58,18 +61,24 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 done <"$LIST"
 [[ ${#entries[@]} -gt 0 ]] || die "no entries in $LIST"
 
-# Resolve every tag first so a list with an unresolvable entry signs nothing.
-digests=()
+# Resolve and compare every tag first, so a list with an unresolvable or moved entry signs nothing.
+moved=0
 for entry in "${entries[@]}"; do
-    digest="$(crane digest "$entry")" || die "cannot resolve ${entry}"
-    [[ "$digest" =~ $DIGEST_RE ]] || die "unexpected digest for ${entry}: ${digest}"
-    digests+=("$digest")
+    tagged="${entry%@*}"
+    recorded="${entry##*@}"
+    digest="$(crane digest "$tagged")" || die "cannot resolve ${tagged}"
+    [[ "$digest" =~ $DIGEST_RE ]] || die "unexpected digest for ${tagged}: ${digest}"
+    if [[ "$digest" != "$recorded" ]]; then
+        echo "error: ${tagged} resolves to ${digest}, not the recorded ${recorded}" >&2
+        moved=1
+    fi
 done
+[[ "$moved" -eq 0 ]] || die "tags no longer match their recorded digests; nothing was signed"
 
-for i in "${!entries[@]}"; do
-    entry="${entries[$i]}"
-    image="${entry%:*}@${digests[$i]}"
-    echo "${entry} = ${digests[$i]} -> ${SIGNATURES}"
+for entry in "${entries[@]}"; do
+    tagged="${entry%@*}"
+    image="${tagged%:*}@${entry##*@}"
+    echo "${tagged} = ${entry##*@} -> ${SIGNATURES}"
     [[ "$DRY_RUN" == "1" ]] && continue
     COSIGN_REPOSITORY="$SIGNATURES" cosign sign --yes --key "$COSIGN_PRIVATE_KEY" \
         -a "org=chutes.ai" "$image"

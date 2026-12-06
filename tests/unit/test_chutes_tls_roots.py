@@ -54,3 +54,22 @@ def test_no_certificate_is_within_a_year_of_expiry():
 
     for cert in _roots():
         assert cert.not_valid_after_utc > soon, cert.subject.rfc4514_string()
+
+
+# The trust anchors by SHA-256 fingerprint, as reviewed against each CA's published value.
+# Adding, removing or replacing a root changes this set, so it goes through review here too.
+PINNED_ROOTS = {
+    "godaddy-root-g2.crt": "45140b3247eb9cc8c5b4f0d7b53091f73292089e6e5a63e2749dd3aca9198eda",
+    "godaddy-tls-root-r1.crt": "25cf3da8e9b97addbf92543c2b82527c8a4e2cff2062a6483040d4b64ace719f",
+}
+
+
+def test_roots_are_exactly_the_pinned_certificates():
+    found = {
+        path.name: x509.load_pem_x509_certificate(path.read_bytes())
+        .fingerprint(hashes.SHA256())
+        .hex()
+        for path in _files()
+    }
+
+    assert found == PINNED_ROOTS

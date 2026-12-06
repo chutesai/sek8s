@@ -126,6 +126,15 @@
 - k3s v1.35.4+k3s1 → v1.35.11+k3s1, with its system images: pause 3.6 → 3.10.2, CoreDNS 1.14.2
   → 1.15.0, local-path-provisioner v0.0.35 → v0.0.37, metrics-server v0.8.1 → v0.9.1.
 - NVIDIA driver 595.71.05 → 595.91.07.
+- NVIDIA Container Toolkit pinned at 1.20.2 (`nvidia_container_toolkit_version`;
+  `nvidia-container-toolkit`, `nvidia-container-toolkit-base`, `libnvidia-container-tools`,
+  `libnvidia-container1`).
+- `ansible/guest/runtime-images.txt` records each image as `<registry>/<repository>:<tag>@<digest>`.
+  `sign-runtime-images.sh` signs the recorded digests and signs nothing when a tag no longer
+  resolves to its recorded digest.
+- RTMR3 also measures `/etc/group`, `/etc/gshadow`, `/etc/ld.so.cache`, `/etc/ld.so.conf`,
+  `/etc/ld.so.conf.d`, `/etc/ld.so.preload`, `/etc/python3`, `/etc/python3.12`,
+  `/etc/udev/rules.d`, `/etc/tmpfiles.d` and `/usr/libexec`.
 - Base image 2026.09.0 → 2026.12.0: Ubuntu cloud image release-20261017, archive snapshot
   20261205T000000Z, guest HWE kernel 7.0.0-31.31~24.04.1 → 7.0.0-44.44~24.04.1.
 - The sandbox (pause) image is set by digest (`k3s_pause_image`), with
