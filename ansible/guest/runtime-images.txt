@@ -3,10 +3,10 @@
 # signatures are held in a separate repository and the images stay at their own registries.
 # Re-run it after changing a tag here, or when a tag has moved at its registry.
 
-# k3s v1.35.4+k3s1 system images
-docker.io/rancher/local-path-provisioner:v0.0.35
-docker.io/rancher/mirrored-coredns-coredns:1.14.2
-docker.io/rancher/mirrored-metrics-server:v0.8.1
+# k3s v1.35.11+k3s1 system images
+docker.io/rancher/local-path-provisioner:v0.0.37
+docker.io/rancher/mirrored-coredns-coredns:1.15.0
+docker.io/rancher/mirrored-metrics-server:v0.9.1
 
 # GPU Operator chart v26.3.2
 nvcr.io/nvidia/gpu-operator:v26.3.2

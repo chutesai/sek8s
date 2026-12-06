@@ -1,19 +1,19 @@
 ---
 helm_version: v3.20.2 # noqa var-naming[no-role-prefix]
-k3s_version: v1.35.4+k3s1
+k3s_version: v1.35.11+k3s1
 # SHA-256 of each download at the versions above; bump them together. The binary and tarball are
 # from the projects' published checksum files; k3s publishes none for install.sh, so that one is
 # the script at the k3s_version tag.
 helm_sha256: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea # noqa var-naming[no-role-prefix]
 k3s_install_sha256: 8598e002e61d658fed7b7542fc6d2c66d8da6eae69e088830105d2ee1ffb6d91
-k3s_sha256: 080498ece50acdaf23fe5d736f41c616e276a89a4e5605a3f274f39b0fcee85b
+k3s_sha256: d8f79c8c5773ba5ac5709f20e2ad79019f2e61c9674a3a5d60b366f597cb5e97
 k3s_server_location: /var/lib/rancher/k3s
 # The sandbox image for k3s_version; bump them together. The runtime starts it itself, so it is
 # not seen by the admission controller: it is referenced by digest and shipped in the image as an
 # archive k3s imports at start, so it is never pulled at runtime. k3s-sync-containerd-assets.sh
 # places the archive and the containerd config template into the k3s data directory at boot.
-k3s_pause_image_tag: docker.io/rancher/mirrored-pause:3.6
-k3s_pause_image: docker.io/rancher/mirrored-pause@sha256:74c4244427b7312c5b901fe0f67cbc53683d06f4f24c6faee65d4182bf0fa893
+k3s_pause_image_tag: docker.io/rancher/mirrored-pause:3.10.2
+k3s_pause_image: docker.io/rancher/mirrored-pause@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
 k3s_containerd_assets_dir: /etc/chutes/containerd
 k3s_pause_image_archive: "{{ k3s_containerd_assets_dir }}/images/mirrored-pause.tar"
 # Helm paths for post-start (must match setup_chutes.yml).
