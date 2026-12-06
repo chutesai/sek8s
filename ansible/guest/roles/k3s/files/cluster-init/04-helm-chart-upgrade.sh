@@ -204,8 +204,14 @@ main() {
         done
 
         if [ "$ok" -ne 1 ]; then
-            log "FATAL: chart $name failed to reconcile after $RECONCILE_ATTEMPTS attempts — powering off VM"
             echo "CHART-RECONCILE-FAILED: $name" > /dev/kmsg 2>/dev/null || true
+            # K3S_POST_START_DEBUG comes from k3s-post-start's 10-debug.conf drop-in; on a debug
+            # build k3s-post-start keeps the VM up for diagnosis.
+            if [ "${K3S_POST_START_DEBUG:-false}" = "true" ]; then
+                log "FATAL: chart $name failed to reconcile after $RECONCILE_ATTEMPTS attempts — DEBUG BUILD: not powering off (production powers the VM off here)"
+                exit 1
+            fi
+            log "FATAL: chart $name failed to reconcile after $RECONCILE_ATTEMPTS attempts — powering off VM"
             poweroff -f
             exit 1  # in case poweroff is async, never continue past a fatal failure
         fi

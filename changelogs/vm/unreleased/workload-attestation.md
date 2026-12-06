@@ -101,6 +101,10 @@
   `/etc/chutes/charts/values.d/<spec name>.sh` (measured) and the install passes its output
   with `-f`. The Chutes chart's generator supplies the miner credentials from the config
   volume. `04-helm-chart-upgrade.sh` is unchanged.
+- On a debug build, a chart that fails to install (`02-helm-chart-install.sh`) or reconcile
+  (`04-helm-chart-upgrade.sh`) ends that step with an error instead of powering the VM off, so
+  `k3s-post-start` keeps the VM up for diagnosis (`K3S_POST_START_DEBUG`). Production builds
+  power off as before.
 - `chutes_gpu_values` is written to `/etc/chutes/charts/values/30-chutes-miner-gpu.yaml`
   (measured) so the install at boot and the reconcile use the same values.
 - Clear initramfs-only boot state before switching to the real root: the provision nonce file

@@ -10,6 +10,8 @@ A chart is an archive in the image; the reconciler makes no helm repo call.
 
 import hashlib
 
+import pytest
+
 SCRIPT = "ansible/guest/roles/k3s/files/cluster-init/04-helm-chart-upgrade.sh"
 
 CONF = 'RELEASE="testchart"\nNAMESPACE="testns"\nCHART="{archive}"\nVERSION="1.2.3"\n'
@@ -95,6 +97,17 @@ def test_helm_upgrade_failure_powers_off(shell):
     assert "poweroff" in poweroff_rec.read_text()
     # It retried before giving up (RECONCILE_ATTEMPTS=2).
     assert len(upgrade_rec.read_text().strip().splitlines()) == 2
+
+
+@pytest.mark.parametrize("debug, powers_off", [("true", False), ("false", True)])
+def test_failed_reconcile_powers_off_unless_debug(shell, debug, powers_off):
+    _, _, _, poweroff_rec, env = _setup(shell)
+    env["HELM_LIST_STATUS"] = "deployed"
+    env["HELM_UPGRADE_RC"] = "1"
+    env["K3S_POST_START_DEBUG"] = debug
+    res = shell.run(SCRIPT, env=env, require=("bash", "jq"))
+    assert res.returncode == 1
+    assert ("poweroff" in poweroff_rec.read_text()) is powers_off
 
 
 def test_unchanged_spec_skips_without_upgrade_or_poweroff(shell):

@@ -124,9 +124,15 @@ install_chart() {
     return 0
 }
 
+# K3S_POST_START_DEBUG comes from k3s-post-start's 10-debug.conf drop-in. On a debug build the
+# script exits non-zero instead, and k3s-post-start keeps the VM up for diagnosis.
 fail_closed() {
-    log "FATAL: $1 — powering off VM"
     echo "CHART-INSTALL-FAILED: $1" > /dev/kmsg 2>/dev/null || true
+    if [ "${K3S_POST_START_DEBUG:-false}" = "true" ]; then
+        log "FATAL: $1 — DEBUG BUILD: not powering off (production powers the VM off here)"
+        exit 1
+    fi
+    log "FATAL: $1 — powering off VM"
     poweroff -f
     exit 1  # in case poweroff is async, never continue past a fatal failure
 }

@@ -5,6 +5,8 @@ from its archive in file-name order and the marker is written; with the marker n
 Every chart is fatal, and an installed chart is left alone by the reconciler on the same boot.
 """
 
+import pytest
+
 INSTALL = "ansible/guest/roles/k3s/files/cluster-init/02-helm-chart-install.sh"
 RECONCILE = "ansible/guest/roles/k3s/files/cluster-init/04-helm-chart-upgrade.sh"
 
@@ -205,6 +207,22 @@ def test_failed_install_powers_off_and_leaves_no_marker(shell):
     assert result.returncode == 1
     assert [c.split()[2] for c in _calls(shell)] == ["alpha", "beta", "beta"]
     assert _powered_off(shell)
+    assert not (markers / "charts-installed").exists()
+
+
+@pytest.mark.parametrize("debug, powers_off", [("true", False), ("false", True)])
+def test_failed_install_powers_off_unless_debug(shell, debug, powers_off):
+    charts, markers, _, env = _setup(shell)
+    _conf(charts, "10-alpha")
+
+    result = shell.run(
+        INSTALL,
+        env={**env, "HELM_FAIL_RELEASE": "alpha", "K3S_POST_START_DEBUG": debug},
+        require=REQUIRE,
+    )
+
+    assert result.returncode == 1
+    assert _powered_off(shell) is powers_off
     assert not (markers / "charts-installed").exists()
 
 
