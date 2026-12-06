@@ -452,16 +452,16 @@ spec:
     - protocol: UDP
       port: 53
   
-  # Allow external internet egress, block intra-cluster traffic.
-  # Chute workloads need internet (model downloads, API calls) but should
-  # not reach any other cluster services. Attestation access is handled
-  # by the explicit rule above.
+  # Allow internet egress on any TCP port, but not to private, link-local or shared address
+  # space: no cluster services, node services, host bridge or other private hosts. Attestation
+  # access is handled by the explicit rule above.
   - to:
     - ipBlock:
         cidr: 0.0.0.0/0
         except:
-        - {{ cluster_cidr | default('10.42.0.0/16') }}
-        - {{ service_cidr | default('10.43.0.0/16') }}
+{% for cidr in chute_egress_blocked_cidrs %}
+        - {{ cidr }}
+{% endfor %}
     ports:
     - protocol: TCP
 

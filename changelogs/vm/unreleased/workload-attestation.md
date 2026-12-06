@@ -57,6 +57,13 @@
   the agent's `/var/lib/chutes/agent` host path in `chutes-system` only.
 - The attestation proxy's NetworkPolicies select namespaces by the `kubernetes.io/metadata.name`
   label, which the API server sets on every namespace.
+- The chute egress NetworkPolicy's internet rule excludes private, link-local and shared address
+  space (`chute_egress_blocked_cidrs`: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+  169.254.0.0/16, 100.64.0.0/10) instead of only the cluster and service CIDRs, matching the
+  Chutes chart's own egress rules. Chutes keep any TCP port to public addresses.
+- The initramfs requires the guest address from the config volume to lie in that private address
+  space and clear of the cluster's pod and service CIDRs, and powers the VM off otherwise, on
+  debug builds as well.
 - The miner user's access to `attestation-system/miner-credentials` moves from the `miner` role
   to a `miner-secrets` role bound to the miner user only.
 - The kubeconfig minting moves from `03-k3s-miner-kubeconfig.sh` into

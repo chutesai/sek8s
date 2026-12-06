@@ -14,6 +14,7 @@ generates a starter one:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 import sys
 from typing import Any, Literal
@@ -87,6 +88,26 @@ class MinerSection(BaseModel):
         return self
 
 
+# The guest's pod and service CIDRs, fixed in the image (cluster_cidr / service_cidr in
+# ansible/guest/playbooks/group_vars/all.yml). The VM's network may not overlap them.
+GUEST_CLUSTER_NETWORKS = tuple(
+    ipaddress.ip_network(n) for n in ("10.42.0.0/16", "10.43.0.0/16")
+)
+
+# Address space chute egress may not reach (chute_egress_blocked_cidrs in the guest's
+# attestation-service role). The VM's network must lie inside it so chutes cannot reach the node.
+CHUTE_EGRESS_BLOCKED_NETWORKS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "100.64.0.0/10",
+    )
+)
+
+
 class NetworkSection(BaseModel):
     vm_ip: str = Field(
         default="192.168.100.2",
@@ -118,6 +139,57 @@ class NetworkSection(BaseModel):
         description="SSH port for user-mode networking",
         json_schema_extra={"cli": "--ssh-port"},
     )
+
+    @field_validator("vm_ip")
+    @classmethod
+    def _vm_ip_format(cls, v: str) -> str:
+        try:
+            ipaddress.IPv4Address(v)
+        except ValueError:
+            raise ValueError(f"network.vm_ip must be an IPv4 address, got {v!r}")
+        return v
+
+    @field_validator("bridge_ip")
+    @classmethod
+    def _bridge_ip_format(cls, v: str) -> str:
+        try:
+            if "/" not in v:
+                raise ValueError
+            ipaddress.IPv4Interface(v)
+        except ValueError:
+            raise ValueError(
+                f"network.bridge_ip must be an IPv4 address with a prefix (e.g. "
+                f"192.168.100.1/24), got {v!r}"
+            )
+        return v
+
+    @model_validator(mode="after")
+    def _addresses_fit_the_guest(self) -> "NetworkSection":
+        vm = ipaddress.IPv4Address(self.vm_ip)
+        bridge = ipaddress.IPv4Interface(self.bridge_ip)
+        for name, net in (
+            ("network.vm_ip", ipaddress.ip_network(vm)),
+            ("network.bridge_ip", bridge.network),
+        ):
+            for cluster in GUEST_CLUSTER_NETWORKS:
+                if net.overlaps(cluster):
+                    raise ValueError(
+                        f"{name} ({net}) overlaps the guest's cluster range {cluster}"
+                    )
+            if not any(net.subnet_of(b) for b in CHUTE_EGRESS_BLOCKED_NETWORKS):
+                blocked = ", ".join(str(b) for b in CHUTE_EGRESS_BLOCKED_NETWORKS)
+                raise ValueError(
+                    f"{name} ({net}) must be inside a private range ({blocked}); chute "
+                    "egress is blocked only there"
+                )
+        if self.type == "tap":
+            if vm not in bridge.network:
+                raise ValueError(
+                    f"network.vm_ip {vm} is not in the bridge network {bridge.network}"
+                )
+            if vm == bridge.ip:
+                raise ValueError("network.vm_ip must differ from the bridge address")
+        return self
 
 
 class VolumeSpec(BaseModel):
