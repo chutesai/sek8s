@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager
 from functools import wraps
 from pathlib import Path
 from typing import Dict, Optional
-from urllib.parse import urljoin
 
 import backoff
 import httpx
@@ -194,7 +193,9 @@ class BaseProxyServer(WebServer):
         """Proxy request with automatic retry on connection errors."""
 
         client = self.shared.unix_client if use_unix_socket else self.shared.http_client
-        full_url = urljoin(target_url, path)
+        # Concatenated onto the fixed base, never resolved against it: path is always one
+        # normalised absolute path (_upstream_path), so it cannot name another host.
+        full_url = f"{target_url.rstrip('/')}{path}"
 
         filtered_headers = {
             k: v
@@ -328,8 +329,30 @@ class BaseProxyServer(WebServer):
         """Whether this route opted in via @expose_upstream_errors."""
         return getattr(request.state, "expose_errors", False)
 
+    @staticmethod
+    def _upstream_path(path: str) -> str:
+        """The upstream path for a route's path parameter, as one normalised absolute path.
+
+        Empty, `.` and `..` segments are refused, so `/server//attest` or `/server/./attest`
+        cannot reach an evidence path without being recognised as one.
+        """
+        segments = path.split("/")
+        if not path or any(segment in ("", ".", "..") for segment in segments):
+            raise HTTPException(status_code=404, detail="Not found")
+        return "/" + "/".join(segments)
+
     async def proxy_to_host_service(self, path: str, request: Request):
-        """Proxy requests to host attestation service via Unix socket"""
+        """Proxy a request to the host attestation service over its Unix socket.
+
+        Evidence paths wait for one of the shared evidence slots whichever route reached them.
+        """
+        upstream_path = self._upstream_path(path)
+        if upstream_path.removeprefix("/") in EVIDENCE_PATHS:
+            async with self.shared.evidence_slot():
+                return await self._forward_to_host_service(upstream_path, request)
+        return await self._forward_to_host_service(upstream_path, request)
+
+    async def _forward_to_host_service(self, upstream_path: str, request: Request):
         method = request.method
         body = await request.body()
         params = dict(request.query_params)
@@ -343,7 +366,7 @@ class BaseProxyServer(WebServer):
         return await self.proxy_request(
             target_url="http://localhost",
             method=method,
-            path=f"/{path}",
+            path=upstream_path,
             headers=headers,
             body=body,
             params=params,
@@ -370,16 +393,16 @@ class BaseProxyServer(WebServer):
         )
 
     async def proxy_evidence_to_host_service(self, request: Request):
-        """proxy_to_host_service for an EVIDENCE_PATHS route, under the shared limit."""
+        """proxy_to_host_service for an EVIDENCE_PATHS route (it takes the evidence slot)."""
         # The matched route's template, so the upstream path is never caller input.
         path = request.scope["route"].path.removeprefix("/server/")
-        async with self.shared.evidence_slot():
-            return await self.proxy_to_host_service(path, request)
+        return await self.proxy_to_host_service(path, request)
 
     async def proxy_to_service(self, service_name: str, path: str, request: Request):
         """Proxy requests to K8s workload services"""
         if not service_name.replace("-", "").replace("_", "").isalnum():
             raise HTTPException(status_code=400, detail="Invalid service name")
+        upstream_path = self._upstream_path(path)
 
         method = request.method
         body = await request.body()
@@ -397,7 +420,7 @@ class BaseProxyServer(WebServer):
         return await self.proxy_request(
             target_url=service_url,
             method=method,
-            path=f"/{path}",
+            path=upstream_path,
             headers=headers,
             body=body,
             params=params,
