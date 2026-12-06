@@ -47,3 +47,8 @@ def test_a_failed_verification_is_terminal(script):
     assert fail_line.strip().startswith(
         "fail "
     ), "signature failure no longer routes through fail(); an unverified key could be installed"
+
+
+def test_the_signing_key_fetch_trusts_the_chutes_roots_file_only(script):
+    assert 'TLS_ROOTS="/etc/chutes/tls/chutes-roots.crt"' in script
+    assert '--cacert "$TLS_ROOTS"' in script

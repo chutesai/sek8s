@@ -137,3 +137,19 @@ def test_malformed_keys_are_rejected(pc, key_file, content):
 def test_invalid_ss58_is_rejected(pc):
     _write_volume(pc, miner_ss58="not-an-address", miner_private_key=PRIVATE_KEY)
     assert pc.read_miner_credentials() is None
+
+
+def test_a_symlinked_credential_file_is_not_followed(pc, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.write_text(SEED + "\n")
+    _write_volume(pc, miner_ss58=SS58)
+    (pc.volume / "miner-seed").symlink_to(target)
+
+    assert pc.read_miner_credentials() is None
+
+
+def test_a_credential_path_that_is_not_a_regular_file_is_refused(pc):
+    _write_volume(pc, miner_ss58=SS58)
+    os.mkfifo(pc.volume / "miner-seed")
+
+    assert pc.read_config_file(str(pc.volume / "miner-seed")) is None

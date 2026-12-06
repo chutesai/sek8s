@@ -56,3 +56,29 @@ luks_remove_key() {
     shred_key_file "$f_old"
     return $rc
 }
+
+# luks_header_allowed <device> [token type]
+# Returns 0 when the device's LUKS header is one this image would have written: LUKS2, every
+# keyslot aes-xts-plain64 with a 512-bit key and a sha256 AF, a single aes-xts-plain64 crypt
+# segment with no integrity, pbkdf2-sha256 digests, no requirements or flags, and no tokens
+# except of the given type (the root volume's first-boot token). The header lives on the
+# host-held volume file, so it is checked before every luksOpen.
+luks_header_allowed() {
+    local device="$1" token_type="${2:-}"
+    cryptsetup isLuks --type luks2 "$device" 2>/dev/null || return 1
+    cryptsetup luksDump --dump-json-metadata "$device" 2>/dev/null | jq -e --arg tok "$token_type" '
+        (.keyslots | length) >= 1
+        and all(.keyslots[]; .type == "luks2"
+            and (.kdf.type == "argon2id" or .kdf.type == "argon2i" or .kdf.type == "pbkdf2")
+            and .af.type == "luks1" and .af.hash == "sha256"
+            and .area.type == "raw" and .area.encryption == "aes-xts-plain64"
+            and .area.key_size == 64)
+        and (.segments | length) == 1
+        and all(.segments[]; .type == "crypt" and .encryption == "aes-xts-plain64"
+            and .integrity == null and (.sector_size == 512 or .sector_size == 4096))
+        and all(.digests[]; .type == "pbkdf2" and .hash == "sha256")
+        and all(.tokens[]; $tok != "" and .type == $tok and (.keyslots | length) == 0)
+        and ((.config.requirements // {}) | length) == 0
+        and ((.config.flags // []) | length) == 0
+    ' >/dev/null 2>&1
+}

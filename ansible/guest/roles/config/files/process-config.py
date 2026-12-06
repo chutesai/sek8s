@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import yaml
 from datetime import datetime
@@ -323,9 +324,16 @@ def create_backup_dir():
         return False
 
 def read_config_file(filepath):
-    """Read and return contents of config file"""
+    """Read and return contents of a config file; only a regular file is read, never a link.
+
+    O_NONBLOCK so a FIFO on the volume cannot stall the boot; it has no effect on regular files.
+    """
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
+        fd = os.open(filepath, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'r', encoding='utf-8') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                log(f"{filepath} is not a regular file", "ERROR")
+                return None
             return f.read().strip()
     except Exception as e:
         log(f"Failed to read {filepath}: {e}", "ERROR")

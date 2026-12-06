@@ -392,6 +392,10 @@ setup_storage() {
             return 1
         fi
 
+        if ! luks_header_allowed "$STORAGE_DEVICE"; then
+            log_failure_msg "Storage LUKS header is not an allowed configuration"
+            return 1
+        fi
         log_begin_msg "Unlocking storage"
         if ! printf '%s' "$STORAGE_KEY" | \
                cryptsetup luksOpen "$STORAGE_DEVICE" "$STORAGE_LUKS_NAME" \
@@ -484,6 +488,10 @@ setup_cache() {
             return 1
         fi
 
+        if ! luks_header_allowed "$CACHE_DEVICE"; then
+            log_failure_msg "Cache LUKS header is not an allowed configuration"
+            return 1
+        fi
         log_begin_msg "Unlocking cache"
         if ! printf '%s' "$CACHE_KEY" | \
                cryptsetup luksOpen "$CACHE_DEVICE" "$CACHE_LUKS_NAME" \

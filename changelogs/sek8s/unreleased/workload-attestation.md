@@ -25,6 +25,9 @@
 - The authorization webhook denies `pods/log` in the `chutes` namespace, which holds only chute
   workloads, to every user outside `system:masters`, and has no opinion on other requests. It
   replaces the per-pod-name allowlist for the miner user.
+- A cosign run that talks only to `registry.chutes.ai` always uses the Chutes roots path as its
+  trust store, so it trusts nothing if the file is missing instead of the system store. The
+  registry is matched case-insensitively and with or without `:443`.
 
 ### Removed
 - `AUTHZ_ALLOWED_LOG_PREFIXES` (`authz_allowed_log_prefixes`).

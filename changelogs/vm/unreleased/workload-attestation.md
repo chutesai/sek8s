@@ -178,6 +178,29 @@
 - The attestation service issues a workload quote only for a pod that carries
   `chutes/chute=true` and runs no container other than `chute`.
 
+- The initramfs checks a LUKS header before every luksOpen (root, storage, cache) and refuses
+  any other layout than the one the image writes: LUKS2, aes-xts-plain64 keyslots with 512-bit
+  keys and a sha256 AF, one aes-xts-plain64 crypt segment without integrity, pbkdf2-sha256
+  digests, no requirements or flags, and no tokens except the root volume's first-boot token.
+- `/var/config` is mounted `ro,nosuid,nodev,noexec,nosymfollow`, so no file on the config
+  volume is read through a symlink. `process-config.py` reads only regular files and does not
+  follow symlinks.
+- The image build fails if the initramfs carries a system CA store or lacks
+  `/etc/chutes/tls/chutes-roots.crt`. `fetch-signing-keys` takes the roots path from its own
+  constant only.
+- `02-helm-chart-install.sh` waits until the admission webhook answers and both webhook
+  configurations are registered (each webhook with a caBundle and a loopback URL, the validating
+  one failing closed) before installing charts, and fails closed if either does not happen.
+- The k3s unit reads its environment only from the measured
+  `/etc/systemd/system/k3s.service.env`, no longer from `/etc/default/k3s` or
+  `/etc/sysconfig/k3s`.
+- `99-purge-kubeconfig.sh` describes what it removes (the boot admin kubeconfig, its copy and
+  certificate) and what k3s keeps while it runs until `k3s-cluster-reset.sh` removes it.
+- The image build fails if k3s cluster state (datastore, certificates, tokens, node password,
+  kubeconfigs, agent keys) is left after the k3s cleanup.
+- On production builds `k3s-post-start` powers the VM off when the unit fails after its
+  restarts (`FailureAction=poweroff-force`), covering exits before its own poweroff.
+
 ### Removed
 - The `automountServiceAccountToken` exemption for the agent in the `chutes` namespace, in the
   admission policy; the agent runs in `chutes-system`.

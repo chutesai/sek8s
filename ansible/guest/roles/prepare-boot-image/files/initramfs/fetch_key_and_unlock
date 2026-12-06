@@ -108,6 +108,10 @@ detect_first_boot() {
 
 # Function to unlock LUKS device
 unlock_device() {
+    if ! luks_header_allowed "$DEVICE_PATH" chutes-first-boot; then
+        log_failure_msg "Root LUKS header on $DEVICE_PATH is not an allowed configuration"
+        return 1
+    fi
     log_begin_msg "Unlocking LUKS device $DEVICE_PATH"
     if printf '%s' "$LUKS_KEY" | cryptsetup luksOpen "$DEVICE_PATH" "$LUKS_NAME" --key-file=-; then
         log_end_msg 0

@@ -12,8 +12,8 @@ WantedBy=multi-user.target
 
 [Service]
 Type=notify
-EnvironmentFile=-/etc/default/%N
-EnvironmentFile=-/etc/sysconfig/%N
+# Only the measured env file (under /etc/systemd/system); /etc/default and /etc/sysconfig are not
+# read.
 EnvironmentFile=-/etc/systemd/system/k3s.service.env
 KillMode=process
 Delegate=yes

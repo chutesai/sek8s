@@ -152,23 +152,32 @@ def test_cosign_run_that_talks_to_another_registry_keeps_the_default_store(
     assert "SSL_CERT_FILE" not in env and "SSL_CERT_DIR" not in env
 
 
-def test_cosign_keeps_the_default_store_where_the_roots_file_is_absent(
-    monkeypatch, tmp_path
-):
-    monkeypatch.setattr(cosign_mod, "_CHUTES_TLS_ROOTS", tmp_path / "absent.crt")
-    monkeypatch.setattr(
-        cosign_mod,
-        "_COSIGN_ENV",
-        {
-            k: v
-            for k, v in cosign_mod._COSIGN_ENV.items()
-            if not k.startswith("SSL_CERT")
-        },
-    )
+def test_cosign_points_at_the_roots_even_when_the_file_is_absent(monkeypatch, tmp_path):
+    absent = tmp_path / "tls" / "absent.crt"
+    monkeypatch.setattr(cosign_mod, "_CHUTES_TLS_ROOTS", absent)
 
     env = _cosign_env(CHUTES_IMAGE, _config())
 
-    assert "SSL_CERT_FILE" not in env and "SSL_CERT_DIR" not in env
+    assert env["SSL_CERT_FILE"] == str(absent)
+    assert env["SSL_CERT_DIR"] == str(absent.parent)
+
+
+@pytest.mark.parametrize(
+    "image, signature_repository",
+    [
+        ("REGISTRY.CHUTES.AI/owner/app:1", None),
+        ("registry.chutes.ai:443/owner/app:1", None),
+        (CHUTES_IMAGE, "Registry.Chutes.AI:443/signatures"),
+    ],
+)
+def test_chutes_registry_is_recognised_in_any_case_and_with_port_443(
+    monkeypatch, roots, image, signature_repository
+):
+    monkeypatch.setattr(cosign_mod, "_CHUTES_TLS_ROOTS", roots)
+
+    env = _cosign_env(image, _config(signature_repository))
+
+    assert env["SSL_CERT_FILE"] == str(roots)
 
 
 def test_cosign_env_still_names_the_signature_repository(monkeypatch, roots):

@@ -212,3 +212,30 @@
     - name: k3s cleanup failure
       ansible.builtin.debug:
         msg: 'Failed to cleanup k3s. Continuing...'
+# Outside the block above, whose rescue only logs: an image must never ship cluster credentials,
+# tokens or a datastore, so any that survived the cleanup fail the build.
+- name: Verify no k3s cluster state remains in the image
+  ansible.builtin.shell: |
+    set -euo pipefail
+    left=""
+    for p in \
+        /var/lib/rancher/k3s/server/db \
+        /var/lib/rancher/k3s/server/tls \
+        /var/lib/rancher/k3s/server/cred \
+        /var/lib/rancher/k3s/server/token \
+        /var/lib/rancher/k3s/server/agent-token \
+        /var/lib/rancher/k3s/server/node-token \
+        /etc/rancher/node/password \
+        /etc/rancher/k3s/k3s.yaml \
+        /root/.kube/config; do
+      if [ -e "$p" ]; then left="$left $p"; fi
+    done
+    found=$(find /var/lib/rancher/k3s \( -name '*.kubeconfig' -o \( -path '*/agent/*' -name '*.key' \) \) -print 2>/dev/null || true)
+    if [ -n "$left" ] || [ -n "$found" ]; then
+      echo "k3s cluster state left in the image:$left $found"
+      exit 1
+    fi
+    echo "no k3s cluster state left in the image"
+  args:
+    executable: /bin/bash
+  changed_when: false

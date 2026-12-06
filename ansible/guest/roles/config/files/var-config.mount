@@ -13,7 +13,9 @@ Requires=config-volume-validator.service
 What=/dev/disk/by-label/tdx-config
 Where=/var/config
 Type=ext4
-Options=defaults,noatime
+# The volume is host-written: read-only, and nothing on it is followed as a symlink, executed or
+# opened as a device.
+Options=ro,noatime,nosuid,nodev,noexec,nosymfollow
 # Don't allow boot to continue if mount fails
 TimeoutSec=30
 

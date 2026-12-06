@@ -1,10 +1,16 @@
 #!/bin/bash
 # 99-purge-kubeconfig.sh — runs last in every post-start sequence.
 #
-# Purges every cluster-admin credential k3s leaves on the storage volume.  All post-start
-# scripts that need kubectl/helm have already completed by the time this runs (alphabetical
-# order places it last), so nothing that outlives init depends on them — k3s regenerates all
-# of them on the next server start.
+# Purges the boot-time admin kubeconfig (/etc/rancher/k3s/k3s.yaml), its copy under
+# server/cred and the admin client certificate. All post-start scripts that need kubectl/helm
+# have already completed by the time this runs (alphabetical order places it last), so nothing
+# that outlives init depends on them.
+#
+# Not every system:masters credential is removed. k3s keeps its own components' kubeconfigs and
+# client certificates under server/cred and server/tls while it runs (supervisor.kubeconfig and
+# api-server.kubeconfig carry system:masters certificates), together with the CA keys that can
+# issue more. They are as sensitive as the admin kubeconfig and are reachable only as root on the
+# guest; k3s-cluster-reset.sh removes all of them before k3s starts on the next boot.
 #
 # After deletion, each path is measured into RTMR3:
 #   - Absent (expected): no RTMR3 extension — baseline is unchanged.

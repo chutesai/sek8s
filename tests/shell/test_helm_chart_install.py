@@ -5,6 +5,9 @@ from its archive in file-name order and the marker is written; with the marker n
 Every chart is fatal, and an installed chart is left alone by the reconciler on the same boot.
 """
 
+import json
+from pathlib import Path
+
 import pytest
 
 INSTALL = "ansible/guest/roles/k3s/files/cluster-init/02-helm-chart-install.sh"
@@ -24,6 +27,31 @@ esac
 exit 0
 """
 STUB_CURL = "exit 0\n"
+# Serves the two admission webhook configurations from $WEBHOOK_DIR/<kind>.json; a missing file
+# is a configuration the API server does not have.
+STUB_KUBECTL = """
+f="$WEBHOOK_DIR/$2.json"
+[ -f "$f" ] && cat "$f"
+"""
+
+
+def _webhook(name, failure_policy, ca_bundle="Y2EK", url="https://127.0.0.1:8443/x"):
+    return {
+        "metadata": {"name": name},
+        "webhooks": [
+            {
+                "name": f"{name}.local",
+                "clientConfig": {"url": url, "caBundle": ca_bundle},
+                "failurePolicy": failure_policy,
+            }
+        ],
+    }
+
+
+WEBHOOKS = {
+    "validatingwebhookconfiguration": _webhook("admission-controller-webhook", "Fail"),
+    "mutatingwebhookconfiguration": _webhook("admission-controller-mutator", "Ignore"),
+}
 STUB_POWEROFF = 'echo "poweroff $*" >> "$POWEROFF_RECORD"\nexit 0\n'
 
 REQUIRE = ("bash", "jq", "sha256sum")
@@ -54,6 +82,11 @@ def _setup(shell):
     shell.stub("helm", STUB_HELM)
     shell.stub("curl", STUB_CURL)
     shell.stub("poweroff", STUB_POWEROFF)
+    shell.stub("kubectl", STUB_KUBECTL)
+    webhooks = shell.tmp / "webhooks"
+    webhooks.mkdir()
+    for kind, config in WEBHOOKS.items():
+        (webhooks / f"{kind}.json").write_text(json.dumps(config))
     env = {
         "CHARTS_DIR": str(charts),
         "MARKER_DIR": str(markers),
@@ -65,6 +98,9 @@ def _setup(shell):
         "RECONCILE_RETRY_DELAY": "0",
         "HELM_RECORD": str(shell.tmp / "helm.txt"),
         "POWEROFF_RECORD": str(shell.tmp / "poweroff.txt"),
+        "WEBHOOK_DIR": str(webhooks),
+        "WEBHOOK_WAIT_ATTEMPTS": "2",
+        "WEBHOOK_WAIT_DELAY": "0",
         "GENERATED_COPY": str(shell.tmp / "generated-seen.yaml"),
     }
     return charts, markers, generated, env
@@ -262,4 +298,61 @@ def test_reconciler_skips_a_chart_installed_on_the_same_boot(shell):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "spec unchanged" in result.stdout
+    assert _calls(shell) == []
+
+
+@pytest.mark.parametrize(
+    "kind, config",
+    [
+        ("validatingwebhookconfiguration", None),
+        ("mutatingwebhookconfiguration", None),
+        (
+            "validatingwebhookconfiguration",
+            _webhook("admission-controller-webhook", "Fail", ca_bundle=""),
+        ),
+        (
+            "validatingwebhookconfiguration",
+            _webhook("admission-controller-webhook", "Ignore"),
+        ),
+        (
+            "mutatingwebhookconfiguration",
+            _webhook(
+                "admission-controller-mutator", "Ignore", url="https://10.0.0.1/x"
+            ),
+        ),
+    ],
+    ids=[
+        "no-validating",
+        "no-mutating",
+        "no-ca-bundle",
+        "validating-ignores",
+        "remote-url",
+    ],
+)
+def test_charts_wait_for_registered_webhooks_and_fail_closed(shell, kind, config):
+    charts, markers, _, env = _setup(shell)
+    _conf(charts, "10-alpha")
+    path = Path(env["WEBHOOK_DIR"]) / f"{kind}.json"
+    if config is None:
+        path.unlink()
+    else:
+        path.write_text(json.dumps(config))
+
+    result = shell.run(INSTALL, env=env, require=REQUIRE)
+
+    assert result.returncode == 1
+    assert _powered_off(shell)
+    assert _calls(shell) == []
+    assert not (markers / "charts-installed").exists()
+
+
+def test_charts_fail_closed_when_the_webhook_never_answers(shell):
+    charts, _, _, env = _setup(shell)
+    _conf(charts, "10-alpha")
+    shell.stub("curl", "exit 7\n")
+
+    result = shell.run(INSTALL, env=env, require=REQUIRE)
+
+    assert result.returncode == 1
+    assert _powered_off(shell)
     assert _calls(shell) == []

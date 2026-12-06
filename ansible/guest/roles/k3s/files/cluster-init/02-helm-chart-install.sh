@@ -44,18 +44,43 @@ trap cleanup EXIT
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"; }
 
 # Pod creation during an install goes through the admission webhook.
+WEBHOOK_WAIT_ATTEMPTS="${WEBHOOK_WAIT_ATTEMPTS:-30}"
+WEBHOOK_WAIT_DELAY="${WEBHOOK_WAIT_DELAY:-2}"
+
+# 0 when the API server has both admission webhook configurations, each webhook with a caBundle
+# and a loopback URL, and the validating one failing closed. The image's manifests carry a
+# placeholder that is not valid base64, so a configuration exists with a caBundle only once
+# generate-admission-cert has put this boot's CA in it and k3s has applied it.
+webhooks_registered() {
+    local validating mutating
+    validating=$(kubectl get validatingwebhookconfiguration admission-controller-webhook -o json 2>/dev/null) || return 1
+    mutating=$(kubectl get mutatingwebhookconfiguration admission-controller-mutator -o json 2>/dev/null) || return 1
+    jq -en --argjson v "$validating" --argjson m "$mutating" '
+        def served: (.webhooks | length) > 0
+            and all(.webhooks[]; (.clientConfig.caBundle // "") != ""
+                and ((.clientConfig.url // "") | startswith("https://127.0.0.1:")));
+        ($v | served and all(.webhooks[]; .failurePolicy == "Fail")) and ($m | served)
+    ' >/dev/null 2>&1
+}
+
+# Charts install pods and the next steps mint the miner and validator credentials, so both wait
+# until admission is serving and registered; either missing is fatal.
 wait_for_admission_webhook() {
-    local max_attempts=30 n=0
+    local n=0
     log "Waiting for admission webhook readiness..."
-    while [ "$n" -lt "$max_attempts" ]; do
-        if curl -sfk -o /dev/null "https://127.0.0.1:8443/health" 2>/dev/null; then
-            log "Admission webhook is ready"
-            return 0
-        fi
-        sleep 2
+    until curl -sfk -o /dev/null "https://127.0.0.1:8443/health" 2>/dev/null; do
         n=$((n + 1))
+        [ "$n" -lt "$WEBHOOK_WAIT_ATTEMPTS" ] || fail_closed "admission webhook not ready"
+        sleep "$WEBHOOK_WAIT_DELAY"
     done
-    log "WARNING: Admission webhook not ready in $((max_attempts * 2))s, proceeding anyway"
+    log "Admission webhook is ready"
+    n=0
+    until webhooks_registered; do
+        n=$((n + 1))
+        [ "$n" -lt "$WEBHOOK_WAIT_ATTEMPTS" ] || fail_closed "admission webhook configurations not registered"
+        sleep "$WEBHOOK_WAIT_DELAY"
+    done
+    log "Admission webhook configurations are registered"
 }
 
 # install_chart <conf>: 0 = installed and spec marker written, 1 = FAILED.
