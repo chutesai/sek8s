@@ -110,3 +110,39 @@ def test_every_environment_file_a_unit_reads_from_etc_is_measured():
     assert (
         not unmeasured
     ), f"unit environment files missing from RTMR3: {sorted(unmeasured)}"
+
+
+BIND_MOUNT_SCRIPT = (
+    REPO / "ansible/guest/roles/cache-volume/files/setup-storage-bind-mounts.sh"
+)
+
+
+def _bash_array(script: str, name: str):
+    """The entries of a one-entry-per-line bash array, split into words."""
+    block = script.split(f"\n{name}=(\n", 1)[1].split("\n)", 1)[0]
+    return [ln.strip().strip('"').split() for ln in block.splitlines() if ln.strip()]
+
+
+def test_measured_paths_under_storage_bind_mounts_are_refreshed_every_boot():
+    """rootfs-verify hashes these through the bind mount, so a storage copy left from an
+    older image would differ from the root copy the initramfs measured."""
+    script = BIND_MOUNT_SCRIPT.read_text()
+    mount_targets = [
+        entry[1]
+        for name in ("SYNC_MOUNTS", "MOUNT_ONLY")
+        for entry in _bash_array(script, name)
+    ]
+    refreshed = {entry[0] for entry in _bash_array(script, "ALWAYS_SYNC_DIRS")}
+    # always_sync_registries copies this single file.
+    refreshed.add("/etc/rancher/k3s/registries.yaml")
+
+    under_mounts = {
+        p
+        for p in _measured_paths(MINER_CONF)
+        if any(p == t or p.startswith(t + "/") for t in mount_targets)
+    }
+    assert "/var/lib/kubelet/seccomp" in under_mounts
+    assert not under_mounts - refreshed, (
+        f"measured paths read through a storage bind mount but not refreshed from the "
+        f"image each boot: {sorted(under_mounts - refreshed)}"
+    )

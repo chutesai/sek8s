@@ -130,6 +130,11 @@
   `nvidia-persistenced-config.service` loads the driver itself and no longer waits on
   `dev-nvidia0.device`. `nvidia-cdi-refresh.service` (drop-in `10-after-persistenced.conf`) and
   `gpu-verify.service` start after `nvidia-persistenced.service`.
+- `setup-storage-bind-mounts.sh` refreshes `/var/lib/kubelet/seccomp` from the image into the
+  storage volume on every boot, as it does for the k3s static manifests, so an upgraded VM runs
+  the image's seccomp profiles.
+- On an RTMR3 mismatch, `rootfs-verify` writes the per-file hashes to
+  `/run/sek8s/rootfs-verify-files.txt` and prints only the computed and hardware values.
 - NVIDIA Container Toolkit pinned at 1.20.2 (`nvidia_container_toolkit_version`;
   `nvidia-container-toolkit`, `nvidia-container-toolkit-base`, `libnvidia-container-tools`,
   `libnvidia-container1`).

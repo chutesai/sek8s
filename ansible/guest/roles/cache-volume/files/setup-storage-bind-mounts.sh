@@ -48,18 +48,25 @@ sync_once() {
     fi
 }
 
-# Always sync static files from image to storage so new VM images refresh manifests/registries
-# without deleting the storage volume.
-always_sync_manifests() {
-    local src="/var/lib/rancher/k3s/server/manifests"
-    local dest="${STORAGE_BASE}/k3s/server/manifests"
+# Image directories refreshed into storage on every boot ("<root path> <storage subdir>").
+# Each is RTMR3-measured from the root filesystem but read at runtime through a storage bind
+# mount, so the storage copy must equal the current image's or rootfs-verify fails.
+ALWAYS_SYNC_DIRS=(
+    "/var/lib/rancher/k3s/server/manifests k3s/server/manifests"
+    "/var/lib/kubelet/seccomp              kubelet/seccomp"
+)
+
+# Args: $1 = root fs path (source), $2 = storage subdir (destination)
+always_sync_dir() {
+    local src="$1"
+    local dest="${STORAGE_BASE}/$2"
     if [[ -d "$src" ]]; then
         mkdir -p "$dest"
         # --checksum (-c) forces content-based comparison rather than mtime/size
         if rsync -ac --delete "$src/" "$dest/"; then
-            log "Synced manifests: $src -> $dest"
+            log "Synced $src -> $dest"
         else
-            log "ERROR: Failed to sync manifests"
+            log "ERROR: Failed to sync $src"
             exit 1
         fi
     fi
@@ -208,8 +215,12 @@ for entry in "${MOUNT_ONLY[@]}"; do
     mkdir -p "${STORAGE_BASE}/${storage_subdir}" "$root_path"
 done
 
-# Refresh static image files on every boot so new VM images update manifests/registries/certs.
-always_sync_manifests
+# Refresh static image files on every boot so new VM images update manifests, seccomp
+# profiles, registries and certs without deleting the storage volume.
+for entry in "${ALWAYS_SYNC_DIRS[@]}"; do
+    read -r root_path storage_subdir <<< "$entry"
+    always_sync_dir "$root_path" "$storage_subdir"
+done
 always_sync_registries
 always_sync_admission_certs
 
