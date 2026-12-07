@@ -27,7 +27,7 @@ from chutes_cvm.host.system import run, write_system_file
 # build verifies it against real packages on every image build. This constant drifted to a
 # 0ubuntu0.26.04.1 revision that was never published, which made host setup fail on
 # B200/B300 (the only hosts that reach the FM step) with an apt "no installation candidate".
-FM_PKG_VERSION = "595.91.07-1ubuntu1"
+FM_PKG_VERSION = "610.57.04-1ubuntu1"
 
 
 def _assert_kernel_available(kernel_package: str) -> None:

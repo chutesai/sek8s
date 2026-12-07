@@ -33,19 +33,20 @@ ubuntu_minor: "04"
 # CUDA version - leave as-is unless skipping CUDA entirely (skip_cuda: true) for providers with pre-installed drivers
 cuda_version: "13-2"
 # NVIDIA driver branch
-nvidia_version: "595"
-# Package version pin — 595 uses unversioned package names from the CUDA repo only
+nvidia_version: "610"
+# Package version pin — the driver uses unversioned package names from the CUDA repo only
 # (nvidia-dkms-open, libnvidia-compute, nvidia-firmware, etc.); all driver/lib
 # packages are pinned to this single version string.
-# 610.43.02 failed NVLink fabric registration under TNVL on HGX H200 PPCIe (only 1/8 GPUs
-# reach Fabric=Completed -> CUDA 802), so this stays on the 595 branch: 595.91.07 is the newest
-# 595 driver on NVIDIA's Secure AI compatibility matrix.
-nvidia_pkg_version: "595.91.07-1ubuntu1"
+# 610.57.04 is on NVIDIA's Secure AI compatibility matrix for HGX H200 in Protected PCIe mode,
+# with released RIMs. Not used on HGX H200 PPCIe: 610.43.02 (only 1/8 GPUs reached
+# Fabric=Completed -> CUDA 802) and 595.91.07 (no GPU initialised: GSP CC cleanup timeout,
+# RmInitAdapter failed).
+nvidia_pkg_version: "610.57.04-1ubuntu1"
 # NVIDIA Container Toolkit (the runtime handler chute pods run under), from the same CUDA repo.
 # Versioned separately from the driver, so the driver pin above does not cover it; all four
 # packages are installed at this exact version.
 nvidia_container_toolkit_version: "1.20.2-1"
-# 595 requires DKMS for kernel modules (no prebuilt linux-modules-nvidia-*-open).
+# The driver requires DKMS for kernel modules (no prebuilt linux-modules-nvidia-*-open).
 # linux-headers and dkms are installed automatically by the gpu role.
 # NVLSM (InfiniBand subnet manager) version pin from the CUDA repo. Pinned because
 # NVIDIA's "latest" entry can transiently 404 — its Packages index lists a version
