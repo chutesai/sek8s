@@ -125,7 +125,7 @@
 - cosign 2.6.3 → 3.1.6.
 - k3s v1.35.4+k3s1 → v1.35.11+k3s1, with its system images: pause 3.6 → 3.10.2, CoreDNS 1.14.2
   → 1.15.0, local-path-provisioner v0.0.35 → v0.0.37, metrics-server v0.8.1 → v0.9.1.
-- NVIDIA driver 595.71.05 → 610.57.04.
+- NVIDIA driver 595.71.05 → 595.91.07.
 - `nvidia-persistenced` is the first process to open the GPUs at boot.
   `nvidia-persistenced-config.service` loads the driver itself and no longer waits on
   `dev-nvidia0.device`. `nvidia-cdi-refresh.service` (drop-in `10-after-persistenced.conf`) and

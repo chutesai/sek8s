@@ -33,15 +33,14 @@ ubuntu_minor: "04"
 # CUDA version - leave as-is unless skipping CUDA entirely (skip_cuda: true) for providers with pre-installed drivers
 cuda_version: "13-2"
 # NVIDIA driver branch
-nvidia_version: "610"
+nvidia_version: "595"
 # Package version pin — the driver uses unversioned package names from the CUDA repo only
 # (nvidia-dkms-open, libnvidia-compute, nvidia-firmware, etc.); all driver/lib
 # packages are pinned to this single version string.
-# 610.57.04 is on NVIDIA's Secure AI compatibility matrix for HGX H200 in Protected PCIe mode,
-# with released RIMs. Not used on HGX H200 PPCIe: 610.43.02 (only 1/8 GPUs reached
-# Fabric=Completed -> CUDA 802) and 595.91.07 (no GPU initialised: GSP CC cleanup timeout,
-# RmInitAdapter failed).
-nvidia_pkg_version: "610.57.04-1ubuntu1"
+# 595.91.07 is the newest 595 driver on NVIDIA's Secure AI compatibility matrix. The 610 branch
+# is not used on HGX H200 in Protected PCIe mode: with 610.43.02 and 610.57.04 only 1 of 8 GPUs
+# reached Fabric=Completed (fabric manager's NVSwitch requests are refused while TNVL is locked).
+nvidia_pkg_version: "595.91.07-1ubuntu1"
 # NVIDIA Container Toolkit (the runtime handler chute pods run under), from the same CUDA repo.
 # Versioned separately from the driver, so the driver pin above does not cover it; all four
 # packages are installed at this exact version.
