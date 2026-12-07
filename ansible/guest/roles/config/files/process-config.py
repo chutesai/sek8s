@@ -42,6 +42,11 @@ MINER_KEYS = {
 # systemd loads this in addition to /etc/system-manager/system-manager.env (build-time);
 # we never modify system-manager.env.
 SYSTEM_MANAGER_MINER_ENV = "/etc/system-manager/miner.env"
+# The validated credentials for the cluster-init steps that create the miner-credentials secret.
+# /run/chutes is root-only tmpfs; k3s-post-start stages this file to each step that needs it.
+MINER_CREDENTIALS_JSON = "/run/chutes/miner-credentials.json"
+# JSON field for each key file, named as in the miner-credentials secret.
+MINER_CREDENTIALS_FIELDS = {"miner-private-key": "privateKey", "miner-seed": "seed"}
 NETWORK_CONFIG_TARGET = "/etc/netplan/50-config-volume.yaml"
 
 # Optional Docker Hub credentials (config volume); guest applies to cosign + k3s registries
@@ -420,11 +425,28 @@ def read_miner_credentials():
     log(f"{key_name} validation passed")
     return ss58, key_name, key
 
+def write_miner_credentials_json(ss58, key_name, key):
+    """Write the ss58 and the one key, as validated, to MINER_CREDENTIALS_JSON (root, 0600)."""
+    content = json.dumps({"ss58": ss58, MINER_CREDENTIALS_FIELDS[key_name]: key})
+    try:
+        tmp = MINER_CREDENTIALS_JSON + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content + "\n")
+        os.replace(tmp, MINER_CREDENTIALS_JSON)
+    except OSError as e:
+        log(f"Failed to write {MINER_CREDENTIALS_JSON}: {e}", "ERROR")
+        return False
+    log(f"Wrote {MINER_CREDENTIALS_JSON}")
+    return True
+
 def apply_miner_credentials(ss58, key_name, key):
-    """Write the ss58 and the one key to system-manager's miner.env."""
+    """Write the ss58 and the one key to system-manager's miner.env and MINER_CREDENTIALS_JSON."""
     SYSTEM_MANAGER_GID = 10150
     miner_env_content = f"MINER_SS58={ss58}\n{MINER_KEYS[key_name][0]}={key}\n"
-    return write_target_file(miner_env_content, SYSTEM_MANAGER_MINER_ENV, 0o640, owner_uid=0, owner_gid=SYSTEM_MANAGER_GID)
+    if not write_target_file(miner_env_content, SYSTEM_MANAGER_MINER_ENV, 0o640, owner_uid=0, owner_gid=SYSTEM_MANAGER_GID):
+        return False
+    return write_miner_credentials_json(ss58, key_name, key)
 
 def validate_and_apply_config():
     """Main validation and configuration function"""

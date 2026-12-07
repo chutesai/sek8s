@@ -55,6 +55,11 @@
   `chutes`, which holds only chute workloads. `03-k3s-miner-credentials.sh` reconciles
   `miner-credentials` into `chutes-system` and `attestation-system`, and admission policy allows
   the agent's `/var/lib/chutes/agent` host path in `chutes-system` only.
+- `process-config.py` writes the validated miner ss58 and key to
+  `/run/chutes/miner-credentials.json` (root, 0600). `k3s-post-start` stages it to
+  `02-chart-values.sh` and `03-k3s-miner-credentials.sh`, which run under new AppArmor profiles
+  `sek8s.k3s-init.02-chart-values` and `sek8s.k3s-init.03-k3s-miner-credentials` and read the
+  credentials from it rather than from `/var/config`. `sek8s-secrets-deny` denies `/var/config`.
 - The attestation proxy's NetworkPolicies select namespaces by the `kubernetes.io/metadata.name`
   label, which the API server sets on every namespace.
 - The chute egress NetworkPolicy's internet rule excludes private, link-local and shared address

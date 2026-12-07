@@ -16,7 +16,9 @@ PROFILES=(
     # profile in sek8s.k3s-init and the staging map in k3s-post-start.sh. A script missing from
     # any of the three fails loudly at boot rather than silently gaining or losing access.
     sek8s.k3s-init.00-reencrypt-secrets
+    sek8s.k3s-init.02-chart-values
     sek8s.k3s-init.02-helm-chart-install
+    sek8s.k3s-init.03-k3s-miner-credentials
     sek8s.k3s-init.03-k3s-validator-auth
     sek8s.k3s-init.04-helm-chart-upgrade
 )

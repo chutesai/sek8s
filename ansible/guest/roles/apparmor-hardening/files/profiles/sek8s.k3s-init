@@ -30,6 +30,17 @@ profile sek8s.k3s-init.00-reencrypt-secrets flags=(enforce) {
   /run/k3s-init/00-reencrypt-secrets.sh/** r,
 }
 
+# Staged: miner-credentials.json — confidential (the miner hotkey). The values generators under
+# /etc/chutes/charts/values.d run as `bash <generator>` and inherit this profile via ix.
+profile sek8s.k3s-init.02-chart-values flags=(enforce) {
+  include <abstractions/sek8s-shell-base>
+  include <abstractions/sek8s-cache-deny>
+  include <abstractions/sek8s-secrets-deny>
+
+  /run/k3s-init/02-chart-values.sh/ r,
+  /run/k3s-init/02-chart-values.sh/** r,
+}
+
 # Staged: helm-pubkey.gpg — a public key; helm opens it itself and inherits this profile via ix.
 profile sek8s.k3s-init.02-helm-chart-install flags=(enforce) {
   include <abstractions/sek8s-shell-base>
@@ -38,6 +49,16 @@ profile sek8s.k3s-init.02-helm-chart-install flags=(enforce) {
 
   /run/k3s-init/02-helm-chart-install.sh/ r,
   /run/k3s-init/02-helm-chart-install.sh/** r,
+}
+
+# Staged: miner-credentials.json — confidential (the miner hotkey).
+profile sek8s.k3s-init.03-k3s-miner-credentials flags=(enforce) {
+  include <abstractions/sek8s-shell-base>
+  include <abstractions/sek8s-cache-deny>
+  include <abstractions/sek8s-secrets-deny>
+
+  /run/k3s-init/03-k3s-miner-credentials.sh/ r,
+  /run/k3s-init/03-k3s-miner-credentials.sh/** r,
 }
 
 # Staged: validator-ss58 — a public address; integrity-critical, not confidential.

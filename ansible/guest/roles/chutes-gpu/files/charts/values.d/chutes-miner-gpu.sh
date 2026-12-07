@@ -2,26 +2,17 @@
 # Per-boot values for the Chutes miner GPU chart, printed to stdout as chart values.
 # Run by 02-chart-values.sh before the chart install.
 #
-# Carries the miner credentials from the config volume, so the chart creates its credentials
-# secret with the real values. 03-k3s-miner-credentials.sh keeps that secret current afterwards.
+# Carries the miner credentials, as process-config.py validated them, so the chart creates its
+# credentials secret with the real values. 03-k3s-miner-credentials.sh keeps that secret current
+# afterwards. k3s-post-start stages the file into 02-chart-values.sh's directory ($STAGED_DIR).
 set -euo pipefail
 
-CREDENTIALS_DIR="${CREDENTIALS_DIR:-/var/config}"
+CREDENTIALS_FILE="${CREDENTIALS_FILE:-${STAGED_DIR:-}/miner-credentials.json}"
 
-if [ -f "$CREDENTIALS_DIR/miner-private-key" ] && [ ! -f "$CREDENTIALS_DIR/miner-seed" ]; then
-    key_name=privateKey key_file=miner-private-key
-elif [ -f "$CREDENTIALS_DIR/miner-seed" ] && [ ! -f "$CREDENTIALS_DIR/miner-private-key" ]; then
-    key_name=secretSeed key_file=miner-seed
-else
-    echo "expected exactly one of miner-seed / miner-private-key in $CREDENTIALS_DIR" >&2
-    exit 1
-fi
-if [ ! -f "$CREDENTIALS_DIR/miner-ss58" ]; then
-    echo "miner-ss58 missing in $CREDENTIALS_DIR" >&2
-    exit 1
-fi
-
-# JSON is valid YAML; jq handles the quoting.
-jq -n --arg ss58 "$(cat "$CREDENTIALS_DIR/miner-ss58")" \
-    --arg key "$(cat "$CREDENTIALS_DIR/$key_file")" --arg name "$key_name" \
-    '{minerCredentials: {ss58Address: $ss58, ($name): $key}}'
+# JSON is valid YAML. Exactly one of privateKey / seed, as process-config.py writes it.
+jq -e '
+  if (.ss58 | type) == "string" and ((has("privateKey")) != (has("seed")))
+  then {minerCredentials: ({ss58Address: .ss58}
+        + if has("privateKey") then {privateKey: .privateKey} else {secretSeed: .seed} end)}
+  else error("expected ss58 and exactly one of privateKey / seed")
+  end' "$CREDENTIALS_FILE"

@@ -7,6 +7,7 @@ appears.
 
 import importlib.machinery
 import importlib.util
+import json
 import os
 import sys
 from pathlib import Path
@@ -47,11 +48,15 @@ def pc(monkeypatch, tmp_path):
         {name: str(volume / name) for name in module.EXPECTED_FILES},
     )
     monkeypatch.setattr(module, "SYSTEM_MANAGER_MINER_ENV", str(tmp_path / "miner.env"))
+    monkeypatch.setattr(
+        module, "MINER_CREDENTIALS_JSON", str(tmp_path / "miner-credentials.json")
+    )
     monkeypatch.setattr(module, "LOG_FILE", str(tmp_path / "log" / "validator.log"))
     monkeypatch.setattr(os, "chown", lambda *args, **kwargs: None)
 
     module.volume = volume
     module.miner_env = tmp_path / "miner.env"
+    module.credentials_json = tmp_path / "miner-credentials.json"
     return module
 
 
@@ -84,6 +89,36 @@ def test_private_key_only_volume_exports_the_private_key(pc):
         f"MINER_SS58={SS58}\nMINER_PRIVATE_KEY={PRIVATE_KEY}\n"
     )
     assert pc.miner_env.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.parametrize(
+    "files, expected",
+    [
+        ({"miner_seed": SEED}, {"ss58": SS58, "seed": SEED}),
+        ({"miner_private_key": PRIVATE_KEY}, {"ss58": SS58, "privateKey": PRIVATE_KEY}),
+    ],
+    ids=["seed", "private-key"],
+)
+def test_validated_credentials_are_written_for_the_cluster_init_steps(
+    pc, files, expected
+):
+    _write_volume(pc, miner_ss58=SS58, **files)
+
+    _apply(pc)
+
+    assert json.loads(pc.credentials_json.read_text()) == expected
+    assert pc.credentials_json.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_symlink_at_the_credentials_path_is_not_followed(pc, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.write_text("")
+    os.symlink(target, str(pc.credentials_json) + ".tmp")
+    _write_volume(pc, miner_ss58=SS58, miner_seed=SEED)
+
+    creds = pc.read_miner_credentials()
+    assert not pc.apply_miner_credentials(*creds)
+    assert target.read_text() == ""
 
 
 @pytest.mark.parametrize(

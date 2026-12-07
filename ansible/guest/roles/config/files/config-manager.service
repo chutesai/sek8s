@@ -38,6 +38,8 @@ PrivateDevices=yes
 # Allow access to config directories and system-manager miner env
 ReadWritePaths=/var/log /etc/hostname /etc/netplan /etc/system-manager /proc/sys/kernel/hostname /etc/admission-controller/docker-config
 ReadOnlyPaths=/usr/local/bin
+# /run/chutes/miner-credentials.json. The initramfs creates /run/chutes (0700) on every boot.
+ReadWritePaths=/run/chutes
 # /run/rancher/k3s/registries.yaml: the registry config k3s reads (private-registry).
 RuntimeDirectory=rancher/k3s
 RuntimeDirectoryMode=0700

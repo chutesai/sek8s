@@ -34,12 +34,13 @@ fail_terminal() {
 # tamper. /run/chutes is blanket-denied because it holds the miner seed and mTLS private keys;
 # these files are denied only because they share that directory:
 #   k3s-encryption-config.yaml  SECRET  — contains the secretbox key; confidentiality matters
+#   miner-credentials.json      SECRET  — the miner hotkey, as validated by process-config.py
 #   validator-ss58              public  — an allowlist ADDRESS; only its integrity matters, since
 #                                         altering it would allowlist an attacker's validator
 #   signing-keys/helm-pubkey.gpg public  — the key chart signatures verify AGAINST; likewise
 #                                         integrity-critical, confidentiality irrelevant
 # The staging grant is read-only and the blanket profile denies this tree outright, so integrity
-# holds for all three regardless of which are confidential.
+# holds for all of them regardless of which are confidential.
 #
 # Declared here, with a matching profile in /etc/apparmor.d/sek8s.k3s-init and a matching entry in
 # verify-apparmor-profiles.sh. A script absent from this map needs no profile and gets no
@@ -48,7 +49,9 @@ fail_terminal() {
 # without a map entry nothing is staged at all.
 declare -A INIT_SCRIPT_STAGED_FILES=(
     ["00-reencrypt-secrets.sh"]="/run/chutes/k3s-encryption-config.yaml"
+    ["02-chart-values.sh"]="/run/chutes/miner-credentials.json"
     ["02-helm-chart-install.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
+    ["03-k3s-miner-credentials.sh"]="/run/chutes/miner-credentials.json"
     ["03-k3s-validator-auth.sh"]="/run/chutes/validator-ss58"
     ["04-helm-chart-upgrade.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
 )

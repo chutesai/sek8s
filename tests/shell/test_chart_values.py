@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 
+import pytest
 from conftest import REPO
 
 RUNNER = "ansible/guest/roles/k3s/files/cluster-init/02-chart-values.sh"
@@ -106,20 +107,23 @@ def test_no_generators_is_not_an_error(shell):
     assert list(generated.iterdir()) == []
 
 
-def _generate(creds):
+def _generate(creds_file):
     return subprocess.run(
         ["bash", str(GENERATOR)],
-        env={**os.environ, "CREDENTIALS_DIR": str(creds)},
+        env={**os.environ, "CREDENTIALS_FILE": str(creds_file)},
         capture_output=True,
         text=True,
     )
 
 
-def test_chutes_generator_emits_the_seed_credentials(tmp_path):
-    (tmp_path / "miner-ss58").write_text("5Fss58")
-    (tmp_path / "miner-seed").write_text('0xseed"with quote')
+def _creds(tmp_path, **fields):
+    path = tmp_path / "miner-credentials.json"
+    path.write_text(json.dumps(fields))
+    return path
 
-    result = _generate(tmp_path)
+
+def test_chutes_generator_emits_the_seed_credentials(tmp_path):
+    result = _generate(_creds(tmp_path, ss58="5Fss58", seed='0xseed"with quote'))
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
@@ -128,10 +132,7 @@ def test_chutes_generator_emits_the_seed_credentials(tmp_path):
 
 
 def test_chutes_generator_emits_the_private_key_credentials(tmp_path):
-    (tmp_path / "miner-ss58").write_text("5Fss58")
-    (tmp_path / "miner-private-key").write_text("0xprivate")
-
-    result = _generate(tmp_path)
+    result = _generate(_creds(tmp_path, ss58="5Fss58", privateKey="0xprivate"))
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
@@ -139,18 +140,26 @@ def test_chutes_generator_emits_the_private_key_credentials(tmp_path):
     }
 
 
-def test_chutes_generator_fails_without_exactly_one_key(tmp_path):
-    (tmp_path / "miner-ss58").write_text("5Fss58")
-    assert _generate(tmp_path).returncode == 1
-    (tmp_path / "miner-seed").write_text("s")
-    (tmp_path / "miner-private-key").write_text("k")
-    assert _generate(tmp_path).returncode == 1
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"ss58": "5Fss58"},
+        {"ss58": "5Fss58", "seed": "s", "privateKey": "p"},
+        {"seed": "s"},
+    ],
+    ids=["no-key", "both-keys", "no-ss58"],
+)
+def test_chutes_generator_refuses_credentials_without_ss58_and_one_key(
+    tmp_path, fields
+):
+    result = _generate(_creds(tmp_path, **fields))
+
+    assert result.returncode != 0
+    assert "minerCredentials" not in result.stdout
 
 
-def test_chutes_generator_fails_without_the_address(tmp_path):
-    (tmp_path / "miner-seed").write_text("s")
+def test_chutes_generator_fails_when_nothing_was_staged(tmp_path):
+    result = _generate(tmp_path / "absent.json")
 
-    result = _generate(tmp_path)
-
-    assert result.returncode == 1
+    assert result.returncode != 0
     assert result.stdout == ""

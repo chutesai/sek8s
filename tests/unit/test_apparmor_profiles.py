@@ -116,6 +116,23 @@ def test_verifier_covers_every_installed_profile():
     )
 
 
+def test_every_staged_cluster_init_script_has_its_own_profile():
+    """k3s-post-start stages files only for scripts in its map and runs each under
+    sek8s.k3s-init.<script>; a map entry without that profile runs the script without access to
+    its staged file, and a profile without a map entry is never used."""
+    post_start = (REPO / "ansible/guest/roles/k3s/files/k3s-post-start.sh").read_text()
+    block = post_start.split("declare -A INIT_SCRIPT_STAGED_FILES=(", 1)[1]
+    block = block.split("\n)", 1)[0]
+    staged = {
+        f"sek8s.k3s-init.{name.removesuffix('.sh')}"
+        for name in re.findall(r'^\s*\["([^"]+)"\]=', block, re.M)
+    }
+    profiles = set(_declared_profile_names("sek8s.k3s-init"))
+
+    assert "sek8s.k3s-init.03-k3s-miner-credentials" in staged
+    assert staged == profiles
+
+
 def effective_policy(profile_name, include_dir):
     """Profile text plus its rendered sek8s-* includes.
 

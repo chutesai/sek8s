@@ -17,7 +17,8 @@
 set -euo pipefail
 
 LOG_FILE="${LOG_FILE:-/var/log/first-boot-miner-credentials.log}"
-CREDENTIALS_DIR="${CREDENTIALS_DIR:-/var/config}"
+# The credentials as process-config.py validated them; k3s-post-start stages the file here.
+CREDENTIALS_FILE="${CREDENTIALS_FILE:-${STAGED_DIR:-}/miner-credentials.json}"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
@@ -40,16 +41,15 @@ retry_kubectl() {
 
 log "Loading miner credentials..."
 # process-config.py has already required exactly one key; re-check rather than pick one.
-if [ -f "$CREDENTIALS_DIR/miner-private-key" ] && [ ! -f "$CREDENTIALS_DIR/miner-seed" ]; then
-    KEY=privateKey KEY_FILE=miner-private-key OTHER_KEY=seed
-elif [ -f "$CREDENTIALS_DIR/miner-seed" ] && [ ! -f "$CREDENTIALS_DIR/miner-private-key" ]; then
-    KEY=seed KEY_FILE=miner-seed OTHER_KEY=privateKey
-else
-    log "ERROR: $CREDENTIALS_DIR must hold exactly one of miner-private-key or miner-seed"
+if ! KEY=$(jq -er 'if (.ss58 | type) == "string" and (has("privateKey") != has("seed"))
+                    then (if has("privateKey") then "privateKey" else "seed" end)
+                    else empty end' "$CREDENTIALS_FILE"); then
+    log "ERROR: $CREDENTIALS_FILE must hold ss58 and exactly one of privateKey or seed"
     exit 1
 fi
-MINER_SS58=$(cat "$CREDENTIALS_DIR/miner-ss58")
-MINER_KEY=$(cat "$CREDENTIALS_DIR/$KEY_FILE")
+if [ "$KEY" = privateKey ]; then OTHER_KEY=seed; else OTHER_KEY=privateKey; fi
+MINER_SS58=$(jq -r '.ss58' "$CREDENTIALS_FILE")
+MINER_KEY=$(jq -r --arg k "$KEY" '.[$k]' "$CREDENTIALS_FILE")
 
 # The upsert is a pipeline (client-side manifest gen | server-side apply); wrap it in a function so
 # retry_kubectl can re-run the whole thing on a transient failure.
