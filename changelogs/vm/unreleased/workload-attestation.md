@@ -126,6 +126,10 @@
 - k3s v1.35.4+k3s1 → v1.35.11+k3s1, with its system images: pause 3.6 → 3.10.2, CoreDNS 1.14.2
   → 1.15.0, local-path-provisioner v0.0.35 → v0.0.37, metrics-server v0.8.1 → v0.9.1.
 - NVIDIA driver 595.71.05 → 610.57.04.
+- `nvidia-persistenced` is the first process to open the GPUs at boot.
+  `nvidia-persistenced-config.service` loads the driver itself and no longer waits on
+  `dev-nvidia0.device`. `nvidia-cdi-refresh.service` (drop-in `10-after-persistenced.conf`) and
+  `gpu-verify.service` start after `nvidia-persistenced.service`.
 - NVIDIA Container Toolkit pinned at 1.20.2 (`nvidia_container_toolkit_version`;
   `nvidia-container-toolkit`, `nvidia-container-toolkit-base`, `libnvidia-container-tools`,
   `libnvidia-container1`).

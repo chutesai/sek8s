@@ -310,6 +310,22 @@
             group: root
             mode: '0644'
 
+        - name: Create nvidia-cdi-refresh drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/system/nvidia-cdi-refresh.service.d
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Order nvidia-cdi-refresh after nvidia-persistenced
+          ansible.builtin.copy:
+            src: nvidia-cdi-refresh-ordering.conf
+            dest: /etc/systemd/system/nvidia-cdi-refresh.service.d/10-after-persistenced.conf
+            owner: root
+            group: root
+            mode: '0644'
+
         - name: Reload systemd after installing nvidia-persistenced config units
           ansible.builtin.systemd:
             daemon_reload: true
