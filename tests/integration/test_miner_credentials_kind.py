@@ -102,7 +102,7 @@ def run_03(tmp_path, **keys):
         env={
             **os.environ,
             "KUBECONFIG": KUBECONFIG,
-            "CREDENTIALS_FILE": str(creds),
+            "STAGED_DIR": str(tmp_path),
             "LOG_FILE": str(tmp_path / "03.log"),
         },
         capture_output=True,

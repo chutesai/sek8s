@@ -17,8 +17,9 @@
 set -euo pipefail
 
 LOG_FILE="${LOG_FILE:-/var/log/first-boot-miner-credentials.log}"
-# The credentials as process-config.py validated them; k3s-post-start stages the file here.
-CREDENTIALS_FILE="${CREDENTIALS_FILE:-${STAGED_DIR:-}/miner-credentials.json}"
+# The credentials as process-config.py validated them. k3s-post-start stages the file into
+# $STAGED_DIR; /run/chutes stays denied to this step, so the fallback only works unconfined.
+CREDENTIALS_FILE="${STAGED_DIR:-/run/chutes}/miner-credentials.json"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"

@@ -34,7 +34,9 @@ esac
 @pytest.fixture
 def run_03(shell):
     shell.stub("kubectl", KUBECTL_STUB)
-    creds = shell.tmp / "miner-credentials.json"
+    staged = shell.tmp / "staged"
+    staged.mkdir()
+    creds = staged / "miner-credentials.json"
     record = shell.tmp / "kubectl.log"
     failures = shell.tmp / "get-failures"
     failures.write_text("")
@@ -45,7 +47,7 @@ def run_03(shell):
         result = shell.run(
             SCRIPT,
             env={
-                "CREDENTIALS_FILE": str(creds),
+                "STAGED_DIR": str(staged),
                 "LOG_FILE": str(shell.tmp / "03.log"),
                 "RECORD": str(record),
                 "GET_OUTPUT": get_output,

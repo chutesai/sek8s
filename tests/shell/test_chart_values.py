@@ -107,19 +107,19 @@ def test_no_generators_is_not_an_error(shell):
     assert list(generated.iterdir()) == []
 
 
-def _generate(creds_file):
+def _generate(staged_dir):
     return subprocess.run(
         ["bash", str(GENERATOR)],
-        env={**os.environ, "CREDENTIALS_FILE": str(creds_file)},
+        env={**os.environ, "STAGED_DIR": str(staged_dir)},
         capture_output=True,
         text=True,
     )
 
 
 def _creds(tmp_path, **fields):
-    path = tmp_path / "miner-credentials.json"
-    path.write_text(json.dumps(fields))
-    return path
+    """Stage the credentials file; returns the staging directory."""
+    (tmp_path / "miner-credentials.json").write_text(json.dumps(fields))
+    return tmp_path
 
 
 def test_chutes_generator_emits_the_seed_credentials(tmp_path):
@@ -159,7 +159,7 @@ def test_chutes_generator_refuses_credentials_without_ss58_and_one_key(
 
 
 def test_chutes_generator_fails_when_nothing_was_staged(tmp_path):
-    result = _generate(tmp_path / "absent.json")
+    result = _generate(tmp_path / "absent")
 
     assert result.returncode != 0
     assert result.stdout == ""

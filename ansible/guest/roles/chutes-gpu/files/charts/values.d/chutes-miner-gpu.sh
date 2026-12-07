@@ -7,7 +7,7 @@
 # afterwards. k3s-post-start stages the file into 02-chart-values.sh's directory ($STAGED_DIR).
 set -euo pipefail
 
-CREDENTIALS_FILE="${CREDENTIALS_FILE:-${STAGED_DIR:-}/miner-credentials.json}"
+CREDENTIALS_FILE="${STAGED_DIR:-/run/chutes}/miner-credentials.json"
 
 # JSON is valid YAML. Exactly one of privateKey / seed, as process-config.py writes it.
 jq -e '
