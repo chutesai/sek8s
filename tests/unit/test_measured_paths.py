@@ -41,8 +41,72 @@ def test_privileged_boot_paths_are_measured():
         # modules on disk. Measuring /usr/bin without this covers execve targets
         # only, which is half the executable surface.
         "/usr/lib",
+        "/usr/libexec",
+        # Group membership and the dynamic loader and interpreter configuration that
+        # every root service reads at start.
+        "/etc/group",
+        "/etc/gshadow",
+        "/etc/ld.so.cache",
+        "/etc/ld.so.conf",
+        "/etc/ld.so.conf.d",
+        "/etc/ld.so.preload",
+        "/etc/python3",
+        "/etc/python3.12",
+        "/etc/udev/rules.d",
+        "/etc/tmpfiles.d",
+        # The k3s registry config as the image ships it: mirrors and the registry.chutes.ai
+        # client certificate.
+        "/etc/rancher/k3s/registries.yaml",
     }
     missing = required - measured
     assert (
         not missing
     ), f"security-critical paths missing from RTMR3 measured list: {sorted(missing)}"
+
+
+UNIT_DIRS = REPO / "ansible/guest/roles"
+
+# Environment files under /etc that a unit reads but that are written per VM at boot.
+PER_VM_ENVIRONMENT_FILES = {
+    # config-manager writes the miner's SS58 and key from the config volume.
+    "/etc/system-manager/miner.env",
+    # system-status.service ships in the role but is not installed.
+    "/etc/system-status/system-status.env",
+}
+
+
+def _environment_files():
+    """The /etc paths named by EnvironmentFile= in the guest's units and drop-ins, with the
+    gpu-verify template variable resolved from its role defaults."""
+    defaults = (UNIT_DIRS / "gpu-verify/defaults/main.yml").read_text()
+    gpu_verify_env = next(
+        ln.split(":", 1)[1].strip()
+        for ln in defaults.splitlines()
+        if ln.startswith("gpu_verify_env_file_path:")
+    )
+    paths = set()
+    for unit in UNIT_DIRS.rglob("*"):
+        if unit.suffix not in {".service", ".conf", ".j2"} or not unit.is_file():
+            continue
+        for ln in unit.read_text(errors="ignore").splitlines():
+            if not ln.startswith("EnvironmentFile="):
+                continue
+            path = ln.split("=", 1)[1].lstrip("-").strip()
+            path = path.replace("{{ gpu_verify_env_file_path }}", gpu_verify_env)
+            if path.startswith("/etc/"):
+                paths.add(path)
+    return paths
+
+
+def test_every_environment_file_a_unit_reads_from_etc_is_measured():
+    measured = _measured_paths(MINER_CONF)
+    found = _environment_files()
+
+    def covered(path):
+        return any(path == m or path.startswith(m.rstrip("/") + "/") for m in measured)
+
+    assert "/etc/admission-controller/admission.env" in found
+    unmeasured = {p for p in found - PER_VM_ENVIRONMENT_FILES if not covered(p)}
+    assert (
+        not unmeasured
+    ), f"unit environment files missing from RTMR3: {sorted(unmeasured)}"

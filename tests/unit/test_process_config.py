@@ -153,3 +153,73 @@ def test_a_credential_path_that_is_not_a_regular_file_is_refused(pc):
     os.mkfifo(pc.volume / "miner-seed")
 
     assert pc.read_config_file(str(pc.volume / "miner-seed")) is None
+
+
+TEMPLATE = """# image comment
+configs:
+  "registry.chutes.ai":
+    tls:
+      cert_file: /run/chutes/registry-tls/client.crt
+      key_file: /run/chutes/registry-tls/client.key
+"""
+
+
+@pytest.fixture
+def registries(pc, tmp_path, monkeypatch):
+    template = tmp_path / "etc" / "registries.yaml"
+    template.parent.mkdir()
+    template.write_text(TEMPLATE)
+    out = tmp_path / "run" / "rancher" / "k3s" / "registries.yaml"
+    monkeypatch.setattr(pc, "REGISTRIES_TEMPLATE", str(template))
+    monkeypatch.setattr(pc, "K3S_REGISTRIES_YAML", str(out))
+    return template, out
+
+
+def test_k3s_registries_are_the_template_plus_hub_auth(pc, registries):
+    template, out = registries
+
+    assert pc.write_k3s_registries("someone", "tok")
+
+    configs = pc.yaml.safe_load(out.read_text())["configs"]
+    assert configs["registry.chutes.ai"]["tls"]["cert_file"].endswith("client.crt")
+    for key in pc.HUB_REGISTRY_CONFIG_KEYS:
+        assert configs[key] == {"auth": {"username": "someone", "password": "tok"}}
+    assert out.stat().st_mode & 0o777 == 0o600
+    assert template.read_text() == TEMPLATE
+
+
+def test_without_hub_credentials_only_the_template_is_written(pc, registries):
+    template, out = registries
+    template.write_text(
+        TEMPLATE + '  "docker.io":\n    auth: {username: left, password: over}\n'
+    )
+
+    assert pc.write_k3s_registries(None, None)
+
+    assert set(pc.yaml.safe_load(out.read_text())["configs"]) == {"registry.chutes.ai"}
+
+
+def test_a_missing_template_stops_the_boot(pc, registries):
+    template, out = registries
+    template.unlink()
+
+    assert not pc.write_k3s_registries("someone", "tok")
+    assert not out.exists()
+
+
+def test_a_template_that_is_not_a_mapping_stops_the_boot(pc, registries):
+    template, out = registries
+    template.write_text("- just\n- a list\n")
+
+    assert not pc.write_k3s_registries(None, None)
+    assert not out.exists()
+
+
+def test_an_existing_k3s_copy_is_replaced_not_merged(pc, registries):
+    _, out = registries
+    out.parent.mkdir(parents=True)
+    out.write_text('configs:\n  "evil.example": {auth: {username: a, password: b}}\n')
+
+    assert pc.write_k3s_registries(None, None)
+
+    assert set(pc.yaml.safe_load(out.read_text())["configs"]) == {"registry.chutes.ai"}

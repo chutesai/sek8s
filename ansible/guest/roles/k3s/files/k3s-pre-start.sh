@@ -192,6 +192,15 @@ cat >> /etc/rancher/k3s/config.yaml << EOF
 kubelet-arg:
   - "config-dir=${KUBELET_CONF_DIR}"
 EOF
+
+# config-manager writes the registry config k3s reads (the image's registries.yaml plus the
+# miner's Docker Hub auth). Without it registry.chutes.ai has no client certificate: stop here.
+K3S_REGISTRIES="/run/rancher/k3s/registries.yaml"
+if [[ ! -f "$K3S_REGISTRIES" ]]; then
+    log "ERROR: $K3S_REGISTRIES not found (config-manager)"
+    exit 1
+fi
+echo "private-registry: ${K3S_REGISTRIES}" >> /etc/rancher/k3s/config.yaml
 log "Kubelet graceful shutdown configured (config-dir=$KUBELET_CONF_DIR, grace 30s)"
 
 # Log the configuration for debugging

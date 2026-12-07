@@ -207,6 +207,12 @@
 - The k3s unit reads its environment only from the measured
   `/etc/systemd/system/k3s.service.env`, no longer from `/etc/default/k3s` or
   `/etc/sysconfig/k3s`.
+- k3s reads its registry config from `/run/rancher/k3s/registries.yaml` (`private-registry`),
+  which config-manager writes each boot from the image's `/etc/rancher/k3s/registries.yaml` plus
+  the miner's Docker Hub auth, root-only on tmpfs. `/etc/rancher/k3s/registries.yaml` is no
+  longer written at boot and is measured; k3s-pre-start stops if the `/run` copy is missing.
+- RTMR3 measures `/etc/admission-controller/admission.env` (the admission controller's
+  environment file; the list named `admission-controller.env`) and `/etc/default/gpu-verify`.
 - `99-purge-kubeconfig.sh` describes what it removes (the boot admin kubeconfig, its copy and
   certificate) and what k3s keeps while it runs until `k3s-cluster-reset.sh` removes it.
 - The image build fails if k3s cluster state (datastore, certificates, tokens, node password,

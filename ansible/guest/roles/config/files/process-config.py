@@ -49,7 +49,10 @@ DOCKER_HUB_USER_FILE = os.path.join(CONFIG_MOUNT_DIR, "docker-hub-username")
 DOCKER_HUB_TOKEN_FILE = os.path.join(CONFIG_MOUNT_DIR, "docker-hub-token")
 DOCKER_CONFIG_DIR = "/etc/admission-controller/docker-config"
 DOCKER_CONFIG_JSON = os.path.join(DOCKER_CONFIG_DIR, "config.json")
-REGISTRIES_YAML = "/etc/rancher/k3s/registries.yaml"
+# The image's k3s registry config (RTMR3-measured, never written at boot) and the copy k3s
+# reads (k3s-pre-start sets private-registry), which adds the Docker Hub credentials.
+REGISTRIES_TEMPLATE = "/etc/rancher/k3s/registries.yaml"
+K3S_REGISTRIES_YAML = "/run/rancher/k3s/registries.yaml"
 DOCKER_HUB_AUTH_KEY = "https://index.docker.io/v1/"
 # k3s/containerd may match any of these hosts for Hub API traffic.
 HUB_REGISTRY_CONFIG_KEYS = (
@@ -230,9 +233,9 @@ def read_docker_hub_credentials():
     return user, token
 
 
-def apply_docker_hub_and_registries(username, token):
+def apply_docker_config(username, token):
     """
-    Write Docker config.json (always) and merge Docker Hub auth into registries.yaml.
+    Write Docker config.json for cosign (always).
     username and token are both set (str) for authenticated Hub, or both None for anonymous.
     """
     try:
@@ -272,45 +275,43 @@ def apply_docker_hub_and_registries(username, token):
         log(f"Failed to write {DOCKER_CONFIG_JSON}: {e}", "ERROR")
         return False
 
-    if not os.path.isfile(REGISTRIES_YAML):
-        log(f"{REGISTRIES_YAML} not found; skipping registries merge (docker config applied)", "WARNING")
-        return True
+    return True
 
+
+def write_k3s_registries(username, token):
+    """
+    Write the registry config k3s reads: the image's template plus Docker Hub auth when given.
+    The template itself is not written. The output is root-only on tmpfs.
+    """
     try:
-        with open(REGISTRIES_YAML, "r", encoding="utf-8") as f:
-            raw = f.read()
-        data = yaml.safe_load(raw) if raw.strip() else {}
-        if data is None:
-            data = {}
-        if not isinstance(data, dict):
-            log("registries.yaml root is not a mapping; skipping Hub merge", "WARNING")
-            return True
-
-        configs = data.get("configs")
-        if configs is None:
-            configs = {}
-            data["configs"] = configs
-        elif not isinstance(configs, dict):
-            log("registries.yaml 'configs' is not a mapping; skipping Hub merge", "WARNING")
-            return True
-
-        for key in HUB_REGISTRY_CONFIG_KEYS:
-            configs.pop(key, None)
-
-        if username is not None and token is not None:
-            for key in HUB_REGISTRY_CONFIG_KEYS:
-                configs[key] = {
-                    "auth": {"username": username, "password": token},
-                }
-
-        out = yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
-        with open(REGISTRIES_YAML, "w", encoding="utf-8") as f:
-            f.write(out)
-        log("Merged Docker Hub auth into registries.yaml", "INFO")
-    except (yaml.YAMLError, OSError) as e:
-        log(f"Failed to merge {REGISTRIES_YAML}: {e}", "ERROR")
+        with open(REGISTRIES_TEMPLATE, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError) as e:
+        log(f"Cannot read {REGISTRIES_TEMPLATE}: {e}", "ERROR")
+        return False
+    if not isinstance(data, dict) or not isinstance(data.get("configs", {}), dict):
+        log(f"{REGISTRIES_TEMPLATE} is not a registries mapping", "ERROR")
         return False
 
+    configs = data.setdefault("configs", {})
+    for key in HUB_REGISTRY_CONFIG_KEYS:
+        configs.pop(key, None)
+    if username is not None and token is not None:
+        for key in HUB_REGISTRY_CONFIG_KEYS:
+            configs[key] = {"auth": {"username": username, "password": token}}
+
+    out = yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    try:
+        os.makedirs(os.path.dirname(K3S_REGISTRIES_YAML), mode=0o700, exist_ok=True)
+        tmp = K3S_REGISTRIES_YAML + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(out)
+        os.replace(tmp, K3S_REGISTRIES_YAML)
+    except OSError as e:
+        log(f"Failed to write {K3S_REGISTRIES_YAML}: {e}", "ERROR")
+        return False
+    log(f"Wrote {K3S_REGISTRIES_YAML} (hub_auth={'yes' if username else 'no'})", "INFO")
     return True
 
 
@@ -486,9 +487,11 @@ def validate_and_apply_config():
     if not write_target_file(network_content, NETWORK_CONFIG_TARGET, 0o600):
         return False
 
-    # Docker Hub (optional): always refresh config.json + Hub keys in registries.yaml
+    # Docker Hub (optional): always refresh config.json and the registry config k3s reads
     hub_user, hub_token = read_docker_hub_credentials()
-    if not apply_docker_hub_and_registries(hub_user, hub_token):
+    if not apply_docker_config(hub_user, hub_token):
+        return False
+    if not write_k3s_registries(hub_user, hub_token):
         return False
     
     # Set hostname immediately
