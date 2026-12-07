@@ -240,6 +240,10 @@
   TCP 8181. OPA runs with `--authorization=basic` and a `system.authz` policy that answers only
   queries (`POST /v1/data/...`) and `GET /health`, so no policy or data can be written, listed or
   deleted through its API. The admission controller takes the socket from `OPA_SOCKET`.
+- The admission controller does not start when the cosign registry config cannot be parsed,
+  has the wrong shape or an invalid entry, or has no rule for registries it does not list
+  (`registry: "*"`, which also rules out an empty rule set). The cosign validator refuses an image
+  no rule covers, in every namespace.
 
 ### Removed
 - The containerd config template no longer carries a `SeccompProfile` line; the kubelet applies

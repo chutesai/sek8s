@@ -297,7 +297,7 @@ class CosignValidator(ValidatorBase):
 
     async def _verify_cosign_config(self, ctx: ValidationContext) -> List[str]:
         """Verify signatures for images that have verification config enabled;
-        skip images with no config or verification disabled."""
+        refuse images no rule covers; skip those whose rule disables verification."""
         violations: List[str] = []
         seen: set = set()
         obj_meta = ctx.request.get("object", {}).get("metadata", {})
@@ -316,8 +316,8 @@ class CosignValidator(ValidatorBase):
             )
             vc = ctx.cosign_config.get_verification_config(registry, org, repo)
             if not vc:
-                logger.warning(
-                    f"No cosign configuration found for {registry}/{org}/{repo}, skipping verification"
+                violations.append(
+                    f"Image {image}: no signature rule covers {registry}/{org}/{repo}"
                 )
                 continue
             if vc.verification_method == "disabled" or not vc.require_signature:

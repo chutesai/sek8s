@@ -376,3 +376,25 @@ def test_admission_config_key_paths_override():
     )
     assert cfg.chutes_public_key_path == Path("/tmp/my-chutes.pub")
     assert cfg.dockerhub_public_key_path == Path("/tmp/my-dockerhub.pub")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("namespace", ["chutes", "default", "kube-system"])
+async def test_an_image_no_rule_covers_is_refused(validator, namespace):
+    image = "docker.io/someorg/unconfigured@sha256:" + "a" * 64
+    mock_cosign = MagicMock(spec=CosignConfig)
+    mock_cosign.get_verification_config.return_value = None
+    ctx = ValidationContext(
+        config=validator.config,
+        request={"kind": {"kind": "Pod"}},
+        namespace=namespace,
+        images=[image],
+        cosign_config=mock_cosign,
+        validator=validator,
+    )
+
+    violations = await validator._verify_cosign_config(ctx)
+
+    assert violations == [
+        f"Image {image}: no signature rule covers docker.io/someorg/unconfigured"
+    ]

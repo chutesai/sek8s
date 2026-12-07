@@ -498,6 +498,10 @@ class CosignConfig(BaseSettings):
                         if "public_key" in item and item["public_key"]:
                             item["public_key"] = Path(item["public_key"])
                         configs.append(CosignRegistryConfig(**item))
+                # Every image must fall under some rule: the set needs one for registries it
+                # does not list. An empty set has none.
+                if not any(c.registry == "*" for c in configs):
+                    raise ValueError("no rule for unlisted registries (registry '*')")
 
                 self.registry_configs = configs
                 logger.info(
