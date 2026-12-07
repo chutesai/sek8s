@@ -21,7 +21,7 @@ webhooks:
       - operations: ["*"]
         apiGroups: ["*"]
         apiVersions: ["*"]
-        resources: ['*', 'pods/ephemeralcontainers', 'pods/exec', 'pods/log', 'pods/eviction', 'pods/portforward', 'pods/proxy', 'pods/attach', 'pods/binding', 'pods/resize', 'deployments/scale', 'replicasets/scale', 'statefulsets/scale', 'replicationcontrollers/scale', 'services/proxy', 'nodes/proxy', 'services/status']
+        resources: ['*', 'pods/ephemeralcontainers', 'pods/exec', 'pods/log', 'pods/eviction', 'pods/portforward', 'pods/proxy', 'pods/attach', 'pods/binding', 'pods/resize', 'deployments/scale', 'replicasets/scale', 'statefulsets/scale', 'replicationcontrollers/scale', 'services/proxy', 'nodes/proxy', 'nodes/status', 'services/status']
     failurePolicy: Fail  # Fail closed if validator is down
     admissionReviewVersions: ["v1", "v1beta1"]
     sideEffects: None

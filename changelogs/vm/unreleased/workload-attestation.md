@@ -178,8 +178,8 @@
 - Admission policy refuses `hostPort` and `hostIP` for users in every namespace.
 - Admission policy (new `nodes.rego`) lets cluster users outside the `system:` identities, such
   as the miner and validator users, change only the `chutes/validator` and `chutes/worker`
-  labels on a Node, and not create or delete one. The Chutes chart no longer grants
-  `nodes/status`.
+  labels on a Node, and not create or delete one or change its status. `nodes/status` is sent to
+  the validating webhook. The Chutes chart no longer grants `nodes/status`.
 - The rule that users may only rollout-restart Deployments and DaemonSets (a `restartedAt`-only
   change) applies in every namespace, including `chutes`.
 - The admission policy and the mutating webhook accept only `ALL` (any case) as dropping every

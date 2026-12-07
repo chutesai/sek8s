@@ -10,8 +10,8 @@ import future.keywords.in
 # The miner control plane labels the node it tracks with chutes/validator and chutes/worker
 # (chutes-miner api/server/util.py track_server) and reads them back. A user outside the
 # system: identities (the miner and validator users) may change those two labels on a Node
-# and nothing else. Kubelets (system:node:*), k3s and operator service accounts are not
-# affected.
+# and nothing else, and may not change its status. Kubelets (system:node:*), k3s and operator
+# service accounts are not affected.
 
 node_user_labels := {"chutes/validator", "chutes/worker"}
 
@@ -42,4 +42,11 @@ deny contains msg if {
 	input.request.operation in ["CREATE", "DELETE"]
 	node_is_cluster_user
 	msg := sprintf("Node: users may not %s a Node", [lower(input.request.operation)])
+}
+
+deny contains msg if {
+	input.request.kind.kind == "Node"
+	object.get(input.request, "subResource", "") == "status"
+	node_is_cluster_user
+	msg := "Node: users may not change a Node's status"
 }

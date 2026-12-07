@@ -99,3 +99,24 @@ test_allow_cluster_admin if {
 	req := object.union(node_update(node_with_labels({"chutes/tee": "false"}), "admin"), {"userInfo": {"username": "admin", "groups": ["system:masters"]}})
 	not deny[node_msg] with input as {"request": req}
 }
+
+# ── status subresource ──────────────────────────────────────────────────────
+
+node_status_update(user, groups) := object.union(node_update(node_old, user), {
+	"subResource": "status",
+	"resource": {"group": "", "version": "v1", "resource": "nodes"},
+	"object": json.patch(node_old, [{"op": "add", "path": "/status", "value": {"conditions": [{"type": "Ready", "status": "False"}]}}]),
+	"userInfo": {"username": user, "groups": groups},
+})
+
+test_deny_users_changing_node_status if {
+	every user in ["miner", "validator"] {
+		node_msg_status in deny with input as {"request": node_status_update(user, ["system:authenticated"])}
+	}
+}
+
+test_allow_the_kubelet_to_change_its_node_status if {
+	count(deny) == 0 with input as {"request": node_status_update("system:node:tee-h200-1", ["system:nodes", "system:authenticated"])}
+}
+
+node_msg_status := "Node: users may not change a Node's status"
