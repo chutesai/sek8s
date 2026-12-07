@@ -160,6 +160,16 @@ def test_default_profile_allows_systemd_dbus(include_dir):
     assert "unix (connect, send, receive) type=stream" in policy
 
 
+@pytest.mark.parametrize("profile", ["sek8s.deny-sensitive-default", "sek8s.k3s-init"])
+def test_block_devices_and_mknod_are_denied(profile, include_dir):
+    """The path denies cover mounted filesystems only; the block device under each one (and a new
+    node made for it with mknod) would read the same contents without those paths."""
+    policy = effective_policy(profile, include_dir)
+    for device in ("/dev/vd*", "/dev/dm-*", "/dev/mapper/**", "/dev/nvme*", "/dev/sd*"):
+        assert f"deny {device} rw," in policy, device
+    assert "deny capability mknod," in policy
+
+
 def test_default_profile_still_denies_the_sensitive_paths(include_dir):
     """The D-Bus grant must not have widened what this profile exists to block."""
     policy = effective_policy("sek8s.deny-sensitive-default", include_dir)

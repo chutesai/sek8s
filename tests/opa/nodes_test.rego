@@ -95,6 +95,20 @@ test_allow_system_identities if {
 	}
 }
 
+# The k3s cloud controller removes the uninitialized taint and sets the node's addresses.
+test_allow_the_k3s_cloud_controller if {
+	tainted := json.patch(node_old, [{"op": "add", "path": "/spec/taints", "value": [{"key": "node.cloudprovider.kubernetes.io/uninitialized", "value": "true", "effect": "NoSchedule"}]}])
+	req := object.union(node_update(node_old, "k3s-cloud-controller-manager"), {"oldObject": tainted})
+	count(deny) == 0 with input as {"request": req}
+	count(deny) == 0 with input as {"request": node_status_update("k3s-cloud-controller-manager", ["system:authenticated"])}
+}
+
+test_deny_a_user_removing_the_uninitialized_taint if {
+	tainted := json.patch(node_old, [{"op": "add", "path": "/spec/taints", "value": [{"key": "node.cloudprovider.kubernetes.io/uninitialized", "value": "true", "effect": "NoSchedule"}]}])
+	req := object.union(node_update(node_old, "miner"), {"oldObject": tainted})
+	deny[node_msg] with input as {"request": req}
+}
+
 test_allow_cluster_admin if {
 	req := object.union(node_update(node_with_labels({"chutes/tee": "false"}), "admin"), {"userInfo": {"username": "admin", "groups": ["system:masters"]}})
 	not deny[node_msg] with input as {"request": req}

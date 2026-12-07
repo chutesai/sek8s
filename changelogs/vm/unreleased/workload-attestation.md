@@ -64,6 +64,9 @@
   `02-chart-values.sh` and `03-k3s-miner-credentials.sh`, which run under new AppArmor profiles
   `sek8s.k3s-init.02-chart-values` and `sek8s.k3s-init.03-k3s-miner-credentials` and read the
   credentials from it rather than from `/var/config`. `sek8s-secrets-deny` denies `/var/config`.
+- `sek8s-cache-deny` also denies read and write of the guest's block devices (`/dev/vd*`,
+  `/dev/sd*`, `/dev/nvme*`, `/dev/dm-*`, `/dev/mapper/**`, `/dev/nbd*`, `/dev/loop*`) and
+  `capability mknod`, in `sek8s.deny-sensitive-default` and the `sek8s.k3s-init.*` profiles.
 - The attestation proxy's NetworkPolicies select namespaces by the `kubernetes.io/metadata.name`
   label, which the API server sets on every namespace.
 - The chute egress NetworkPolicy's internet rule excludes private, link-local and shared address
