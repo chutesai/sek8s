@@ -75,9 +75,10 @@
   `/usr/local/bin/k3s-user-kubeconfig.sh`, which takes the cluster user (`CERT_NAME`) and where
   the kubeconfig is stored (`STORE_NAMESPACE`). `03-k3s-miner-kubeconfig.sh` and
   `03-k3s-validator-kubeconfig.sh` each run it for their user.
-- Admission policy refuses env entries that use `valueFrom.secretKeyRef` on pods and pod
-  templates created in the `chutes` namespace by the miner or validator user. Volumes and
-  `envFrom` already took no Secrets there.
+- Admission policy refuses env entries that use `valueFrom.secretKeyRef` or
+  `valueFrom.configMapKeyRef`, and a non-empty `imagePullSecrets`, on pods and pod templates
+  created in the `chutes` namespace by the miner or validator user. Volumes and `envFrom` already
+  took no Secrets or ConfigMaps there.
 - The attestation service's unix socket is created with mode 0660 (`UDS_MODE` in
   `attestation-service.env`; servers accept `UDS_MODE` to bind their socket with a set mode).
   The attestation proxy reaches it through the `tdx-attest` group, as before.

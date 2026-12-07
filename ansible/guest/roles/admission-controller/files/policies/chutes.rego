@@ -1015,52 +1015,58 @@ deny contains msg if {
 }
 
 # =============================================================================
-# CHUTES NAMESPACE: NO SECRET REFERENCES IN ENV
+# CHUTES NAMESPACE: NO SECRET OR CONFIGMAP KEYS IN ENV, NO IMAGE PULL SECRETS
 # =============================================================================
-# The volume type allowlist and the envFrom rule keep Secrets out of a pod's filesystem and bulk
-# env. An env entry with valueFrom.secretKeyRef reads one Secret key the same way, so it is
-# refused too: a user who may create pods here needs no Secret from this namespace in them.
-# System and controller users are exempt.
+# The volume type allowlist and the envFrom rule keep Secrets and ConfigMaps out of a pod's
+# filesystem and bulk env. An env entry with valueFrom.secretKeyRef or valueFrom.configMapKeyRef
+# reads one key the same way, and imagePullSecrets hands a Secret to the kubelet for the pull, so
+# all three are refused: a user who may create pods here needs none of them. System and controller
+# users are exempt.
 
-chutes_secret_env_msg(container, env) := sprintf(
-	"Chutes namespace: container '%s' env '%s' must not use valueFrom.secretKeyRef",
-	[container.name, env.name],
+chutes_key_ref_kinds := ["secretKeyRef", "configMapKeyRef"]
+
+chutes_key_ref_env_msg(entry) := sprintf(
+	"Chutes namespace: container '%s' env '%s' must not use valueFrom.%s",
+	[entry[0].name, entry[1].name, entry[2]],
 )
 
-chutes_secret_env(spec) := [[container, env] |
+chutes_key_ref_env(spec) := [[container, env, kind] |
 	some container in chutes_all_containers(spec)
 	some env in object.get(container, "env", [])
-	env.valueFrom.secretKeyRef
+	some kind in chutes_key_ref_kinds
+	object.get(object.get(env, "valueFrom", {}), kind, null) != null
 ]
 
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
+chutes_pull_secrets_msg := "Chutes namespace: imagePullSecrets is not allowed"
+
+# The pod spec of a chute-namespace workload request, for the kinds the rules above cover.
+chutes_request_pod_spec := input.request.object.spec if {
 	input.request.kind.kind == "Pod"
-	helpers.is_pod_resource
-	not helpers.is_system_or_controller_user
-	some pair in chutes_secret_env(input.request.object.spec)
-	msg := chutes_secret_env_msg(pair[0], pair[1])
 }
 
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
+chutes_request_pod_spec := input.request.object.spec.template.spec if {
 	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
-	helpers.is_pod_resource
-	not helpers.is_system_or_controller_user
-	some pair in chutes_secret_env(input.request.object.spec.template.spec)
-	msg := chutes_secret_env_msg(pair[0], pair[1])
+}
+
+chutes_request_pod_spec := input.request.object.spec.jobTemplate.spec.template.spec if {
+	input.request.kind.kind == "CronJob"
 }
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
-	input.request.kind.kind == "CronJob"
 	helpers.is_pod_resource
 	not helpers.is_system_or_controller_user
-	some pair in chutes_secret_env(input.request.object.spec.jobTemplate.spec.template.spec)
-	msg := chutes_secret_env_msg(pair[0], pair[1])
+	some entry in chutes_key_ref_env(chutes_request_pod_spec)
+	msg := chutes_key_ref_env_msg(entry)
+}
+
+deny contains chutes_pull_secrets_msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	helpers.is_pod_resource
+	not helpers.is_system_or_controller_user
+	count(object.get(chutes_request_pod_spec, "imagePullSecrets", [])) > 0
 }
 
 # =============================================================================
