@@ -59,14 +59,22 @@
     mode: '0400'
     attributes: '+i'
 
-# Authorization webhook kubeconfig — read by kube-apiserver at startup via
-# --authorization-webhook-config-file (added by k3s-pre-start.sh on first
-# boot).  Deployed at cleanup alongside the admission webhooks so it doesn't
-# exist during the build pipeline.
+# Authorization chain and its webhook's kubeconfig — read by kube-apiserver at startup via
+# --authorization-config (added by k3s-pre-start.sh, which refuses to start k3s without it).
+# Deployed at cleanup alongside the admission webhooks so neither exists during the build
+# pipeline.
 - name: Deploy authorization webhook kubeconfig
   ansible.builtin.template:
     src: authorization-webhook-config.yaml.j2
     dest: /etc/admission-controller/authorization-webhook-config.yaml
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Deploy authorization configuration
+  ansible.builtin.template:
+    src: authorization-config.yaml.j2
+    dest: /etc/admission-controller/authorization-config.yaml
     owner: root
     group: root
     mode: '0644'

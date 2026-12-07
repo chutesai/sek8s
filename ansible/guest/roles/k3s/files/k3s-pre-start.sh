@@ -124,7 +124,7 @@ for san in "${TLS_SANS[@]}"; do
 done
 
 # Continue with the rest of the config
-AUTHZ_WEBHOOK_CONFIG="/etc/admission-controller/authorization-webhook-config.yaml"
+AUTHZ_CONFIG="/etc/admission-controller/authorization-config.yaml"
 cat >> /etc/rancher/k3s/config.yaml << EOF
 write-kubeconfig-mode: "0600"
 disable:
@@ -147,32 +147,25 @@ ENCRYPTION_CONFIG="/run/chutes/k3s-encryption-config.yaml"
 
 KUBE_API_ARGS=()
 
-if [ -f "$ENCRYPTION_CONFIG" ]; then
-    KUBE_API_ARGS+=("encryption-provider-config=${ENCRYPTION_CONFIG}")
-    log "Secrets encryption enabled: $ENCRYPTION_CONFIG"
-else
-    log "WARNING: $ENCRYPTION_CONFIG not found — k3s will start without secrets encryption"
-fi
+# k3s starts only with both: Secrets encrypted at rest, and the authorization chain whose webhook
+# refuses chute pod logs (and refuses them too when it cannot answer). With authorization-config
+# set, k3s does not pass its own authorization-mode.
+for required in "$ENCRYPTION_CONFIG" "$AUTHZ_CONFIG"; do
+    if [ ! -f "$required" ]; then
+        log "ERROR: $required not found"
+        exit 1
+    fi
+done
+KUBE_API_ARGS+=(
+    "encryption-provider-config=${ENCRYPTION_CONFIG}"
+    "authorization-config=${AUTHZ_CONFIG}"
+)
+log "Secrets encryption: $ENCRYPTION_CONFIG; authorization: $AUTHZ_CONFIG"
 
-if [ -f "$AUTHZ_WEBHOOK_CONFIG" ]; then
-    KUBE_API_ARGS+=(
-        "authorization-mode=Node,Webhook,RBAC"
-        "authorization-webhook-config-file=${AUTHZ_WEBHOOK_CONFIG}"
-        "authorization-webhook-version=v1"
-        "authorization-webhook-cache-authorized-ttl=5m"
-        "authorization-webhook-cache-unauthorized-ttl=2m"
-    )
-    log "Authorization webhook enabled: $AUTHZ_WEBHOOK_CONFIG"
-else
-    log "Authorization webhook config not found, using default authorization (Node,RBAC)"
-fi
-
-if [ ${#KUBE_API_ARGS[@]} -gt 0 ]; then
-    echo "kube-apiserver-arg:" >> /etc/rancher/k3s/config.yaml
-    for arg in "${KUBE_API_ARGS[@]}"; do
-        echo "  - \"${arg}\"" >> /etc/rancher/k3s/config.yaml
-    done
-fi
+echo "kube-apiserver-arg:" >> /etc/rancher/k3s/config.yaml
+for arg in "${KUBE_API_ARGS[@]}"; do
+    echo "  - \"${arg}\"" >> /etc/rancher/k3s/config.yaml
+done
 
 # Kubelet graceful node shutdown. shutdownGracePeriod is a KubeletConfiguration
 # field with no equivalent CLI flag, so it's dropped into a config-dir that k3s

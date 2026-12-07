@@ -213,6 +213,12 @@
   longer written at boot and is measured; k3s-pre-start stops if the `/run` copy is missing.
 - RTMR3 measures `/etc/admission-controller/admission.env` (the admission controller's
   environment file; the list named `admission-controller.env`) and `/etc/default/gpu-verify`.
+- kube-apiserver takes its authorization chain from the structured
+  `/etc/admission-controller/authorization-config.yaml` (`--authorization-config`, measured):
+  Node, then the admission controller's webhook, then RBAC. The webhook is asked only about pod
+  logs in the `chutes` namespace from users outside `system:masters`, with
+  `failurePolicy: Deny`, so those requests are refused when it cannot answer. k3s-pre-start
+  stops if this file or the Secrets encryption config is missing.
 - `99-purge-kubeconfig.sh` describes what it removes (the boot admin kubeconfig, its copy and
   certificate) and what k3s keeps while it runs until `k3s-cluster-reset.sh` removes it.
 - The image build fails if k3s cluster state (datastore, certificates, tokens, node password,

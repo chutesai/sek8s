@@ -1,0 +1,29 @@
+# kube-apiserver authorization chain (--authorization-config, set by k3s-pre-start.sh).
+# The admission controller's /authorize webhook is asked only about pod logs in the chutes
+# namespace from users outside system:masters, and refuses them; if it cannot answer, those
+# requests are refused too. Every other request goes from Node straight to RBAC.
+apiVersion: apiserver.config.k8s.io/v1
+kind: AuthorizationConfiguration
+authorizers:
+  - type: Node
+    name: node
+  - type: Webhook
+    name: chutes-pod-logs
+    webhook:
+      timeout: 3s
+      authorizedTTL: 5m
+      unauthorizedTTL: 2m
+      subjectAccessReviewVersion: v1
+      matchConditionSubjectAccessReviewVersion: v1
+      failurePolicy: Deny
+      connectionInfo:
+        type: KubeConfigFile
+        kubeConfigFile: /etc/admission-controller/authorization-webhook-config.yaml
+      matchConditions:
+        - expression: has(request.resourceAttributes)
+        - expression: request.resourceAttributes.namespace == 'chutes'
+        - expression: request.resourceAttributes.resource == 'pods'
+        - expression: request.resourceAttributes.subresource == 'log'
+        - expression: "!('system:masters' in request.groups)"
+  - type: RBAC
+    name: rbac
