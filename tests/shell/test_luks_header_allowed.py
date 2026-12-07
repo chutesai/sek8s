@@ -191,3 +191,62 @@ cryptsetup() {{ case "$1" in isLuks) return 0 ;; luksDump) cat {meta} ;; esac; }
 luks_header_allowed /dev/vdx
 """
     assert subprocess.run(["bash", "-c", script], capture_output=True).returncode != 0
+
+
+def _open_checked(tmp_path, device_header, backup_ok=True, open_ok=True):
+    """Run luks_open_checked with cryptsetup stubbed: the device holds ``device_header``,
+    luksHeaderBackup copies it out and luksDump reads whichever path it is given."""
+    device = tmp_path / "device.json"
+    device.write_text(json.dumps(device_header))
+    log = tmp_path / "open.log"
+    copies = tmp_path / "run"
+    script = f"""
+LUKS_HEADER_DIR={copies}
+cryptsetup() {{
+    case "$1" in
+        luksHeaderBackup) {"cp \"$2\" \"$4\"" if backup_ok else "return 1"} ;;
+        isLuks) return 0 ;;
+        luksDump) cat "$3" ;;
+        luksOpen) printf '%s|%s\\n' "$*" "$(cat)" >> {log}; {"return 0" if open_ok else "return 1"} ;;
+    esac
+}}
+. {HELPERS}
+luks_open_checked {device} storage-crypt s3cret
+"""
+    rc = subprocess.run(["bash", "-c", script], capture_output=True).returncode
+    opens = log.read_text().splitlines() if log.exists() else []
+    return rc, opens, sorted(p.name for p in copies.iterdir())
+
+
+def test_open_uses_the_checked_copy_as_a_detached_header(tmp_path):
+    rc, opens, kept = _open_checked(tmp_path, BASELINE)
+
+    assert rc == 0
+    assert len(opens) == 1
+    args, key = opens[0].split("|")
+    assert key == "s3cret"
+    header = str(tmp_path / "run" / "storage-crypt")
+    device = str(tmp_path / "device.json")
+    assert f"luksOpen --header {header} {device} storage-crypt " in args + " "
+    assert kept == ["storage-crypt"]
+    assert json.loads((tmp_path / "run" / "storage-crypt").read_text()) == BASELINE
+
+
+def test_refused_header_is_never_opened(tmp_path):
+    header = _with(["segments", "0", "encryption"], "cipher_null-ecb")
+
+    rc, opens, kept = _open_checked(tmp_path, header)
+
+    assert (rc, opens, kept) == (2, [], [])
+
+
+def test_header_that_cannot_be_copied_is_never_opened(tmp_path):
+    rc, opens, kept = _open_checked(tmp_path, BASELINE, backup_ok=False)
+
+    assert (rc, opens, kept) == (2, [], [])
+
+
+def test_failed_open_is_reported_apart_from_a_refused_header(tmp_path):
+    rc, opens, kept = _open_checked(tmp_path, BASELINE, open_ok=False)
+
+    assert (rc, len(opens), kept) == (1, 1, [])
