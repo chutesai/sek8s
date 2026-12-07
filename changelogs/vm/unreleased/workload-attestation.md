@@ -2,6 +2,10 @@
 - `ansible/guest/runtime-images.txt` lists the upstream images the guest pulls at runtime, by
   tag. `guest-tools/scripts/sign-runtime-images.sh` resolves each tag and signs the digest it
   names into a separate signature repository; the images are not copied.
+- `guest-tools/scripts/revoke-runtime-image-signatures.sh` removes (`cosign clean --type
+  signature`) the signature of every digest the image list has recorded in its git history, except
+  those in the current list and in the list at each release ref in `KEEP_REFS`. `EXTRA_REVOKE`
+  names further digests. It prints the plan and removes nothing unless `APPLY=1` is set.
 - Cosign registry config accepts `signature_repository`. When set, the admission controller
   looks up that registry's signatures there (cosign's `COSIGN_REPOSITORY`); the image is still
   resolved and pulled from its own registry.
