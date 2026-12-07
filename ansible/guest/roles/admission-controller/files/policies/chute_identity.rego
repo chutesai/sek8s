@@ -27,6 +27,8 @@ chute_mount_paths := {"/cache", "/tmp", "/dev/shm"}
 cache_init_mount_paths := {"/cache"}
 
 # The uid and gid the chute Job builder runs every container as.
+chute_uid := 1000
+
 chute_gid := 1000
 
 # Environment variables that change which program `chutes run` resolves to.
@@ -189,10 +191,22 @@ chute_shape_violation contains sprintf("container '%s' mounts with %s", [contain
 	object.get(mount, field, "") != ""
 }
 
-chute_shape_violation contains sprintf("pod securityContext.%s is not %d", [field, chute_gid]) if {
-	some field in ["runAsGroup", "fsGroup"]
-	value := object.get(chute_workload_spec, ["securityContext", field], chute_gid)
-	value != chute_gid
+chute_shape_violation contains sprintf("pod securityContext.runAsUser is not %d", [chute_uid]) if {
+	object.get(chute_workload_spec, ["securityContext", "runAsUser"], null) != chute_uid
+}
+
+chute_shape_violation contains sprintf("container '%s' securityContext.runAsUser is not %d", [container.name, chute_uid]) if {
+	some container in chutes_workload_all_containers
+	object.get(container, ["securityContext", "runAsUser"], chute_uid) != chute_uid
+}
+
+# runAsGroup is required at pod level, so the image's /etc/passwd never picks the primary group.
+chute_shape_violation contains sprintf("pod securityContext.runAsGroup is not %d", [chute_gid]) if {
+	object.get(chute_workload_spec, ["securityContext", "runAsGroup"], null) != chute_gid
+}
+
+chute_shape_violation contains sprintf("pod securityContext.fsGroup is not %d", [chute_gid]) if {
+	object.get(chute_workload_spec, ["securityContext", "fsGroup"], chute_gid) != chute_gid
 }
 
 chute_shape_violation contains sprintf("pod securityContext.supplementalGroups holds %v", [gid]) if {

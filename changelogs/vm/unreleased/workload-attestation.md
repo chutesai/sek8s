@@ -171,7 +171,9 @@
   - A chute workload runs only the `chute` container and at most the `cache-init` init
     container, with no `shareProcessNamespace`, `PATH`/`HOME` env, `workingDir` or
     `subPath`/`subPathExpr`; the `chute` container mounts only at `/cache`, `/tmp` and
-    `/dev/shm`, and `cache-init` only at `/cache`. Group IDs are 1000; `sysctls`,
+    `/dev/shm`, and `cache-init` only at `/cache`. Every container runs as uid 1000 (pod
+    `runAsUser` and any container override), the pod sets `runAsGroup: 1000`, and group IDs are
+    1000; `sysctls`,
     `seLinuxOptions`, `appArmorProfile` (and its annotation), `procMount`, `hostUsers` and
     `hostAliases` are absent; `runtimeClassName` is `nvidia` if set.
   - No container created by a user sets `args`.
