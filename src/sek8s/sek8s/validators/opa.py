@@ -18,14 +18,23 @@ class OPAValidator(ValidatorBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.opa_url = config.opa_url
+        self.opa_socket = config.opa_socket
+        # Over a unix socket the host part of the URL is only a placeholder.
+        self.opa_url = "http://localhost" if self.opa_socket else config.opa_url
         self.timeout = aiohttp.ClientTimeout(total=config.opa_timeout)
         self.session = None
 
     async def _ensure_session(self):
         """Ensure aiohttp session exists."""
         if self.session is None:
-            self.session = aiohttp.ClientSession(timeout=self.timeout)
+            connector = (
+                aiohttp.UnixConnector(path=str(self.opa_socket))
+                if self.opa_socket
+                else None
+            )
+            self.session = aiohttp.ClientSession(
+                timeout=self.timeout, connector=connector
+            )
 
     async def validate(self, admission_review: Dict) -> ValidationResult:
         """Validate admission request against OPA policies."""

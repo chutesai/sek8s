@@ -7,11 +7,17 @@ Before=admission-controller.service
 Type=simple
 User=opa
 Group=opa
+# Listens only on a unix socket that the opa group (the admission controller) can reach, and
+# answers only queries and the health check (policies/system_authz.rego).
 ExecStart=/usr/local/bin/opa run --server \
     --config-file=/etc/opa/opa.yaml \
-    --addr=localhost:8181 \
+    --addr=unix:///run/opa/opa.sock \
+    --unix-socket-perm=660 \
+    --authorization=basic \
     --log-level={{ opa_log_level }} \
     /etc/opa/policies
+RuntimeDirectory=opa
+RuntimeDirectoryMode=0750
 Restart=always
 RestartSec=5
 
@@ -24,7 +30,7 @@ ReadWritePaths=/var/log/opa
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=true
 LockPersonality=true
 MemoryDenyWriteExecute=true

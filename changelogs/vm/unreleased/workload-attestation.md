@@ -223,6 +223,11 @@
 - Admission policy for Services in the `chutes` namespace created or updated by users: the
   selector may not be empty, the type is `ClusterIP` or `NodePort`, and `externalIPs`,
   `loadBalancerIP` and `loadBalancerSourceRanges` are not set.
+- OPA listens only on the unix socket `/run/opa/opa.sock` (mode 0660 in a 0750 `opa:opa`
+  directory), which the admission controller reaches through the `opa` group; nothing listens on
+  TCP 8181. OPA runs with `--authorization=basic` and a `system.authz` policy that answers only
+  queries (`POST /v1/data/...`) and `GET /health`, so no policy or data can be written, listed or
+  deleted through its API. The admission controller takes the socket from `OPA_SOCKET`.
 
 ### Removed
 - The containerd config template no longer carries a `SeccompProfile` line; the kubelet applies

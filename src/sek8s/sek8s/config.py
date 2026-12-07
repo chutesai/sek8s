@@ -170,6 +170,8 @@ class AdmissionConfig(ServerConfig):
 
     # OPA configuration
     opa_url: str = Field(default="http://localhost:8181", alias="OPA_URL")
+    # When set, OPA is reached over this unix socket and opa_url is not used.
+    opa_socket: Optional[Path] = Field(default=None, alias="OPA_SOCKET")
     opa_timeout: float = Field(default=5.0, alias="OPA_TIMEOUT", gt=0)
 
     # Policy configuration
