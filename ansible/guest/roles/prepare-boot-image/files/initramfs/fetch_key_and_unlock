@@ -194,6 +194,7 @@ main() {
             --max-time "$TIMEOUT" \
             --retry 0 \
             --cacert "$API_CA_CERT" \
+            --capath /etc/chutes/tls \
             --cert "$CLIENT_CERT" \
             --key "$CLIENT_KEY" \
             -d "$body" \

@@ -143,6 +143,7 @@ _provision_post() {
         --max-time "$timeout" \
         --retry 0 \
         --cacert "$ca_cert" \
+        --capath /etc/chutes/tls \
         --cert "$client_cert" \
         --key "$client_key" \
         -d "$body" \

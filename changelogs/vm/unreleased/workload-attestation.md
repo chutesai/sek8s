@@ -200,7 +200,8 @@
   follow symlinks.
 - The image build fails if the initramfs carries a system CA store or lacks
   `/etc/chutes/tls/chutes-roots.crt`. `fetch-signing-keys` takes the roots path from its own
-  constant only.
+  constant only. Every curl call in the initramfs passes `--capath /etc/chutes/tls` with the
+  roots file, so curl does not also trust its compiled-in CA directory.
 - `02-helm-chart-install.sh` waits until the admission webhook answers and both webhook
   configurations are registered (each webhook with a caBundle and a loopback URL, the validating
   one failing closed) before installing charts, and fails closed if either does not happen.

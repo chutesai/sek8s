@@ -51,4 +51,4 @@ def test_a_failed_verification_is_terminal(script):
 
 def test_the_signing_key_fetch_trusts_the_chutes_roots_file_only(script):
     assert 'TLS_ROOTS="/etc/chutes/tls/chutes-roots.crt"' in script
-    assert '--cacert "$TLS_ROOTS"' in script
+    assert '--cacert "$TLS_ROOTS" --capath "${TLS_ROOTS%/*}"' in script

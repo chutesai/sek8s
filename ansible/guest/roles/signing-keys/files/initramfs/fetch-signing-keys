@@ -67,7 +67,7 @@ BUNDLE=""
 ATTEMPT=0
 while [ "$ATTEMPT" -lt "$RETRY_COUNT" ]; do
     ATTEMPT=$((ATTEMPT + 1))
-    BUNDLE=$(curl -sf --max-time "$TIMEOUT" --cacert "$TLS_ROOTS" "$SIGNING_KEYS_URL" 2>/dev/null) && \
+    BUNDLE=$(curl -sf --max-time "$TIMEOUT" --cacert "$TLS_ROOTS" --capath "${TLS_ROOTS%/*}" "$SIGNING_KEYS_URL" 2>/dev/null) && \
         [ -n "$BUNDLE" ] && break
     log_warning_msg "fetch-signing-keys: attempt $ATTEMPT/$RETRY_COUNT failed"
     BUNDLE=""
