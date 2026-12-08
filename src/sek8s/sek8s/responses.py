@@ -23,12 +23,19 @@ class AttestationResponse(BaseModel):
         ..., description="Base64-encoded TDX quote or SEV-SNP attestation report."
     )
 
-    nvtrust_evidence: str = Field(..., description="")
+    gpu_evidence: str = Field(
+        ..., description="GPU evidence (JSON). For a chute pod, its own GPUs only."
+    )
+
+    nvswitch_evidence: str = Field(
+        ..., description="NVSwitch evidence (JSON); [] on a host without NVSwitches."
+    )
 
     workload: Optional[Workload] = Field(
         None,
         description=(
-            "Present when the quote was issued to a pod. The first 32 bytes of the "
-            "quote's report data are then sha256(nonce ‖ image digest) over raw bytes."
+            "Present when the quote was issued to a pod. The first 32 bytes of every quote's "
+            "report data are sha256(nonce ‖ [image digest ‖] sha256(gpu_evidence) ‖ "
+            "sha256(nvswitch_evidence)) over raw bytes, the digest only for a pod."
         ),
     )

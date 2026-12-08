@@ -15,19 +15,30 @@
   serves it on its external port (`GET /kubeconfig`) to the VM's allowed validator key. The
   validator user is bound to the miner user's roles, in the Chutes chart and in the proxy
   manifest, without Secret access.
-- Workload attestation. A runtime quote issued to a chute pod binds the image the pod runs:
-  for a request the attestation proxy's internal port marks with the pod address it arrived
-  from, the first 32 bytes of the report data are `sha256(nonce ‖ digest)` over raw bytes,
-  where `nonce` is the caller's 32-byte value and `digest` is the 32 bytes of the registry
-  digest of the pod's `chute` container. `/attest` returns that digest as
-  `workload.image_digest`. The digest is the
-  one the pod's image reference is pinned to, used only when the container runtime holds it
-  for the image ID the container runs. A pod with no running `chute` container gets no
-  quote. GPU evidence and requests from the proxy's external port are unchanged.
+- Workload attestation. Every `/attest` quote binds the evidence returned with it: the first
+  32 bytes of the report data are `sha256(nonce ‖ [digest ‖] sha256(gpu_evidence) ‖
+  sha256(nvswitch_evidence))` over raw bytes, where `nonce` is the caller's 32-byte value and
+  the hashes are over the exact evidence strings in the response. The evidence is collected
+  before the quote; the GPU evidence nonce is still the caller's.
+  - For a request the attestation proxy's internal port marks with the pod address it arrived
+    from, `digest` is the 32 bytes of the registry digest of the pod's `chute` container,
+    returned as `workload.image_digest`. The digest is the one the pod's image reference is
+    pinned to, used only when the container runtime holds it for the image ID the container
+    runs. A pod with no running `chute` container gets no quote.
+  - Such a pod's GPU evidence covers exactly the GPUs its `chute` container holds; `gpu_ids`
+    is ignored. They are the container's `/dev/nvidiaN` nodes from its runtime spec, mapped to
+    GPU UUIDs through the driver (`/proc/driver/nvidia/gpus/*/information`), and must equal
+    the GPUs the device plugin allocated it (its CDI devices) or the pod gets no quote.
+  - Other callers (server registration, validators) have no `digest` and get the GPUs they ask
+    for, every GPU by default.
+- `/attest` returns NVSwitch evidence for every switch the guest has as `nvswitch_evidence`
+  (`[]` on a host without NVSwitches). `chutes-nvevidence` gathers GPU and NVSwitch evidence with
+  its `gpus` and `switches` commands.
 - `cri-list.socket` (`/run/cri-list/list.sock`, readable by the
   attestation service) answers each connection with the container runtime's ready pod
-  sandboxes of the `chutes` namespace, running containers and images, from
-  `cri-list-helper`. The helper takes no input and runs as the new
+  sandboxes of the `chutes` namespace, running containers and images, and for each running
+  `chutes` container its device nodes and CDI devices (only those fields of `crictl inspect`),
+  from `cri-list-helper`. The helper takes no input and runs as the new
   `cri-list` account (uid 10154) under the `sek8s.cri-list` AppArmor profile;
   the profile and `/etc/cri-list` are measured. At most 8 helpers run at once and the socket has
   no trigger rate limit (`TriggerLimitIntervalSec=0`).
@@ -40,6 +51,8 @@
   from the role's `files/roots/`, one PEM file per certificate.
 
 ### Changed
+- `/attest` returns the GPU evidence as `gpu_evidence` (was `nvtrust_evidence`), beside
+  `nvswitch_evidence`.
 - Cluster state is created at boot; the image ships none. The image build removes the
   k3s datastore, tokens and credential files (`server/db`, `server/cred`, `server/token`,
   `server/agent-token`, `server/node-token`) and the node password

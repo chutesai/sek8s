@@ -8,7 +8,23 @@ from sek8s.config import AttestationServiceConfig
 from sek8s.exceptions import WorkloadDigestError, WorkloadRuntimeError
 from sek8s.models import DeviceInfo
 from sek8s.providers.gpu import sanitize_gpu_id
+from sek8s.providers.nvtrust import NvEvidence
 from sek8s.services.attestation import AttestationServer
+
+GPU_EVIDENCE = '[{"evidence": "ok"}]'
+SWITCH_EVIDENCE = '[{"evidence": "switch"}]'
+POD_GPUS = ["GPU-9a05b8d3-735d-0957-5901-058b7f743a6b"]
+
+
+def _bound(nonce, digest=None, gpu=GPU_EVIDENCE, switch=SWITCH_EVIDENCE):
+    """sha256(nonce ‖ [digest ‖] sha256(gpu) ‖ sha256(switch)), recomputed independently."""
+    data = bytes.fromhex(nonce)
+    if digest:
+        data += bytes.fromhex(digest.removeprefix("sha256:"))
+    data += (
+        hashlib.sha256(gpu.encode()).digest() + hashlib.sha256(switch.encode()).digest()
+    )
+    return hashlib.sha256(data).hexdigest()
 
 
 @pytest.fixture
@@ -60,7 +76,9 @@ def attestation_client(monkeypatch, sample_devices):
     nvtrust_provider = MagicMock()
     nvtrust_provider.__enter__.return_value = nvtrust_provider
     nvtrust_provider.__exit__.return_value = False
-    nvtrust_provider.get_evidence = AsyncMock(return_value='[{"evidence": "ok"}]')
+    nvtrust_provider.get_evidence = AsyncMock(
+        return_value=NvEvidence(gpu=GPU_EVIDENCE, nvswitch=SWITCH_EVIDENCE)
+    )
 
     monkeypatch.setattr(
         "sek8s.services.attestation.GpuDeviceProvider",
@@ -143,12 +161,9 @@ def test_attest_with_comma_separated_gpu_ids(attestation_client):
     data = response.json()
     assert data["quote"] == "ZmFrZS1xdW90ZQ=="  # base64 of fake quote
     assert "tdx_quote" not in data
-    assert (
-        data["nvtrust_evidence"]
-        == attestation_client.nvtrust_provider.get_evidence.return_value
-    )
-
-    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(nonce)
+    assert data["gpu_evidence"] == GPU_EVIDENCE
+    assert data["nvswitch_evidence"] == SWITCH_EVIDENCE
+    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(_bound(nonce))
     attestation_client.nvtrust_provider.get_evidence.assert_awaited_once_with(
         "test-node",
         nonce,
@@ -163,18 +178,12 @@ POD_DIGEST = "sha256:" + "c" * 64
 @pytest.fixture
 def pod_digest(monkeypatch):
     """Stub the runtime lookup; records the addresses it was asked about."""
-    lookup = AsyncMock(return_value=POD_DIGEST)
-    monkeypatch.setattr("sek8s.services.attestation.caller_image_digest", lookup)
+    lookup = AsyncMock(return_value=(POD_DIGEST, POD_GPUS))
+    monkeypatch.setattr("sek8s.services.attestation.caller_workload", lookup)
     return lookup
 
 
-def _bound(nonce, digest=POD_DIGEST):
-    return hashlib.sha256(
-        bytes.fromhex(nonce) + bytes.fromhex(digest.removeprefix("sha256:"))
-    ).hexdigest()
-
-
-def test_attest_without_a_chute_pod_address_uses_the_nonce_as_given(
+def test_attest_without_a_chute_pod_address_binds_the_evidence_but_no_digest(
     attestation_client, pod_digest
 ):
     nonce = "a" * 64
@@ -182,11 +191,11 @@ def test_attest_without_a_chute_pod_address_uses_the_nonce_as_given(
 
     assert response.status_code == 200
     assert "workload" not in response.json()
-    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(nonce)
+    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(_bound(nonce))
     pod_digest.assert_not_awaited()
 
 
-def test_attest_for_a_pod_binds_its_image_digest_into_the_quote_nonce(
+def test_attest_for_a_pod_binds_its_image_digest_and_evidence_into_the_quote(
     attestation_client, pod_digest
 ):
     nonce = "a" * 64
@@ -196,20 +205,25 @@ def test_attest_for_a_pod_binds_its_image_digest_into_the_quote_nonce(
 
     assert response.status_code == 200
     assert response.json()["workload"] == {"image_digest": POD_DIGEST}
-    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(_bound(nonce))
+    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(
+        _bound(nonce, POD_DIGEST)
+    )
     assert pod_digest.await_args.args[0] == "10.42.0.20"
 
 
-def test_attest_for_a_pod_leaves_the_gpu_evidence_nonce_as_given(
+def test_attest_for_a_pod_covers_exactly_its_own_gpus_whatever_it_asks_for(
     attestation_client, pod_digest
 ):
     nonce = "a" * 64
     attestation_client.get(
-        "/attest", params={"nonce": nonce}, headers={POD_IP_HEADER: "10.42.0.20"}
+        "/attest",
+        params={"nonce": nonce, "gpu_ids": "GPU-1,GPU-2"},
+        headers={POD_IP_HEADER: "10.42.0.20"},
     )
 
+    # The GPU evidence nonce is the caller's, unbound.
     attestation_client.nvtrust_provider.get_evidence.assert_awaited_once_with(
-        "test-node", nonce, None
+        "test-node", nonce, POD_GPUS
     )
 
 

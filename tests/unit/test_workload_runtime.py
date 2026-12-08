@@ -13,7 +13,7 @@ import pytest_asyncio
 from sek8s.exceptions import WorkloadDigestError, WorkloadRuntimeError
 from sek8s.workload.runtime import (
     MAX_STATE_BYTES,
-    caller_image_digest,
+    caller_workload,
     pod_containers,
     read_runtime_state,
 )
@@ -43,7 +43,7 @@ IMAGE_IDS = {DIGEST_A: "sha256:" + "1" * 64, DIGEST_B: "sha256:" + "2" * 64}
 
 def _container(sandbox_id, name="chute", digest=DIGEST_A):
     return {
-        "id": "c" * 64,
+        "id": "c" + sandbox_id[1:],
         "podSandboxId": sandbox_id,
         "metadata": {"name": name, "attempt": 0},
         "image": {
@@ -55,10 +55,15 @@ def _container(sandbox_id, name="chute", digest=DIGEST_A):
     }
 
 
-def _state(pods, containers):
+def _state(pods, containers, container_devices=None):
     return {
         "pods": pods,
         "containers": {"containers": containers},
+        "container_devices": (
+            [{"id": c["id"], "devices": None, "cdi": None} for c in containers]
+            if container_devices is None
+            else container_devices
+        ),
         "images": {
             "images": [
                 {"id": image_id, "repoDigests": [f"registry.example/name@{digest}"]}
@@ -75,6 +80,17 @@ STATE = _state(
         _container(POD_B, digest=DIGEST_B),
     ],
 )
+
+
+GPU_UUID = "GPU-9a05b8d3-735d-0957-5901-058b7f743a6b"
+
+
+@pytest.fixture(autouse=True)
+def driver_gpus(monkeypatch):
+    """The driver's GPU table, without /proc."""
+    monkeypatch.setattr(
+        "sek8s.workload.gpus.gpu_uuids_by_device_number", lambda: {3: GPU_UUID}
+    )
 
 
 @pytest_asyncio.fixture
@@ -180,8 +196,37 @@ async def test_caller_digest_is_the_chute_digest_of_the_pod_at_the_address(
 ):
     path = runtime_socket["path"]
 
-    assert await caller_image_digest("10.42.0.20", path, 5.0) == DIGEST_A
-    assert await caller_image_digest("10.42.0.21", path, 5.0) == DIGEST_B
+    assert await caller_workload("10.42.0.20", path, 5.0) == (DIGEST_A, [])
+    assert await caller_workload("10.42.0.21", path, 5.0) == (DIGEST_B, [])
+
+
+@pytest.mark.asyncio
+async def test_caller_gpus_are_the_ones_its_chute_container_was_given(runtime_socket):
+    container = _container(POD_A)
+    gpus = [
+        {
+            "id": container["id"],
+            "devices": [{"path": "/dev/nvidia3", "major": 195, "minor": 3}],
+            "cdi": [{"name": f"k8s.device-plugin.nvidia.com/gpu={GPU_UUID}"}],
+        }
+    ]
+    state = _state([_pod(POD_A, "10.42.0.20")], [container], gpus)
+    runtime_socket["payload"] = json.dumps(state).encode()
+
+    assert await caller_workload("10.42.0.20", runtime_socket["path"], 5.0) == (
+        DIGEST_A,
+        [GPU_UUID],
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_state_without_container_devices_is_reported(runtime_socket):
+    state = dict(STATE)
+    del state["container_devices"]
+    runtime_socket["payload"] = json.dumps(state).encode()
+
+    with pytest.raises(WorkloadRuntimeError, match="GPU assignment"):
+        await caller_workload("10.42.0.20", runtime_socket["path"], 5.0)
 
 
 @pytest.mark.asyncio
@@ -195,7 +240,7 @@ async def test_caller_digest_is_refused_for_a_pod_running_another_container(
     runtime_socket["payload"] = json.dumps(state).encode()
 
     with pytest.raises(WorkloadDigestError, match="other than 'chute': sidecar"):
-        await caller_image_digest("10.42.0.20", runtime_socket["path"], 5.0)
+        await caller_workload("10.42.0.20", runtime_socket["path"], 5.0)
 
 
 @pytest.mark.asyncio
@@ -241,4 +286,4 @@ async def test_runtime_state_without_an_image_list_is_reported(runtime_socket, i
     runtime_socket["payload"] = json.dumps(state).encode()
 
     with pytest.raises((WorkloadRuntimeError, WorkloadDigestError)):
-        await caller_image_digest("10.42.0.20", runtime_socket["path"], 5.0)
+        await caller_workload("10.42.0.20", runtime_socket["path"], 5.0)

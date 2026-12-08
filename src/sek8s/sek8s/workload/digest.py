@@ -10,12 +10,13 @@ one the pod's image reference was pinned to, and it is used only when the runtim
 list has that digest for the same image ID.
 
 Inputs are the pod's entries from `crictl ps -o json` and the entries of
-`crictl images -o json`. The runtime report data binds the digest as
+`crictl images -o json`. The runtime report data binds the digest and the evidence as
 
-    sha256(nonce ‖ digest)
+    sha256(nonce ‖ digest ‖ sha256(gpu evidence) ‖ sha256(switch evidence))
 
-over raw bytes, where nonce is the caller's 32-byte value and digest is the 32 bytes of the
-sha256 registry digest returned next to the quote.
+over raw bytes, where nonce is the caller's 32-byte value, digest is the 32 bytes of the
+sha256 registry digest returned next to the quote, and the evidence hashes are over the
+evidence strings returned next to it. A caller that is not a pod gets the same without digest.
 """
 
 import hashlib
@@ -43,7 +44,7 @@ def _reference_digest(reference: Any) -> str:
     return digest
 
 
-def _chute_container(containers: Iterable[dict]) -> dict:
+def chute_container(containers: Iterable[dict]) -> dict:
     """The most recent attempt of the pod's chute container, the only container it runs."""
     containers = list(containers)
     others = sorted({c["metadata"]["name"] for c in containers} - {CHUTE_CONTAINER})
@@ -70,7 +71,7 @@ def _registry_digests(images: Iterable[dict], image_id: str) -> set[str]:
 def chute_image_digest(containers: Iterable[dict], images: Iterable[dict]) -> str:
     """The `sha256:...` registry digest one pod ran for its chute container."""
     try:
-        chute = _chute_container(list(containers))
+        chute = chute_container(list(containers))
         image_id = chute["imageRef"]
         requested = chute["image"]["userSpecifiedImage"]
         known = _registry_digests(images, image_id)
@@ -85,11 +86,20 @@ def chute_image_digest(containers: Iterable[dict], images: Iterable[dict]) -> st
     return digest
 
 
-def bind_nonce(nonce: str, image_digest: str) -> str:
-    """The quote nonce for a pod caller: sha256(nonce ‖ digest), as hex."""
-    match = _DIGEST.fullmatch(image_digest)
-    if not match:
-        raise WorkloadDigestError(f"Not a sha256 image digest: {image_digest!r}")
-    return hashlib.sha256(
-        bytes.fromhex(validate_quote_nonce(nonce)) + bytes.fromhex(match.group(1))
-    ).hexdigest()
+def bind_nonce(
+    nonce: str, image_digest: "str | None", gpu_evidence: str, switch_evidence: str
+) -> str:
+    """The value a quote carries: sha256(nonce ‖ [digest ‖] sha256(gpu) ‖ sha256(switch)), hex.
+
+    The digest is present for a pod caller only. The evidence hashes are over the exact strings
+    returned next to the quote.
+    """
+    data = bytes.fromhex(validate_quote_nonce(nonce))
+    if image_digest is not None:
+        match = _DIGEST.fullmatch(image_digest)
+        if not match:
+            raise WorkloadDigestError(f"Not a sha256 image digest: {image_digest!r}")
+        data += bytes.fromhex(match.group(1))
+    data += hashlib.sha256(gpu_evidence.encode()).digest()
+    data += hashlib.sha256(switch_evidence.encode()).digest()
+    return hashlib.sha256(data).hexdigest()

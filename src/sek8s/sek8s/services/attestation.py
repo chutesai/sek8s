@@ -21,7 +21,7 @@ from sek8s.providers.nvtrust import NvEvidenceProvider
 from sek8s.responses import AttestationResponse, Workload
 from sek8s.server import WebServer
 from sek8s.workload.digest import bind_nonce
-from sek8s.workload.runtime import caller_image_digest
+from sek8s.workload.runtime import caller_workload
 
 
 def _normalize_gpu_ids(gpu_ids: Optional[list[str]]) -> Optional[list[str]]:
@@ -64,25 +64,25 @@ class AttestationServer(WebServer):
     async def ping(self):
         return "pong"
 
-    async def _quote_nonce(
-        self, request: Request, nonce: str
-    ) -> tuple[str, Optional[Workload]]:
-        """The nonce a quote carries for this caller, and the workload it stands for.
+    async def _caller(
+        self, request: Request, nonce: str, gpu_ids: Optional[list[str]]
+    ) -> tuple[Optional[Workload], Optional[list[str]]]:
+        """The workload a caller stands for and the GPUs its evidence covers.
 
-        A request the proxy marked with a chute pod's address gets sha256(nonce ‖ image
-        digest) of that pod's chute container; any other request gets its nonce as given.
+        A request the proxy marked with a chute pod's address is that pod's chute container:
+        its image digest, and exactly the GPUs the runtime gave it. Any other request has no
+        workload and gets the GPUs it asked for (every GPU by default).
         """
         pod_ip = request.headers.get(CHUTE_POD_IP_HEADER)
         if pod_ip is None:
-            return nonce, None
+            return None, gpu_ids
 
-        validate_quote_nonce(nonce)
-        digest = await caller_image_digest(
+        digest, pod_gpus = await caller_workload(
             pod_ip,
             self.config.cri_list_socket,
             self.config.cri_list_timeout_seconds,
         )
-        return bind_nonce(nonce, digest), Workload(image_digest=digest)
+        return Workload(image_digest=digest), pod_gpus
 
     async def attest(
         self,
@@ -90,23 +90,33 @@ class AttestationServer(WebServer):
         nonce: str = Query(..., description="Nonce to include in the quote"),
         gpu_ids: Optional[list[str]] = Query(
             None,
-            description="List of GPU IDs to use.  If not provided gets evidence for all devices.",
+            description="GPU IDs to use; every GPU when omitted. Ignored for a chute pod, "
+            "whose evidence covers exactly its own GPUs.",
         ),
     ):
         try:
-            gpu_ids = _normalize_gpu_ids(gpu_ids)
-            quote_nonce, workload = await self._quote_nonce(request, nonce)
-            quote_provider = QuoteProvider.create()
+            validate_quote_nonce(nonce)
+            workload, gpus = await self._caller(
+                request, nonce, _normalize_gpu_ids(gpu_ids)
+            )
+            # Evidence first: the quote binds the exact evidence strings returned with it.
             with NvEvidenceProvider() as nvtrust_provider:
-                quote_content = await quote_provider.get_quote(quote_nonce)
-                nvtrust_evidence = await nvtrust_provider.get_evidence(
-                    self.config.hostname, nonce, gpu_ids
+                evidence = await nvtrust_provider.get_evidence(
+                    self.config.hostname, nonce, gpus
                 )
+            quote_nonce = bind_nonce(
+                nonce,
+                workload.image_digest if workload else None,
+                evidence.gpu,
+                evidence.nvswitch,
+            )
+            quote_content = await QuoteProvider.create().get_quote(quote_nonce)
 
             encoded_quote = base64.b64encode(quote_content).decode("utf-8")
             return AttestationResponse(
                 quote=encoded_quote,
-                nvtrust_evidence=nvtrust_evidence,
+                gpu_evidence=evidence.gpu,
+                nvswitch_evidence=evidence.nvswitch,
                 workload=workload,
             )
 

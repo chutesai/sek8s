@@ -3,8 +3,9 @@
 The runtime is read through the cri-list socket: each connection is answered with one
 JSON document and takes no request, so this service asks the runtime nothing of its own. The
 document holds the ready pod sandboxes of the chutes namespace (`crictl inspectp`, which
-carries each pod's IP), the running containers (`crictl ps`) and the images
-(`crictl images`).
+carries each pod's IP), the running containers (`crictl ps`), the images
+(`crictl images`) and each running chutes container's device nodes and CDI devices
+(`container_devices`).
 
 A pod is found by the IP its request arrived from, and must carry the chute workload label.
 """
@@ -15,7 +16,8 @@ import json
 from typing import Any
 
 from sek8s.exceptions import WorkloadDigestError, WorkloadRuntimeError
-from sek8s.workload.digest import chute_image_digest
+from sek8s.workload.digest import chute_container, chute_image_digest
+from sek8s.workload.gpus import container_gpu_uuids
 
 # Well above a full node's worth of pods and containers.
 MAX_STATE_BYTES = 8 * 1024 * 1024
@@ -94,12 +96,21 @@ def pod_containers(state: dict, pod_ip: str) -> list[dict]:
         raise WorkloadRuntimeError(f"Unexpected container runtime data: {e!r}") from e
 
 
-async def caller_image_digest(pod_ip: str, socket_path: str, timeout: float) -> str:
-    """The image digest the pod at ``pod_ip`` ran for its chute container."""
+async def caller_workload(
+    pod_ip: str, socket_path: str, timeout: float
+) -> tuple[str, list[str]]:
+    """The image digest and the GPU UUIDs of the chute container of the pod at ``pod_ip``."""
     state = await read_runtime_state(socket_path, timeout)
     containers = pod_containers(state, pod_ip)
     try:
         images = state["images"]["images"]
     except (KeyError, TypeError) as e:
         raise WorkloadRuntimeError(f"Unexpected container runtime data: {e!r}") from e
-    return chute_image_digest(containers, images)
+    digest = chute_image_digest(containers, images)
+    try:
+        gpu_uuids = container_gpu_uuids(
+            chute_container(containers)["id"], state["container_devices"]
+        )
+    except (KeyError, TypeError, ValueError, OSError) as e:
+        raise WorkloadRuntimeError(f"Unreadable GPU assignment: {e!r}") from e
+    return digest, gpu_uuids

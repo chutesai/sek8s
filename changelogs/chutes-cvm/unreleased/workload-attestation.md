@@ -1,3 +1,8 @@
+### Added
+- `measurements generate` records `nvswitch_count` on every hardware entry: the NVSwitches the
+  class passes through (0 for a host without any). The API requires the switch evidence of a
+  1.6.0+ quote to cover exactly that many.
+
 ### Changed
 - **Breaking:** every PCIe root port (GPU, NVSwitch, IB) is built with `hotplug=off`, at launch
   and in offline measurement generation. The guest's DSDT carries no hotplug methods for them, so

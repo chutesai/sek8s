@@ -1,12 +1,22 @@
 import asyncio
 import json
 import uuid
+from dataclasses import dataclass
 from typing import Optional
 
 import pynvml
 from loguru import logger
 
 from sek8s.exceptions import NvTrustException
+
+
+@dataclass(frozen=True)
+class NvEvidence:
+    """GPU and NVSwitch evidence gathered with one nonce, each the JSON chutes-nvevidence
+    printed."""
+
+    gpu: str
+    nvswitch: str
 
 
 class NvEvidenceProvider:
@@ -26,10 +36,22 @@ class NvEvidenceProvider:
 
     async def get_evidence(
         self, name: str, nonce: str, gpu_ids: list[str] | None = None
-    ) -> str:
+    ) -> NvEvidence:
+        """GPU evidence for ``gpu_ids`` (every GPU when None; none when empty), and NVSwitch
+        evidence for every switch the guest has (``[]`` on a host without any)."""
+        gpu = "[]"
+        if gpu_ids != []:
+            gpu = self._filter_evidence(
+                await self._gather("gpus", name, nonce), gpu_ids
+            )
+        nvswitch = await self._gather("switches", name, nonce)
+        return NvEvidence(gpu=gpu, nvswitch=nvswitch)
+
+    async def _gather(self, command: str, name: str, nonce: str) -> str:
+        """The evidence ``chutes-nvevidence <command>`` prints."""
         try:
             result = await asyncio.create_subprocess_exec(
-                *["chutes-nvevidence", "--name", name, "--nonce", nonce],
+                *["chutes-nvevidence", command, "--name", name, "--nonce", nonce],
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd="/var/log/attestation-service",
@@ -50,20 +72,17 @@ class NvEvidenceProvider:
                 if not lines:
                     raise NvTrustException("No output from evidence command")
 
-                evidence_json = lines[-1]
-                logger.info("Successfully generated NVTrust evidence")
-
-                filtered_evidence = self._filter_evidence(evidence_json, gpu_ids)
-                return filtered_evidence
+                logger.info(f"Successfully gathered {command} evidence")
+                return lines[-1]
             else:
                 if result.stderr is None:
                     raise NvTrustException("No stderr from evidence command")
                 result_output = await result.stderr.read()
-                logger.error(f"Failed to gather GPU evidence:{result_output!r}")
+                logger.error(f"Failed to gather {command} evidence:{result_output!r}")
                 raise NvTrustException("Failed to gather evidence.")
         except Exception as e:
-            logger.error(f"Unexpected error gathering GPU evidence:{e}")
-            raise NvTrustException("Unexpected error gathering GPU evidence.")
+            logger.error(f"Unexpected error gathering {command} evidence:{e}")
+            raise NvTrustException(f"Unexpected error gathering {command} evidence.")
 
     def _filter_evidence(self, evidence: str, target_gpu_ids: Optional[list[str]]):
         filtered_evidence = evidence
@@ -75,6 +94,11 @@ class NvEvidenceProvider:
             if formatted_targets:
                 evidence_list = json.loads(evidence)
                 all_gpu_uids = self._get_gpu_ids()
+                missing = set(formatted_targets) - set(all_gpu_uids)
+                if missing:
+                    raise NvTrustException(
+                        f"Unknown GPUs: {', '.join(sorted(missing))}"
+                    )
                 if len(formatted_targets) < len(all_gpu_uids):
                     target_indices = [
                         idx

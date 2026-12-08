@@ -84,6 +84,9 @@ class PlatformMeasurements(ABC):
             "fingerprints": [fingerprint],
             "expected_gpus": list(profile.expected_gpus),
             "gpu_count": gpu_count,
+            # The switches the launch passes through: the API requires the switch evidence of a
+            # 1.6.0+ quote to cover exactly these (0 for a host without NVSwitches).
+            "nvswitch_count": len(host.attached_nvswitches),
             **measured,
         }
         self.hardware.append(entry)
