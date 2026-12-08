@@ -97,7 +97,7 @@ GUEST_CLUSTER_NETWORKS = tuple(
 # Address space chute egress may not reach (chute_egress_blocked_cidrs in the guest's
 # attestation-service role). The VM's network must lie inside it so chutes cannot reach the node.
 CHUTE_EGRESS_BLOCKED_NETWORKS = tuple(
-    ipaddress.ip_network(n)
+    ipaddress.IPv4Network(n)
     for n in (
         "10.0.0.0/8",
         "172.16.0.0/12",
@@ -168,7 +168,7 @@ class NetworkSection(BaseModel):
         vm = ipaddress.IPv4Address(self.vm_ip)
         bridge = ipaddress.IPv4Interface(self.bridge_ip)
         for name, net in (
-            ("network.vm_ip", ipaddress.ip_network(vm)),
+            ("network.vm_ip", ipaddress.IPv4Network(vm)),
             ("network.bridge_ip", bridge.network),
         ):
             for cluster in GUEST_CLUSTER_NETWORKS:
