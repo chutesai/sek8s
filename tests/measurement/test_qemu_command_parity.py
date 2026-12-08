@@ -8,6 +8,8 @@ off each root port is the right one for each purpose -- a ``vfio-pci`` for a lau
 ``pci-bar-stub`` carrying that device's BARs for the dump.
 """
 
+import golden_cases
+import pytest
 import topology_fixtures as known
 from chutes_cvm.guest import qemu
 from chutes_cvm.guest.context import MeasurementContext, PassthroughSet
@@ -170,3 +172,14 @@ def test_b300_numa_guest_keeps_flat_pci():
     assert len(root_ports) == 8
     assert all("bus=pcie.0" in a for a in root_ports)
     assert _slots(args, "pcie-root-port")[0] == "0x8"
+
+
+@pytest.mark.parametrize("name", sorted(golden_cases.CASES))
+def test_every_root_port_takes_no_hotplug(name):
+    """A launch and the dump both build root ports with hotplug=off, flat and PXB alike: the
+    DSDT then has no hotplug methods for them, which is what RTMR0 attests."""
+    snapshot = golden_cases.snapshot(name)
+    for key in ("launch_args", "measure_args"):
+        root_ports = [a for a in snapshot[key] if a.startswith("pcie-root-port")]
+        assert root_ports
+        assert all(a.split(",")[-1] == "hotplug=off" for a in root_ports)
