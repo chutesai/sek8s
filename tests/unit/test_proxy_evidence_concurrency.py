@@ -23,7 +23,7 @@ from attestation_proxy.service import (
 )
 from fastapi import FastAPI, HTTPException, Response
 
-EVIDENCE_ROUTES = ["/server/attest", "/server/nvtrust/evidence"]
+EVIDENCE_ROUTES = ["/server/attest"]
 
 
 @pytest.fixture
@@ -97,6 +97,22 @@ def _client(app, raise_app_exceptions=True):
         ),
         base_url="http://proxy",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_app", [_internal, _external])
+@pytest.mark.parametrize(
+    "route", ["/server/nvtrust/evidence", "/server/nvtrust/evidence?nonce=n"]
+)
+async def test_refused_routes_never_reach_the_socket(upstream, make_app, route):
+    """Older guests still serve these; the proxy refuses them on every guest."""
+    shared = _shared(1)
+    async with _client(make_app(shared)) as c:
+        response = await c.get(route)
+
+    assert response.status_code == 404
+    assert upstream["paths"] == []
+    assert not shared.evidence_semaphore.locked()
 
 
 @pytest.mark.asyncio
@@ -176,9 +192,7 @@ async def test_slot_is_released_when_upstream_fails(upstream):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "route", ["/server/attest", "/server/nvtrust/evidence", "/server/quote"]
-)
+@pytest.mark.parametrize("route", ["/server/attest", "/server/quote"])
 async def test_internal_port_ignores_expose_errors_query_param(upstream, route):
     """The flag used to be a handler kwarg, which FastAPI let any caller set."""
     async with _client(_internal(_shared())) as c:
@@ -205,7 +219,7 @@ async def test_external_non_validator_routes_do_not_expose(upstream, route):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "route",
-    ["/server/attest", "/server/nvtrust/evidence", "/server/quote", "/service/x/y"],
+    ["/server/attest", "/server/quote", "/service/x/y"],
 )
 async def test_external_validator_routes_expose(upstream, route):
     async with _client(_external(_shared())) as c:

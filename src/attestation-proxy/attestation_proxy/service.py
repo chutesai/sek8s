@@ -31,7 +31,10 @@ SOCKET_PATH = "/var/run/attestation/attestation.sock"
 MAX_CONSECUTIVE_FAILURES = 5
 
 # Host-service routes that fork chutes-nvevidence; everything else on the socket is cheap.
-EVIDENCE_PATHS = frozenset({"attest", "nvtrust/evidence"})
+EVIDENCE_PATHS = frozenset({"attest"})
+# Host-service routes the proxy refuses on every guest, including older images that still serve
+# them.
+REFUSED_PATHS = frozenset({"nvtrust/evidence"})
 _CHUTE_POD_IP_KEY = CHUTE_POD_IP_HEADER.lower()
 
 EXTERNAL_PORT = int(os.getenv("EXTERNAL_PORT", "8443"))
@@ -344,9 +347,12 @@ class BaseProxyServer(WebServer):
     async def proxy_to_host_service(self, path: str, request: Request):
         """Proxy a request to the host attestation service over its Unix socket.
 
-        Evidence paths wait for one of the shared evidence slots whichever route reached them.
+        Evidence paths wait for one of the shared evidence slots whichever route reached them;
+        refused paths answer 404 without reaching the socket.
         """
         upstream_path = self._upstream_path(path)
+        if upstream_path.removeprefix("/") in REFUSED_PATHS:
+            raise HTTPException(status_code=404, detail="Not found")
         if upstream_path.removeprefix("/") in EVIDENCE_PATHS:
             async with self.shared.evidence_slot():
                 return await self._forward_to_host_service(upstream_path, request)

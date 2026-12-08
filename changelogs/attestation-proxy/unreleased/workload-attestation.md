@@ -13,5 +13,10 @@
 - The internal port takes the calling pod's address from the connection only; uvicorn no longer
   trusts `X-Forwarded-For` (sek8s-common servers run with `proxy_headers=False`).
 - Upstream URLs are the fixed base followed by one normalised absolute path; a route path with
-  an empty, `.` or `..` segment answers 404. Requests for `attest` and `nvtrust/evidence` wait for
-  an evidence slot whichever route reached them.
+  an empty, `.` or `..` segment answers 404. Requests for `attest` wait for an evidence slot
+  whichever route reached them.
+
+### Removed
+- `/server/nvtrust/evidence` on both ports: the proxy answers 404 without forwarding the request,
+  including on guests whose attestation service still serves the route. It was used only by
+  chutes libraries before 0.6.0; `/server/attest` returns the GPU evidence with the quote.
