@@ -287,6 +287,9 @@
   no rule covers, in every namespace.
 
 ### Removed
+- The attestation proxy's `wait-for-attestation-socket` init container and the
+  `busybox_image_tag` variable. The proxy's startup probe (`/health`, which answers 503 until the
+  attestation socket exists) holds the pod back until the socket is bound.
 - The attestation service's `GET /quote` and `GET /tdx/quote`, which returned a bare quote;
   `/attest` returns the quote with the GPU evidence on both TDX and SEV-SNP.
 - The containerd config template no longer carries a `SeccompProfile` line; the kubelet applies
