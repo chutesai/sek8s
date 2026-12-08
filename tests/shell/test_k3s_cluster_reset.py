@@ -243,5 +243,8 @@ def test_an_entry_that_cannot_be_removed_stops_the_boot(volume, tmp_path):
 def test_pre_start_unit_resets_before_the_assets_sync_and_the_config_step():
     lines = PRE_START_UNIT.read_text().splitlines()
     reset = lines.index("ExecStartPre=/usr/local/bin/k3s-cluster-reset.sh")
+    images = lines.index("ExecStartPre=/usr/local/bin/k3s-image-store-reset.sh")
     sync = lines.index("ExecStartPre=/usr/local/bin/k3s-sync-containerd-assets.sh")
-    assert reset < sync < lines.index("ExecStart=/usr/local/bin/k3s-pre-start.sh")
+    assert (
+        reset < images < sync < lines.index("ExecStart=/usr/local/bin/k3s-pre-start.sh")
+    )

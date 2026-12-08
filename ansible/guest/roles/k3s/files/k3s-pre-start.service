@@ -10,10 +10,12 @@ Wants=config-manager.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/usr/local/bin/k3s-cluster-reset.sh
+ExecStartPre=/usr/local/bin/k3s-image-store-reset.sh
 ExecStartPre=/usr/local/bin/k3s-sync-containerd-assets.sh
 ExecStart=/usr/local/bin/k3s-pre-start.sh
 StandardOutput=journal+console
 StandardError=journal+console
-TimeoutStartSec=300
+# k3s-image-store-reset.sh hashes every image blob; a store of a few hundred GB takes minutes.
+TimeoutStartSec=900
 
 [Install]
