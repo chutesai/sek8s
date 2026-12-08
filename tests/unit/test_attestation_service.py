@@ -156,28 +156,6 @@ def test_attest_with_comma_separated_gpu_ids(attestation_client):
     )
 
 
-def test_nvtrust_endpoint_with_comma_separated_gpu_ids(attestation_client):
-    response = attestation_client.get(
-        "/nvtrust/evidence",
-        params={
-            "name": "custom-node",
-            "nonce": "123",
-            "gpu_ids": "GPU-a,GPU-b",
-        },
-    )
-
-    assert response.status_code == 200
-    assert (
-        response.json() == attestation_client.nvtrust_provider.get_evidence.return_value
-    )
-
-    attestation_client.nvtrust_provider.get_evidence.assert_awaited_once_with(
-        "custom-node",
-        "123",
-        ["GPU-a", "GPU-b"],
-    )
-
-
 POD_IP_HEADER = "X-Chute-Pod-IP"
 POD_DIGEST = "sha256:" + "c" * 64
 

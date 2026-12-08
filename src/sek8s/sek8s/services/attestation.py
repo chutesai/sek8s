@@ -60,9 +60,6 @@ class AttestationServer(WebServer):
             response_model_exclude_none=True,
         )
         self.app.add_api_route("/devices", self.get_device_info, methods=["GET"])
-        self.app.add_api_route(
-            "/nvtrust/evidence", self.get_nvtrust_evidence, methods=["GET"]
-        )
 
     async def ping(self):
         return "pong"
@@ -157,32 +154,6 @@ class AttestationServer(WebServer):
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Unexpected exception encountered getting device info.",
-            )
-
-    async def get_nvtrust_evidence(
-        self,
-        name: str = Query(
-            None, description="Name of the node to include in the evidence"
-        ),
-        nonce: str = Query(None, description="Nonce to include in the evidence"),
-        gpu_ids: Optional[list[str]] = Query(
-            None,
-            description="List of GPU IDs to use.  If not provided gets evidence for all devices.",
-        ),
-    ):
-        try:
-            gpu_ids = _normalize_gpu_ids(gpu_ids)
-            with NvEvidenceProvider() as provider:
-                evidence = await provider.get_evidence(name, nonce, gpu_ids)
-
-            return evidence
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error(f"Unexpected error gathering GPU evidence:{e}")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Unexpected error gathering GPU evidence.",
             )
 
 

@@ -301,6 +301,8 @@
   attestation socket exists) holds the pod back until the socket is bound.
 - The attestation service's `GET /quote` and `GET /tdx/quote`, which returned a bare quote;
   `/attest` returns the quote with the GPU evidence on both TDX and SEV-SNP.
+- The attestation service's `GET /nvtrust/evidence`, which returned GPU evidence alone and was
+  used only by chutes libraries before 0.6.0; `/attest` returns the GPU evidence with the quote.
 - The containerd config template no longer carries a `SeccompProfile` line; the kubelet applies
   the profile from the Pod spec.
 - The `automountServiceAccountToken` exemption for the agent in the `chutes` namespace, in the
