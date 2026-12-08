@@ -1,98 +1,172 @@
-# A per-chute cache mount must match the chute_id in the pod's launch token. Admission checks
-# path <-> token only; aegis verifies the signature at runtime, so a forged token is admitted here.
+# A per-chute cache mount must match the chute_id of a launch token that verifies under the
+# launch-token public key; cluster users' workloads need an unexpired token, and every pod's token
+# must name the image its chute container is pinned to.
 package kubernetes.admission
 
 import future.keywords.if
 import future.keywords.in
 
-# Real ES256 tokens. Signatures are irrelevant to this rule; only the claims are read.
-jwt_valid_abc := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLWFiYyIsInN1YiI6ImNmZy0xIiwiaXNzIjoiY2h1dGVzIiwiZXhwIjo5OTk5OTk5OTk5LCJpYXQiOjF9.X-GD8Uc04zMbAAFasq0eyxvj67trcEjgaZor02_wAmZbDBDabG-rPa4DE6e-rvwjq2McmsE8BavzB8vw-jCFYQ"
+# Generated with a throwaway P-256 key; only its public half is kept.
+jwt_public_key := `-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3hxTn0iFzKIY9Ajhxl1VvcbUU+kZ
+8d/QfnhAMlJsL+fCSi4Gbf75JykL5ljvfInfX9trC1hPfbHxarC+/RNaLw==
+-----END PUBLIC KEY-----
+`
 
-jwt_valid_other := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLW90aGVyIiwic3ViIjoiY2ZnLTIiLCJpc3MiOiJjaHV0ZXMiLCJleHAiOjk5OTk5OTk5OTksImlhdCI6MX0.bM6JUZqPgTcUOB2WrfksWia_1yXgJOmu3uK2oPFvvkFZh_fahhWM_IzkhDIGwnZBzwHq0f1y_Oni5glToZnPQw"
+jwt_valid_abc := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLWFiYyIsInN1YiI6ImNmZy0xIiwiaXNzIjoiY2h1dGVzIiwiaWF0IjoxLCJleHAiOjIwMDAwMDAwMDAsImltYWdlX29jaV9kaWdlc3QiOiJzaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSJ9.nofen_ghoWUJ-iEvpIv1vdbT-_12eCgIrQSBScsOMDbWYfNsemYIHo9Z_M20-7zqRkIBbuVI4aTq6QqFizewzQ"
 
-# Same claims as jwt_valid_abc but signed with a different key.
-jwt_forged_abc := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLWFiYyIsInN1YiI6ImNmZy0xIiwiaXNzIjoiY2h1dGVzIiwiZXhwIjo5OTk5OTk5OTk5LCJpYXQiOjF9.VEPJtcpt1tkUxv1K8SDRnMNwuSvxTEPiDZLPqn4vBaiMaAmsjz2Kaxq6q4a0gb9zIMDF_ZVZ5YAXFOFse1SVHg"
+jwt_valid_other := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLW90aGVyIiwic3ViIjoiY2ZnLTEiLCJpc3MiOiJjaHV0ZXMiLCJpYXQiOjEsImV4cCI6MjAwMDAwMDAwMCwiaW1hZ2Vfb2NpX2RpZ2VzdCI6InNoYTI1NjphYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIn0.4EgRWt8seZPQovM-lQrngN_GP2IQgXNQk0m5zP6mfPk6zH7ikrxrDkObKOecv9F-7y5xReNSmKWN9WoK4NtP0Q"
 
-jwt_expired_abc := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLWFiYyIsInN1YiI6ImNmZy0xIiwiaXNzIjoiY2h1dGVzIiwiZXhwIjoxLCJpYXQiOjF9.GVV1KV7e4tHLZL5Kcmn7par6HepKQmcJK6DTyO_mWB2ssSF_QS7FiLeFaJ8o3PTbCE06tBbCQD2ZIN3k0smRlQ"
+jwt_forged_abc := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLWFiYyIsInN1YiI6ImNmZy0xIiwiaXNzIjoiY2h1dGVzIiwiaWF0IjoxLCJleHAiOjIwMDAwMDAwMDAsImltYWdlX29jaV9kaWdlc3QiOiJzaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSJ9.CN52OE6v6_KMKbtpd0-aWMvBsmvsV6kQOyZ41vkwLJeLNWZsodddQbFnmOPAehDZL84xhFCsCPvHIGZMyeB3Mw"
 
-jwt_chute_pod(token, cache_path) := {
-	"operation": "CREATE",
-	"namespace": "chutes",
-	"kind": {"kind": "Pod"},
-	"userInfo": {"username": "system:serviceaccount:chutes:miner"},
-	"object": {
-		"metadata": {"labels": {"chutes/chute": "true"}},
-		"spec": {
-			"securityContext": {"runAsUser": 1000},
-			"containers": [{
-				"name": "chute",
-				"image": "registry.chutes.ai/org/chute:latest",
-				"command": ["chutes", "run", "x"],
-				"env": [{"name": "CHUTES_LAUNCH_JWT", "value": token}],
-			}],
-			"volumes": [{"name": "cache", "hostPath": {"path": cache_path}}],
-		},
-	},
+jwt_expired_abc := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLWFiYyIsInN1YiI6ImNmZy0xIiwiaXNzIjoiY2h1dGVzIiwiaWF0IjoxLCJleHAiOjEwMDAsImltYWdlX29jaV9kaWdlc3QiOiJzaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSJ9.qiFJdaOOLvdl-ZglCwebzLshGQx_IDae0VRxJ6IYXyMPJH6UILsXyD79-i5I5Qa34c6PSwanrZk9EV5sQxDqxQ"
+
+jwt_no_digest_abc := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLWFiYyIsInN1YiI6ImNmZy0xIiwiaXNzIjoiY2h1dGVzIiwiaWF0IjoxLCJleHAiOjIwMDAwMDAwMDB9.qayY6WVGwBGh8Q6XkGp0FAkjkIZeupZ2T7CiuOVffc5O9tt84k6I4owf4KwGPHJf-usoP9hfD6Pa0QrhSvk90w"
+
+jwt_wrong_iss_abc := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLWFiYyIsInN1YiI6ImNmZy0xIiwiaXNzIjoic29tZW9uZS1lbHNlIiwiaWF0IjoxLCJleHAiOjIwMDAwMDAwMDAsImltYWdlX29jaV9kaWdlc3QiOiJzaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSJ9.wEBDuY47awQ2zNKzWw_DovmNI0wSLZIPW5R0mr5dB9EuYwxqcZIrGrH8komGNyKjkHnZaIdlfhHZKMjSK4KDIg"
+
+jwt_hs256_abc := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaHV0ZV9pZCI6ImNodXRlLWFiYyIsInN1YiI6ImNmZy0xIiwiaXNzIjoiY2h1dGVzIiwiaWF0IjoxLCJleHAiOjIwMDAwMDAwMDAsImltYWdlX29jaV9kaWdlc3QiOiJzaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSJ9.5oW_Fl5j7zdPHboP8Z8eK1g1FvOCkpzyUS6X87FL8Io"
+
+jwt_now := 1700000000000000000
+
+jwt_digest_a := concat("", ["sha256:", concat("", [x | some _ in numbers.range(1, 64); x := "a"])])
+
+jwt_digest_b := concat("", ["sha256:", concat("", [x | some _ in numbers.range(1, 64); x := "b"])])
+
+jwt_spec(token, cache_path, image) := {
+	"securityContext": {"runAsUser": 1000},
+	"containers": [{
+		"name": "chute",
+		"image": image,
+		"command": ["chutes", "run", "x"],
+		"env": [{"name": "CHUTES_LAUNCH_JWT", "value": token}],
+	}],
+	"volumes": [{"name": "cache", "hostPath": {"path": cache_path}}],
 }
 
-jwt_pod_without_token(cache_path) := {
+jwt_pinned := sprintf("registry.chutes.ai/org/chute@%s", [jwt_digest_a])
+
+jwt_request(kind, object, user) := {
 	"operation": "CREATE",
 	"namespace": "chutes",
-	"kind": {"kind": "Pod"},
-	"userInfo": {"username": "system:serviceaccount:chutes:miner"},
-	"object": {
-		"metadata": {"labels": {"chutes/chute": "true"}},
-		"spec": {
-			"securityContext": {"runAsUser": 1000},
-			"containers": [{"name": "chute", "image": "registry.chutes.ai/org/chute:latest"}],
-			"volumes": [{"name": "cache", "hostPath": {"path": cache_path}}],
-		},
-	},
+	"kind": {"kind": kind},
+	"userInfo": {"username": user},
+	"object": object,
 }
+
+jwt_pod(token, cache_path, image, user) := jwt_request(
+	"Pod",
+	{"metadata": {"labels": {"chutes/chute": "true"}}, "spec": jwt_spec(token, cache_path, image)},
+	user,
+)
+
+jwt_job(token, cache_path, image) := jwt_request(
+	"Job",
+	{"spec": {"template": {"spec": jwt_spec(token, cache_path, image)}}},
+	"miner",
+)
+
+jwt_controller := "system:serviceaccount:kube-system:job-controller"
+
+jwt_input(req) := {"request": req, "launch_token_public_key": jwt_public_key}
 
 jwt_mismatch(path) := sprintf(
 	"Chutes namespace: cache hostPath '%s' does not match the chute_id in this pod's launch token",
 	[path],
 )
 
-# --- the legitimate case ---------------------------------------------------------
-
-test_allow_cache_path_matching_the_token_chute_id if {
-	not deny[jwt_mismatch("/var/snap/cache/chute-abc")] with input as {"request": jwt_chute_pod(jwt_valid_abc, "/var/snap/cache/chute-abc")}
+jwt_denials(inp) := {m |
+	some m in deny with input as inp with time.now_ns as jwt_now
+	contains(m, "launch token")
 }
 
-# --- the attack this closes: point at a co-resident chute's directory -------------
+# --- the legitimate cases -------------------------------------------------------
+
+test_allow_a_miner_job_with_a_valid_token_and_a_tagged_image if {
+	count(jwt_denials(jwt_input(jwt_job(jwt_valid_abc, "/var/snap/cache/chute-abc", "registry.chutes.ai/org/chute:1")))) == 0
+}
+
+test_allow_the_controller_pod_pinned_to_the_token_image if {
+	count(jwt_denials(jwt_input(jwt_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)))) == 0
+}
+
+test_allow_a_miner_pod_pinned_to_the_token_image if {
+	count(jwt_denials(jwt_input(jwt_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", jwt_pinned, "miner")))) == 0
+}
+
+# A controller re-creating a pod from an unchanged template after the token expired.
+test_allow_an_expired_token_on_a_controller_pod if {
+	count(jwt_denials(jwt_input(jwt_pod(jwt_expired_abc, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)))) == 0
+}
+
+# --- the cache path must be the token's chute -------------------------------------
 
 test_deny_cache_path_for_a_different_chute if {
-	deny[jwt_mismatch("/var/snap/cache/chute-victim")] with input as {"request": jwt_chute_pod(jwt_valid_abc, "/var/snap/cache/chute-victim")}
+	every user in ["miner", jwt_controller] {
+		jwt_mismatch("/var/snap/cache/chute-victim") in jwt_denials(jwt_input(jwt_pod(jwt_valid_abc, "/var/snap/cache/chute-victim", jwt_pinned, user)))
+	}
 }
 
-# Presenting a genuine token for another chute does not authorise this pod's path either --
-# the two must agree, and aegis will reject the token for the chute that is not running.
 test_deny_when_token_names_another_chute if {
-	deny[jwt_mismatch("/var/snap/cache/chute-abc")] with input as {"request": jwt_chute_pod(jwt_valid_other, "/var/snap/cache/chute-abc")}
+	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials(jwt_input(jwt_job(jwt_valid_other, "/var/snap/cache/chute-abc", "registry.chutes.ai/org/chute:1")))
 }
 
-test_deny_unparseable_token if {
-	deny[jwt_mismatch("/var/snap/cache/chute-abc")] with input as {"request": jwt_chute_pod("not-a-jwt", "/var/snap/cache/chute-abc")}
+# --- the token must verify --------------------------------------------------------
+
+test_deny_tokens_that_do_not_verify if {
+	every token in [jwt_forged_abc, jwt_wrong_iss_abc, jwt_hs256_abc, "not-a-jwt"] {
+		every req in [
+			jwt_job(token, "/var/snap/cache/chute-abc", "registry.chutes.ai/org/chute:1"),
+			jwt_pod(token, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller),
+		] {
+			jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials(jwt_input(req))
+		}
+	}
 }
 
-# Fail closed: a chute pod mounting a cache directory must say which chute it is.
+test_deny_without_the_public_key if {
+	req := jwt_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)
+	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials({"request": req})
+	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials({"request": req, "launch_token_public_key": ""})
+}
+
 test_deny_when_no_token_is_present if {
-	deny[jwt_mismatch("/var/snap/cache/chute-abc")] with input as {"request": jwt_pod_without_token("/var/snap/cache/chute-abc")}
+	spec := object.union(jwt_spec("", "/var/snap/cache/chute-abc", jwt_pinned), {"containers": [{"name": "chute", "image": jwt_pinned}]})
+	req := jwt_request("Pod", {"spec": spec}, jwt_controller)
+	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials(jwt_input(req))
 }
 
-# --- deliberately NOT enforced here -----------------------------------------------
+# --- expiry, for cluster users ----------------------------------------------------
 
-# A forged signature is admitted at this layer: the claims are consistent, so path <-> token holds.
-# aegis rejects it at runtime (require_valid_launch_jwt -> fatal_security_violation), and with no
-# execution path outside the signed entrypoint nothing runs to read the mount. If an exec path is
-# ever reintroduced, this test is the one that must flip.
-test_forged_signature_is_admitted_and_left_to_aegis if {
-	not deny[jwt_mismatch("/var/snap/cache/chute-abc")] with input as {"request": jwt_chute_pod(jwt_forged_abc, "/var/snap/cache/chute-abc")}
+test_deny_an_expired_token_from_a_cluster_user if {
+	every req in [
+		jwt_job(jwt_expired_abc, "/var/snap/cache/chute-abc", "registry.chutes.ai/org/chute:1"),
+		jwt_pod(jwt_expired_abc, "/var/snap/cache/chute-abc", jwt_pinned, "miner"),
+	] {
+		"Chutes namespace: the launch token has expired" in jwt_denials(jwt_input(req))
+	}
 }
 
-# exp is not checked: a controller re-creating a pod from an unchanged spec must not be denied.
-test_allow_expired_token_with_matching_chute_id if {
-	not deny[jwt_mismatch("/var/snap/cache/chute-abc")] with input as {"request": jwt_chute_pod(jwt_expired_abc, "/var/snap/cache/chute-abc")}
+# --- the pinned image must be the token's -----------------------------------------
+
+jwt_image_msg := "Chutes namespace: the launch token's image_oci_digest is not the chute container's pinned image"
+
+test_deny_a_pod_pinned_to_another_image if {
+	other := sprintf("registry.chutes.ai/org/chute@%s", [jwt_digest_b])
+	jwt_image_msg in jwt_denials(jwt_input(jwt_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", other, jwt_controller)))
+}
+
+test_deny_a_pod_whose_image_is_not_pinned if {
+	jwt_image_msg in jwt_denials(jwt_input(jwt_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", "registry.chutes.ai/org/chute:1", jwt_controller)))
+}
+
+test_deny_a_token_without_an_image_digest if {
+	jwt_image_msg in jwt_denials(jwt_input(jwt_pod(jwt_no_digest_abc, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)))
+}
+
+# --- pods without a per-chute cache mount are not affected -----------------------
+
+test_no_cache_mount_needs_no_token if {
+	spec := {"containers": [{"name": "chute", "image": "registry.chutes.ai/org/chute:1"}]}
+	count(jwt_denials(jwt_input(jwt_request("Pod", {"spec": spec}, jwt_controller)))) == 0
 }

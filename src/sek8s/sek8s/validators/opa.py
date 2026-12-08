@@ -23,6 +23,22 @@ class OPAValidator(ValidatorBase):
         self.opa_url = "http://localhost" if self.opa_socket else config.opa_url
         self.timeout = aiohttp.ClientTimeout(total=config.opa_timeout)
         self.session = None
+        self._launch_token_public_key = ""
+
+    def launch_token_public_key(self) -> str:
+        """The PEM that verifies chute launch tokens, or "" while it is unreadable.
+
+        Read once and kept; a missing file is retried on the next request. Policy refuses a
+        per-chute cache mount when this is empty.
+        """
+        if not self._launch_token_public_key:
+            try:
+                self._launch_token_public_key = (
+                    self.config.launch_token_public_key_path.read_text()
+                )
+            except OSError as e:
+                logger.warning("Launch token public key unavailable: %s", e)
+        return self._launch_token_public_key
 
     async def _ensure_session(self):
         """Ensure aiohttp session exists."""
@@ -58,6 +74,7 @@ class OPAValidator(ValidatorBase):
                 "request": request,
                 "allowed_registries": self.config.allowed_registries,
                 "namespace_policy": enforcement_mode,
+                "launch_token_public_key": self.launch_token_public_key(),
             }
 
             # Query OPA

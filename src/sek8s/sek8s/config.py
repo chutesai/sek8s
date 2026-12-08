@@ -220,6 +220,12 @@ class AdmissionConfig(ServerConfig):
         alias="DOCKERHUB_PUBLIC_KEY_PATH",
         description="Path to cosign public key for Docker Hub image signing enforcement",
     )
+    # From the same verified bundle: the key chute launch tokens are signed with (ES256).
+    launch_token_public_key_path: Path = Field(
+        default=Path("/run/chutes/signing-keys/launch-token.pub"),
+        alias="LAUNCH_TOKEN_PUBLIC_KEY_PATH",
+        description="Path to the public key that verifies chute launch tokens at admission",
+    )
 
     @field_validator("namespace_policies", mode="before")
     @classmethod

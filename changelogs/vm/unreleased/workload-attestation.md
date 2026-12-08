@@ -205,6 +205,13 @@
     `seLinuxOptions`, `appArmorProfile` (and its annotation), `procMount`, `hostUsers` and
     `hostAliases` are absent; `runtimeClassName` is `nvidia` if set.
   - No container created by a user sets `args`.
+- A per-chute cache mount (`/var/snap/cache/<chute_id>`) is admitted only with a launch token
+  (`CHUTES_LAUNCH_JWT` in the `chute` container) that verifies: ES256 under the new
+  `launch-token.pub` from the signing-key bundle, issuer `chutes`, `chute_id` equal to the path.
+  For a cluster user's Pod or Job the token must not have expired; for every Pod, including one a
+  controller creates, its `image_oci_digest` must be the digest the `chute` container is pinned
+  to. `fetch-signing-keys` requires `launch-token.pub`, and the admission controller passes it to
+  OPA (`LAUNCH_TOKEN_PUBLIC_KEY_PATH`).
 - Admission policy refuses `hostPort` and `hostIP` for users in every namespace.
 - Admission policy (new `nodes.rego`) lets cluster users outside the `system:` identities, such
   as the miner and validator users, change only the `chutes/validator` and `chutes/worker`
