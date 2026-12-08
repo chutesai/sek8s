@@ -11,8 +11,9 @@ SocketMode=0660
 DirectoryMode=0755
 MaxConnections=8
 # No trigger rate limit: reaching systemd's default (200 connections in 2 s) would fail the socket
-# until it is restarted. MaxConnections bounds the helpers running at once, and the attestation
-# service shares one read among concurrent requests.
+# until it is restarted. MaxConnections bounds the helpers running at once. The attestation
+# service connects once per request it serves from a pod; the attestation proxy runs those
+# requests one at a time (EVIDENCE_CONCURRENCY, default 1).
 TriggerLimitIntervalSec=0
 
 [Install]
