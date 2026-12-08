@@ -73,9 +73,9 @@ class _TagVerification:
 class ValidationContext:
     """Context passed to validation rules: config, request, and pre-extracted data.
 
-    required_key_paths is populated in _get_rules_for_context when the rule set needs it
-    (e.g. chutes namespace). Rules are generic and only read context; they are
-    not aware of namespace or rule-set identity.
+    image_keys (the cosign keys each image may be verified under) is populated in
+    _get_rules_for_context. Rules are generic and only read context; they are not aware
+    of namespace or rule-set identity.
     """
 
     config: AdmissionConfig
@@ -84,11 +84,27 @@ class ValidationContext:
     images: List[str]
     cosign_config: CosignConfig
     validator: "CosignValidator"
-    required_key_paths: Set[Path] = field(default_factory=set)
+    image_keys: Dict[str, Set[Path]] = field(default_factory=dict)
 
 
 # Rule type: async bound method (ctx) -> list of violation strings (empty if none)
 Rule = Callable[[ValidationContext], Awaitable[List[str]]]
+
+
+def _container_images(obj: Dict, field: str) -> Set[str]:
+    """Images in `field` (containers, initContainers, ...) of a Pod, a workload's template, or a
+    CronJob's job template."""
+    spec = obj.get("spec", {}) or {}
+    template = (spec.get("template") or {}).get("spec") or {}
+    job_template = ((spec.get("jobTemplate") or {}).get("spec") or {}).get(
+        "template"
+    ) or {}
+    images: Set[str] = set()
+    for pod_spec in (spec, template, job_template.get("spec") or {}):
+        images.update(
+            c.get("image", "") for c in pod_spec.get(field) or [] if c.get("image")
+        )
+    return images
 
 
 class CosignValidator(ValidatorBase):
@@ -137,8 +153,8 @@ class CosignValidator(ValidatorBase):
 
     @property
     def _default_rules(self) -> List[Rule]:
-        """Rule set for other namespaces: verify when config exists and not disabled."""
-        return [self._verify_cosign_config]
+        """Rule set for every namespace: the image's key is one it may use, and it verifies."""
+        return [self._require_ctx_key, self._verify_cosign_config]
 
     def _get_rules_for_context(self, ctx: ValidationContext) -> List[Rule]:
         """Return the rule set to run for the given validation context.
@@ -148,15 +164,39 @@ class CosignValidator(ValidatorBase):
         affect the outcome (allow/deny or which violations are found), only the
         order of messages in the denial string.
         """
+        ctx.image_keys = self._image_keys(ctx)
         rules: set = set()
         if ctx.namespace == "chutes":
-            ctx.required_key_paths.add(self.config.chutes_public_key_path)
-            ctx.required_key_paths.add(self.config.dockerhub_public_key_path)
             rules.update(self._chutes_rules)
 
         rules.update(self._default_rules)
 
         return list(rules)
+
+    def _image_keys(self, ctx: ValidationContext) -> Dict[str, Set[Path]]:
+        """The keys each image may be verified under.
+
+        In the chutes namespace the `containers` list runs the chute (chutes key); everything
+        else, init and ephemeral containers included, runs system images (system key). Every
+        other namespace runs system images only, so the chutes key is accepted nowhere else. An
+        image used both in `containers` and elsewhere in the pod may use neither key.
+        """
+        system = {self.config.system_public_key_path}
+        if ctx.namespace != "chutes":
+            return {image: system for image in ctx.images}
+        chutes = {self.config.chutes_public_key_path}
+        obj = ctx.request.get("object", {})
+        main = _container_images(obj, "containers")
+        others = _container_images(obj, "initContainers") | _container_images(
+            obj, "ephemeralContainers"
+        )
+        keys: Dict[str, Set[Path]] = {}
+        for image in ctx.images:
+            if image in main and image in others:
+                keys[image] = set()
+            else:
+                keys[image] = chutes if image in main else system
+        return keys
 
     # ------------------------------------------------------------------
     # Validate entry point
@@ -272,13 +312,7 @@ class CosignValidator(ValidatorBase):
         return violations
 
     async def _require_ctx_key(self, ctx: ValidationContext) -> List[str]:
-        """Report any image whose cosign key path is not in ctx.required_key_paths.
-        Raises if required_key_paths is empty."""
-        if not ctx.required_key_paths:
-            raise RuntimeError(
-                f"You can not use the require context key rule without providing key paths.\n"
-                f"{ctx.namespace=} {ctx.required_key_paths=} {ctx.images=}"
-            )
+        """Report any image whose configured cosign key is not one of ctx.image_keys[image]."""
         violations: List[str] = []
         seen: set = set()
         for image in ctx.images:
@@ -290,9 +324,11 @@ class CosignValidator(ValidatorBase):
             if (
                 vc
                 and vc.public_key is not None
-                and vc.public_key not in ctx.required_key_paths
+                and vc.public_key not in ctx.image_keys.get(image, set())
             ):
-                violations.append(f"Image {image} uses a different cosign key")
+                violations.append(
+                    f"Image {image} uses a cosign key not accepted for it in {ctx.namespace}"
+                )
         return violations
 
     async def _verify_cosign_config(self, ctx: ValidationContext) -> List[str]:

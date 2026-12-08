@@ -215,10 +215,11 @@ class AdmissionConfig(ServerConfig):
         alias="CHUTES_PUBLIC_KEY_PATH",
         description="Path to cosign public key for registry.chutes.ai image signing enforcement",
     )
-    dockerhub_public_key_path: Path = Field(
-        default=Path("/run/chutes/signing-keys/cosign/dockerhub.pub"),
-        alias="DOCKERHUB_PUBLIC_KEY_PATH",
-        description="Path to cosign public key for Docker Hub image signing enforcement",
+    system_public_key_path: Path = Field(
+        default=Path("/run/chutes/signing-keys/cosign/system.pub"),
+        alias="SYSTEM_PUBLIC_KEY_PATH",
+        description="Path to cosign public key for system images (Docker Hub parachutes and "
+        "the reviewed upstream images)",
     )
     # From the same verified bundle: the key chute launch tokens are signed with (ES256).
     launch_token_public_key_path: Path = Field(

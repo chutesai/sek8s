@@ -4,7 +4,7 @@
       "registry": "docker.io",
       "require_signature": true,
       "verification_method": "key",
-      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "public_key": "/run/chutes/signing-keys/cosign/system.pub",
       "rekor_url": "https://rekor.sigstore.dev",
       "signature_repository": "{{ cosign_signature_repository }}",
       "organizations": {
@@ -12,7 +12,7 @@
           "organization": "parachutes",
           "require_signature": true,
           "verification_method": "key",
-          "public_key": "/run/chutes/signing-keys/cosign/dockerhub.pub",
+          "public_key": "/run/chutes/signing-keys/cosign/system.pub",
           "rekor_url": "https://rekor.sigstore.dev"
         }
       }
@@ -21,7 +21,7 @@
       "registry": "gcr.io",
       "require_signature": true,
       "verification_method": "key",
-      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "public_key": "/run/chutes/signing-keys/cosign/system.pub",
       "rekor_url": "https://rekor.sigstore.dev",
       "signature_repository": "{{ cosign_signature_repository }}"
     },
@@ -29,7 +29,7 @@
       "registry": "registry.k8s.io",
       "require_signature": true,
       "verification_method": "key",
-      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "public_key": "/run/chutes/signing-keys/cosign/system.pub",
       "rekor_url": "https://rekor.sigstore.dev",
       "signature_repository": "{{ cosign_signature_repository }}"
     },
@@ -37,7 +37,7 @@
       "registry": "nvcr.io",
       "require_signature": true,
       "verification_method": "key",
-      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "public_key": "/run/chutes/signing-keys/cosign/system.pub",
       "rekor_url": "https://rekor.sigstore.dev",
       "signature_repository": "{{ cosign_signature_repository }}"
     },
@@ -45,7 +45,7 @@
       "registry": "quay.io",
       "require_signature": true,
       "verification_method": "key",
-      "public_key": "/run/chutes/signing-keys/cosign/chutes.pub",
+      "public_key": "/run/chutes/signing-keys/cosign/system.pub",
       "rekor_url": "https://rekor.sigstore.dev",
       "signature_repository": "{{ cosign_signature_repository }}"
     },

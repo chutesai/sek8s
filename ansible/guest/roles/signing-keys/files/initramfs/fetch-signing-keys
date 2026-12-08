@@ -141,7 +141,7 @@ done
 
 # ── Assert required keys were served ─────────────────────────────────────────
 
-for REQUIRED in "cosign/chutes.pub" "cosign/dockerhub.pub" "helm-pubkey.gpg" "launch-token.pub"; do
+for REQUIRED in "cosign/chutes.pub" "cosign/system.pub" "helm-pubkey.gpg" "launch-token.pub"; do
     [ -f "$OUTPUT_DIR/$REQUIRED" ] || \
         fail "required key missing from bundle: $REQUIRED"
 done

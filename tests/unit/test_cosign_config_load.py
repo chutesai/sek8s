@@ -91,3 +91,35 @@ def test_the_image_rule_set_loads(tmp_path):
     config = CosignConfig(cosign_registries_file=_write(tmp_path, rendered))
 
     assert "*" in [c.registry for c in config.registry_configs]
+
+
+CHUTES_KEY = Path("/run/chutes/signing-keys/cosign/chutes.pub")
+SYSTEM_KEY = Path("/run/chutes/signing-keys/cosign/system.pub")
+
+
+def test_system_images_and_chute_images_trust_separate_keys(tmp_path):
+    """System images (Docker Hub parachutes, and the reviewed upstream images looked up in the
+    signature repository) verify only under system.pub; chute images (registry.chutes.ai and
+    every other registry) only under chutes.pub, the key forge signs user images with.
+    """
+    template = (
+        Path(__file__).resolve().parents[2]
+        / "ansible/guest/roles/admission-controller/templates/cosign-registries.json.j2"
+    )
+    rendered = template.read_text().replace(
+        "{{ cosign_signature_repository }}", "registry.example/signatures"
+    )
+    config = CosignConfig(cosign_registries_file=_write(tmp_path, rendered))
+
+    for registry in ("docker.io", "gcr.io", "registry.k8s.io", "nvcr.io", "quay.io"):
+        assert (
+            config.get_verification_config(registry).public_key == SYSTEM_KEY
+        ), registry
+    assert (
+        config.get_verification_config("docker.io", "parachutes").public_key
+        == SYSTEM_KEY
+    )
+    for registry in ("registry.chutes.ai", "localhost:30500"):
+        assert (
+            config.get_verification_config(registry).public_key == CHUTES_KEY
+        ), registry

@@ -215,6 +215,15 @@
   controller creates, its `image_oci_digest` must be the digest the `chute` container is pinned
   to. `fetch-signing-keys` requires `launch-token.pub`, and the admission controller passes it to
   OPA (`LAUNCH_TOKEN_PUBLIC_KEY_PATH`).
+- System images verify under a separate key, `cosign/system.pub` from the signing-key bundle:
+  `docker.io/parachutes`, and the images of `docker.io`, `gcr.io`, `registry.k8s.io`, `nvcr.io`
+  and `quay.io` looked up in the signature repository. Chute images (`registry.chutes.ai` and
+  every other registry) keep `cosign/chutes.pub`. Admission accepts an image only under the key
+  its place calls for: in `chutes`, the `containers` list under `chutes.pub` and every other
+  container (init, ephemeral) under `system.pub`; in every other namespace, `system.pub` only.
+  `fetch-signing-keys` requires
+  `cosign/system.pub` and no longer `cosign/dockerhub.pub`; `DOCKERHUB_PUBLIC_KEY_PATH` is now
+  `SYSTEM_PUBLIC_KEY_PATH`.
 - Admission policy refuses `hostPort` and `hostIP` for users in every namespace.
 - Admission policy (new `nodes.rego`) lets cluster users outside the `system:` identities, such
   as the miner and validator users, change only the `chutes/validator` and `chutes/worker`

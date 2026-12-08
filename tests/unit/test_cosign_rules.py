@@ -19,7 +19,7 @@ from sek8s.validators.cosign import CosignValidator, ValidationContext
 # ---------------------------------------------------------------------------
 
 CHUTES_KEY = Path("/run/chutes/signing-keys/cosign/chutes.pub")
-DOCKERHUB_KEY = Path("/run/chutes/signing-keys/cosign/dockerhub.pub")
+SYSTEM_KEY = Path("/run/chutes/signing-keys/cosign/system.pub")
 UNKNOWN_KEY = Path("/run/chutes/signing-keys/cosign/unknown.pub")
 
 
@@ -30,7 +30,7 @@ def admission_config():
         allowed_registries=["docker.io", "5abc.localregistry.chutes.ai:30500"],
         enforcement_mode="enforce",
         CHUTES_PUBLIC_KEY_PATH=str(CHUTES_KEY),
-        DOCKERHUB_PUBLIC_KEY_PATH=str(DOCKERHUB_KEY),
+        SYSTEM_PUBLIC_KEY_PATH=str(SYSTEM_KEY),
     )
 
 
@@ -48,307 +48,169 @@ def _make_vc(key: Path) -> CosignVerificationConfig:
     )
 
 
-def _make_ctx(
-    validator: CosignValidator,
-    images: list,
-    namespace: str = "chutes",
-    *,
-    vc_map: dict | None = None,
-) -> ValidationContext:
-    """Build a ValidationContext with get_verification_config mocked via *vc_map*.
+CHUTE_IMAGE = "registry.chutes.ai/user/chute@sha256:" + "c" * 64
+CLEANER_IMAGE = "docker.io/parachutes/cache-cleaner@sha256:" + "d" * 64
+AGENT_IMAGE = "docker.io/parachutes/chutes-agent@sha256:" + "e" * 64
 
-    *vc_map* maps image string -> CosignVerificationConfig (or None).
-    When None is returned for an image it means no config found.
-    """
-    mock_cosign_config = MagicMock(spec=CosignConfig)
 
-    def _get_vc(registry, org="", repo=""):
-        # Reconstruct a rough key to find in vc_map
-        for image, vc in (vc_map or {}).items():
-            if registry in image or image in registry:
-                return vc
-            if org and org in image:
-                return vc
+def _pod_spec(containers=(), init=(), ephemeral=()):
+    spec = {
+        "containers": [
+            {"name": f"c{i}", "image": im} for i, im in enumerate(containers)
+        ]
+    }
+    if init:
+        spec["initContainers"] = [
+            {"name": f"i{i}", "image": im} for i, im in enumerate(init)
+        ]
+    if ephemeral:
+        spec["ephemeralContainers"] = [
+            {"name": f"e{i}", "image": im} for i, im in enumerate(ephemeral)
+        ]
+    return spec
+
+
+def _ctx(validator, namespace, kind, spec, keys):
+    """A context for a request of `kind` whose pod spec is `spec`; `keys` maps image -> the key
+    its registry rule names (None for an image no rule covers)."""
+    if kind == "Pod":
+        obj = {"spec": spec}
+    elif kind == "CronJob":
+        obj = {"spec": {"jobTemplate": {"spec": {"template": {"spec": spec}}}}}
+    else:
+        obj = {"spec": {"template": {"spec": spec}}}
+    request = {"kind": {"kind": kind}, "namespace": namespace, "object": obj}
+    cosign_config = MagicMock(spec=CosignConfig)
+
+    def _vc(registry, org="", repo=""):
+        for image, key in keys.items():
+            if image.startswith(f"{registry}/{org}/{repo}".replace("//", "/")):
+                return _make_vc(key) if key else None
         return None
 
-    mock_cosign_config.get_verification_config.side_effect = _get_vc
-
+    cosign_config.get_verification_config.side_effect = _vc
     ctx = ValidationContext(
         config=validator.config,
-        request={},
+        request=request,
         namespace=namespace,
-        images=images,
-        cosign_config=mock_cosign_config,
+        images=validator.extract_images(obj),
+        cosign_config=cosign_config,
         validator=validator,
     )
+    validator._get_rules_for_context(ctx)
     return ctx
 
 
 # ---------------------------------------------------------------------------
-# _get_rules_for_context: required_key_paths population
-# ---------------------------------------------------------------------------
-
-
-def test_get_rules_chutes_namespace_populates_both_keys(validator):
-    """_get_rules_for_context adds both chutes and dockerhub keys for chutes namespace."""
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=["docker.io/parachutes/sek8s:latest"],
-        cosign_config=MagicMock(spec=CosignConfig),
-        validator=validator,
-    )
-    validator._get_rules_for_context(ctx)
-
-    assert CHUTES_KEY in ctx.required_key_paths
-    assert DOCKERHUB_KEY in ctx.required_key_paths
-    assert len(ctx.required_key_paths) == 2
-
-
-def test_get_rules_non_chutes_namespace_leaves_key_paths_empty(validator):
-    """_get_rules_for_context does not populate required_key_paths for non-chutes namespaces."""
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="default",
-        images=["docker.io/parachutes/sek8s:latest"],
-        cosign_config=MagicMock(spec=CosignConfig),
-        validator=validator,
-    )
-    validator._get_rules_for_context(ctx)
-
-    assert ctx.required_key_paths == set()
-
-
-def test_get_rules_chutes_namespace_includes_chutes_rules(validator):
-    """_get_rules_for_context includes _require_ctx_key in the chutes rule set."""
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=[],
-        cosign_config=MagicMock(spec=CosignConfig),
-        validator=validator,
-    )
-    rules = validator._get_rules_for_context(ctx)
-    rule_names = {
-        getattr(r, "__name__", None) or getattr(r, "__func__", r).__name__
-        for r in rules
-    }
-    assert "_require_ctx_key" in rule_names
-
-
-# ---------------------------------------------------------------------------
-# _require_ctx_key: empty set guard
+# _require_ctx_key: which key each image may use
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_require_ctx_key_raises_when_key_paths_empty(validator):
-    """_require_ctx_key must raise RuntimeError when required_key_paths is empty."""
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=["docker.io/parachutes/sek8s:latest"],
-        cosign_config=MagicMock(spec=CosignConfig),
-        validator=validator,
+@pytest.mark.parametrize("kind", ["Pod", "Job", "CronJob"])
+async def test_a_chute_pod_uses_the_chutes_key_and_its_init_containers_the_system_key(
+    validator, kind
+):
+    spec = _pod_spec(containers=[CHUTE_IMAGE], init=[CLEANER_IMAGE])
+    ctx = _ctx(
+        validator,
+        "chutes",
+        kind,
+        spec,
+        {CHUTE_IMAGE: CHUTES_KEY, CLEANER_IMAGE: SYSTEM_KEY},
     )
-    # required_key_paths starts empty by default
-    with pytest.raises(RuntimeError, match="required_key_paths"):
-        await validator._require_ctx_key(ctx)
 
-
-# ---------------------------------------------------------------------------
-# _require_ctx_key: correct key accepted
-# ---------------------------------------------------------------------------
+    assert await validator._require_ctx_key(ctx) == []
 
 
 @pytest.mark.asyncio
-async def test_require_ctx_key_passes_for_chutes_key(validator):
-    """Localregistry image configured with chutes.pub is accepted."""
-    image = "5abc.localregistry.chutes.ai:30500/chutes/mymodel:latest"
-    mock_cosign = MagicMock(spec=CosignConfig)
-    mock_cosign.get_verification_config.return_value = _make_vc(CHUTES_KEY)
-
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=[image],
-        cosign_config=mock_cosign,
-        validator=validator,
+async def test_a_chute_container_under_the_system_key_is_refused(validator):
+    ctx = _ctx(
+        validator,
+        "chutes",
+        "Pod",
+        _pod_spec(containers=[AGENT_IMAGE]),
+        {AGENT_IMAGE: SYSTEM_KEY},
     )
-    ctx.required_key_paths = {CHUTES_KEY, DOCKERHUB_KEY}
 
-    violations = await validator._require_ctx_key(ctx)
-    assert violations == []
+    assert await validator._require_ctx_key(ctx) == [
+        f"Image {AGENT_IMAGE} uses a cosign key not accepted for it in chutes"
+    ]
 
 
 @pytest.mark.asyncio
-async def test_require_ctx_key_passes_for_dockerhub_key(validator):
-    """Docker Hub parachutes image configured with dockerhub.pub is accepted."""
-    image = "docker.io/parachutes/sek8s:latest"
-    mock_cosign = MagicMock(spec=CosignConfig)
-    mock_cosign.get_verification_config.return_value = _make_vc(DOCKERHUB_KEY)
-
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=[image],
-        cosign_config=mock_cosign,
-        validator=validator,
+@pytest.mark.parametrize("field", ["init", "ephemeral"])
+async def test_a_non_main_container_under_the_chutes_key_is_refused(validator, field):
+    spec = _pod_spec(containers=[CHUTE_IMAGE], **{field: [CHUTE_IMAGE + "0"]})
+    other = CHUTE_IMAGE + "0"
+    ctx = _ctx(
+        validator, "chutes", "Pod", spec, {other: CHUTES_KEY, CHUTE_IMAGE: CHUTES_KEY}
     )
-    ctx.required_key_paths = {CHUTES_KEY, DOCKERHUB_KEY}
 
-    violations = await validator._require_ctx_key(ctx)
-    assert violations == []
-
-
-# ---------------------------------------------------------------------------
-# _require_ctx_key: wrong key rejected
-# ---------------------------------------------------------------------------
+    assert await validator._require_ctx_key(ctx) == [
+        f"Image {other} uses a cosign key not accepted for it in chutes"
+    ]
 
 
 @pytest.mark.asyncio
-async def test_require_ctx_key_rejects_unknown_key(validator):
-    """An image configured with an unrecognised key is rejected."""
-    image = "docker.io/parachutes/sek8s:latest"
-    mock_cosign = MagicMock(spec=CosignConfig)
-    mock_cosign.get_verification_config.return_value = _make_vc(UNKNOWN_KEY)
+async def test_an_image_used_as_main_and_init_container_is_refused(validator):
+    spec = _pod_spec(containers=[CHUTE_IMAGE], init=[CHUTE_IMAGE])
+    ctx = _ctx(validator, "chutes", "Pod", spec, {CHUTE_IMAGE: CHUTES_KEY})
 
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=[image],
-        cosign_config=mock_cosign,
-        validator=validator,
-    )
-    ctx.required_key_paths = {CHUTES_KEY, DOCKERHUB_KEY}
-
-    violations = await validator._require_ctx_key(ctx)
-    assert len(violations) == 1
-    assert "different cosign key" in violations[0]
-    assert image in violations[0]
+    assert len(await validator._require_ctx_key(ctx)) == 1
 
 
 @pytest.mark.asyncio
-async def test_require_ctx_key_rejects_localregistry_with_dockerhub_key(validator):
-    """Cross-key: localregistry image configured with dockerhub key is rejected."""
-    image = "5abc.localregistry.chutes.ai:30500/chutes/mymodel:latest"
-    mock_cosign = MagicMock(spec=CosignConfig)
-    # Registry config incorrectly points localregistry at the dockerhub key
-    mock_cosign.get_verification_config.return_value = _make_vc(DOCKERHUB_KEY)
-
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=[image],
-        cosign_config=mock_cosign,
-        validator=validator,
+@pytest.mark.parametrize(
+    "namespace", ["chutes-system", "attestation-system", "kube-system", "default"]
+)
+async def test_other_namespaces_accept_only_the_system_key(validator, namespace):
+    spec = _pod_spec(containers=[AGENT_IMAGE, CHUTE_IMAGE])
+    ctx = _ctx(
+        validator,
+        namespace,
+        "Pod",
+        spec,
+        {AGENT_IMAGE: SYSTEM_KEY, CHUTE_IMAGE: CHUTES_KEY},
     )
-    ctx.required_key_paths = {CHUTES_KEY, DOCKERHUB_KEY}
 
-    # Passes the membership check (DOCKERHUB_KEY is in the set)
-    # This test verifies the set-membership behaviour: both keys are trusted,
-    # so a localregistry image using the dockerhub key is NOT rejected at this
-    # layer — the registry config (cosign-registries.json) enforces which key
-    # each registry must actually use via cosign verify at signing time.
-    # _require_ctx_key only ensures the key is one of the two known trusted keys.
-    violations = await validator._require_ctx_key(ctx)
-    assert violations == []
+    assert await validator._require_ctx_key(ctx) == [
+        f"Image {CHUTE_IMAGE} uses a cosign key not accepted for it in {namespace}"
+    ]
 
 
 @pytest.mark.asyncio
-async def test_require_ctx_key_rejects_parachutes_with_chutes_key(validator):
-    """Cross-key: parachutes image configured with chutes key is still accepted by
-    _require_ctx_key (both are trusted); cosign verify enforces correct signing."""
-    image = "docker.io/parachutes/sek8s:latest"
-    mock_cosign = MagicMock(spec=CosignConfig)
-    # Registry config incorrectly points parachutes at the chutes key
-    mock_cosign.get_verification_config.return_value = _make_vc(CHUTES_KEY)
-
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=[image],
-        cosign_config=mock_cosign,
-        validator=validator,
+@pytest.mark.parametrize("namespace", ["chutes", "chutes-system"])
+async def test_an_unknown_key_is_refused_everywhere(validator, namespace):
+    ctx = _ctx(
+        validator,
+        namespace,
+        "Pod",
+        _pod_spec(containers=[CHUTE_IMAGE]),
+        {CHUTE_IMAGE: UNKNOWN_KEY},
     )
-    ctx.required_key_paths = {CHUTES_KEY, DOCKERHUB_KEY}
 
-    # Both keys are trusted at this layer; set membership passes
-    violations = await validator._require_ctx_key(ctx)
-    assert violations == []
+    assert len(await validator._require_ctx_key(ctx)) == 1
 
 
 @pytest.mark.asyncio
-async def test_require_ctx_key_rejects_image_with_completely_unknown_key(validator):
-    """An image with a key outside the trusted set is always rejected."""
-    image = "docker.io/someorg/someimage:latest"
-    mock_cosign = MagicMock(spec=CosignConfig)
-    mock_cosign.get_verification_config.return_value = _make_vc(UNKNOWN_KEY)
-
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=[image],
-        cosign_config=mock_cosign,
-        validator=validator,
+async def test_an_image_no_rule_covers_is_left_to_signature_verification(validator):
+    ctx = _ctx(
+        validator,
+        "chutes",
+        "Pod",
+        _pod_spec(containers=[CHUTE_IMAGE]),
+        {CHUTE_IMAGE: None},
     )
-    ctx.required_key_paths = {CHUTES_KEY, DOCKERHUB_KEY}
 
-    violations = await validator._require_ctx_key(ctx)
-    assert len(violations) == 1
-    assert "different cosign key" in violations[0]
+    assert await validator._require_ctx_key(ctx) == []
 
 
-@pytest.mark.asyncio
-async def test_require_ctx_key_skips_images_with_no_config(validator):
-    """Images with no verification config produce no violation."""
-    image = "docker.io/someorg/unconfigured:latest"
-    mock_cosign = MagicMock(spec=CosignConfig)
-    mock_cosign.get_verification_config.return_value = None
+@pytest.mark.parametrize("namespace", ["chutes", "chutes-system"])
+def test_the_key_rule_runs_in_every_namespace(validator, namespace):
+    ctx = _ctx(validator, namespace, "Pod", _pod_spec(containers=[CHUTE_IMAGE]), {})
 
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=[image],
-        cosign_config=mock_cosign,
-        validator=validator,
-    )
-    ctx.required_key_paths = {CHUTES_KEY, DOCKERHUB_KEY}
-
-    violations = await validator._require_ctx_key(ctx)
-    assert violations == []
-
-
-@pytest.mark.asyncio
-async def test_require_ctx_key_deduplicates_images(validator):
-    """Duplicate images in the list only produce one violation each."""
-    image = "docker.io/parachutes/sek8s:latest"
-    mock_cosign = MagicMock(spec=CosignConfig)
-    mock_cosign.get_verification_config.return_value = _make_vc(UNKNOWN_KEY)
-
-    ctx = ValidationContext(
-        config=validator.config,
-        request={},
-        namespace="chutes",
-        images=[image, image, image],
-        cosign_config=mock_cosign,
-        validator=validator,
-    )
-    ctx.required_key_paths = {CHUTES_KEY, DOCKERHUB_KEY}
-
-    violations = await validator._require_ctx_key(ctx)
-    assert len(violations) == 1
+    assert validator._require_ctx_key in validator._get_rules_for_context(ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -362,20 +224,20 @@ def test_admission_config_default_key_paths():
     assert cfg.chutes_public_key_path == Path(
         "/run/chutes/signing-keys/cosign/chutes.pub"
     )
-    assert cfg.dockerhub_public_key_path == Path(
-        "/run/chutes/signing-keys/cosign/dockerhub.pub"
+    assert cfg.system_public_key_path == Path(
+        "/run/chutes/signing-keys/cosign/system.pub"
     )
 
 
 def test_admission_config_key_paths_override():
-    """CHUTES_PUBLIC_KEY_PATH and DOCKERHUB_PUBLIC_KEY_PATH env aliases are respected."""
+    """CHUTES_PUBLIC_KEY_PATH and SYSTEM_PUBLIC_KEY_PATH env aliases are respected."""
     cfg = AdmissionConfig(
         opa_url="http://localhost:8181",
         CHUTES_PUBLIC_KEY_PATH="/tmp/my-chutes.pub",
-        DOCKERHUB_PUBLIC_KEY_PATH="/tmp/my-dockerhub.pub",
+        SYSTEM_PUBLIC_KEY_PATH="/tmp/my-system.pub",
     )
     assert cfg.chutes_public_key_path == Path("/tmp/my-chutes.pub")
-    assert cfg.dockerhub_public_key_path == Path("/tmp/my-dockerhub.pub")
+    assert cfg.system_public_key_path == Path("/tmp/my-system.pub")
 
 
 @pytest.mark.asyncio

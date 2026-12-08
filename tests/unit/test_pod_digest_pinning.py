@@ -78,8 +78,13 @@ def _cosign_config(tmp_path: Path, **kwargs) -> CosignConfig:
 
 @pytest.fixture
 def controller(tmp_path):
+    # The test key stands in for the system key: these requests are outside `chutes`.
     controller = AdmissionController(
-        AdmissionConfig(OPA_URL="http://localhost:8181", ENFORCEMENT_MODE="enforce")
+        AdmissionConfig(
+            OPA_URL="http://localhost:8181",
+            ENFORCEMENT_MODE="enforce",
+            SYSTEM_PUBLIC_KEY_PATH=str(tmp_path / "cosign.pub"),
+        )
     )
     validator = controller._cosign_validator
     validator.cosign_config = _cosign_config(tmp_path)
