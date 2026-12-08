@@ -68,10 +68,12 @@
   written again. A kept entry that is a symbolic link, or of the wrong type, stops the boot.
 - New `k3s-image-store-reset.sh` runs in `k3s-pre-start.service` after `k3s-cluster-reset.sh`.
   It starts k3s's bundled containerd on its own, with a private socket, and removes every image
-  content blob whose sha256 does not match its name, every container record and every unpacked
-  layer (snapshot), then removes the overlayfs snapshotter directory. containerd unpacks each
-  image again from its local content the first time a container uses it. Any failure keeps k3s
-  from starting. `k3s-pre-start.service` `TimeoutStartSec` 300 → 900.
+  content blob whose sha256 does not match its name, anything in the blob directory that is not a
+  regular file, every image record named for a digest (`repo@sha256:X`) that points at other
+  content, every container record and every unpacked layer (snapshot), then removes the
+  overlayfs snapshotter directory. containerd unpacks each image again from its local content
+  the first time a container uses it. An image store or blob directory reached through a
+  symbolic link, or any failure, keeps k3s from starting. `k3s-pre-start.service` `TimeoutStartSec` 300 → 900.
 - Chutes chart 0.4.0 → 0.5.0 (validator user bindings; the miner user's Secret access moves to
   its own `miner-secrets` role; namespace layout below).
 - The Chutes chart is installed into `chutes-system`, which holds its release, its system

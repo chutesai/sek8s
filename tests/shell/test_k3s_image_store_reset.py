@@ -1,9 +1,11 @@
 """k3s-image-store-reset.sh: before k3s starts, the image store keeps only content whose sha256
-matches its name, and loses every container record and unpacked layer.
+matches its name and image records that point at the digest they are named for, and loses every
+container record and unpacked layer. A store reached through a symlink is refused.
 
 The script runs as a copy with its fixed paths under tmp_path. A stub k3s "extracts" a bundle whose
 containerd idles and whose ctr acts on state files: one container id per line in containers, one
-"<key> <parent>" per line in snapshots. Each ctr call is recorded.
+"<key> <parent>" per line in snapshots, one "<name> <target digest>" per line in images. Each ctr
+call is recorded.
 """
 
 import hashlib
@@ -20,6 +22,11 @@ echo "$*" >> "$STATE/calls"
 case "$1 $2" in
   "version ") [ -e "$STATE/down" ] && exit 1; exit 0 ;;
   "content rm") exit 0 ;;
+  "images ls")
+    echo "REF TYPE DIGEST SIZE PLATFORMS LABELS"
+    awk '{ print $1, "application/vnd.oci.image.index.v1+json", $2, "1 MiB", "linux/amd64", "-" }' \
+      "$STATE/images" ;;
+  "images rm") grep -v "^$3 " "$STATE/images" > "$STATE/images.new"; mv "$STATE/images.new" "$STATE/images" ;;
   "containers ls") cat "$STATE/containers" ;;
   "containers rm") sed -i "/^$3\$/d" "$STATE/containers" ;;
   "snapshots ls")
@@ -63,6 +70,7 @@ def store(shell):
     state.mkdir()
     (state / "containers").write_text("")
     (state / "snapshots").write_text("")
+    (state / "images").write_text("")
     data = shell.tmp / "data"
 
     ctr_source = shell.tmp / "ctr-stub"
@@ -99,7 +107,7 @@ def store(shell):
             if (state / "calls").exists()
             else []
         )
-        changes = ("content rm", "containers rm", "snapshots rm")
+        changes = ("content rm", "images rm", "containers rm", "snapshots rm")
         return result, [c for c in calls if c.startswith(changes)]
 
     _run.root, _run.blobs, _run.state = root, blobs, state
@@ -142,8 +150,8 @@ def test_every_container_record_and_snapshot_is_removed_children_first(store):
     assert removed.index("other") < removed.index("base")
     assert not store.snapshotter.exists()
     assert (
-        "Removed 0 mismatched blob(s), 2 container record(s) and 4 snapshot(s)"
-        in result.stdout
+        "Removed 0 mismatched blob(s), 0 mismatched image record(s), 2 container record(s)"
+        " and 4 snapshot(s)" in result.stdout
     )
 
 
@@ -166,3 +174,50 @@ def test_a_containerd_that_fails_to_start_stops_k3s(store):
     assert "containerd exited" in result.stdout
     assert calls == []
     assert store.snapshotter.exists()
+
+
+def test_a_blob_entry_that_is_not_a_regular_file_is_removed_without_following_it(store):
+    good = _blob(store.blobs, b"manifest")
+    linked = hashlib.sha256(b"pinned manifest").hexdigest()
+    (store.blobs / linked).symlink_to(store.blobs / good)
+    (store.blobs / "nested").mkdir()
+
+    result, calls = store()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"content rm sha256:{linked}" in calls
+    assert not (store.blobs / linked).is_symlink()
+    assert not (store.blobs / "nested").exists()
+    assert (store.blobs / good).read_bytes() == b"manifest"
+    assert f"content rm sha256:{good}" not in calls
+
+
+@pytest.mark.parametrize("redirected", ["root", "blobs"])
+def test_a_store_reached_through_a_symlink_stops_k3s(store, redirected):
+    path = store.root if redirected == "root" else store.blobs
+    real = path.with_name(path.name + ".real")
+    path.rename(real)
+    path.symlink_to(real)
+
+    result, calls = store()
+
+    assert result.returncode == 1
+    assert "is reached through a symlink" in result.stdout
+    assert calls == []
+
+
+def test_an_image_record_named_for_a_digest_must_point_at_it(store):
+    pinned, other = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    (store.state / "images").write_text(
+        f"registry.example/app@{pinned} {pinned}\n"
+        f"registry.example/forged@{pinned} {other}\n"
+        f"registry.example/app:1.0 {other}\n"
+    )
+
+    result, calls = store()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [c for c in calls if c.startswith("images rm")] == [
+        f"images rm registry.example/forged@{pinned}"
+    ]
+    assert "1 mismatched image record(s)" in result.stdout

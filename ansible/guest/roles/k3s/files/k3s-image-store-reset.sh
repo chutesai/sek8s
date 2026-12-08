@@ -5,10 +5,13 @@
 # The image store (agent/containerd) is on the storage volume, which outlives the VM image. Its
 # compressed content is addressed by digest and can be checked; the unpacked layers (snapshots)
 # cannot. So before k3s starts, this:
-#   1. runs k3s's own containerd, standalone, on the image store with a private socket;
-#   2. removes every content blob whose sha256 does not match its name;
-#   3. removes every container record (all stale after k3s-cluster-reset.sh) and every snapshot;
-#   4. stops it, and removes the overlayfs snapshotter's directory, which nothing refers to now.
+#   1. refuses an image store reached through a symlink, and runs k3s's own containerd,
+#      standalone, on it with a private socket;
+#   2. removes every content blob whose sha256 does not match its name, and anything in the blob
+#      directory that is not a regular file;
+#   3. removes every image record named for a digest (repo@sha256:X) that points elsewhere;
+#   4. removes every container record (all stale after k3s-cluster-reset.sh) and every snapshot;
+#   5. stops it, and removes the overlayfs snapshotter's directory, which nothing refers to now.
 # Runs after k3s-cluster-reset.sh, before k3s. containerd's CRI unpacks each image again from its
 # verified content the first time a container uses it; nothing is downloaded again.
 #
@@ -33,6 +36,14 @@ fail() {
     log "ERROR: $1"
     exit 1
 }
+
+# The store is on the storage volume: a symlink anywhere along its path or its blob directory would
+# have the checks below run on other files than the ones k3s reads.
+for path in "$ROOT" "$BLOBS"; do
+    if [[ -e "$path" || -L "$path" ]] && [[ "$(realpath -e "$path" 2>/dev/null)" != "$path" ]]; then
+        fail "$path is reached through a symlink"
+    fi
+done
 
 if [[ ! -f "$ROOT/io.containerd.metadata.v1.bolt/meta.db" ]]; then
     log "No image store yet; nothing to reset"
@@ -75,9 +86,19 @@ for _ in $(seq 1 60); do
 done
 ctr version >/dev/null 2>&1 || fail "containerd did not come up"
 
-# 1. Content: each blob is named by its sha256.
+# 1. Content: each blob is a regular file named by its sha256. Anything else there (a symlink, a
+# directory) is never hashed, so it is removed unchecked: through containerd when it is a content
+# entry, then from the directory itself, without following it.
 bad=0
 if [[ -d "$BLOBS" ]]; then
+    while IFS= read -r -d '' path; do
+        name="${path##*/}"
+        log "content entry $name is not a regular file; removing it"
+        ctr content rm "sha256:$name" >/dev/null 2>&1 || true
+        rm -rf --one-file-system -- "$path"
+        [[ ! -e "$path" && ! -L "$path" ]] || fail "could not remove content entry $name"
+        bad=$((bad + 1))
+    done < <(find "$BLOBS" -mindepth 1 -maxdepth 1 ! -type f -print0)
     while read -r actual path; do
         expected="${path##*/}"
         if [[ "$actual" != "$expected" ]]; then
@@ -88,7 +109,17 @@ if [[ -d "$BLOBS" ]]; then
     done < <(find "$BLOBS" -maxdepth 1 -type f -print0 | xargs -0 -r -P "$(nproc)" -n 16 sha256sum)
 fi
 
-# 2. Container records.
+# 2. Image records: one named for a digest (repo@sha256:X) must point at X. Content is checked
+# against its name, but a pull by that name would be served by the record's target, whatever it is.
+records=0
+while read -r name target; do
+    [[ "$name" == *@sha256:* && "$target" != "${name##*@}" ]] || continue
+    log "image record $name points at $target; removing it"
+    ctr images rm "$name" >/dev/null || fail "could not remove image record $name"
+    records=$((records + 1))
+done < <(ctr images ls | awk 'NR > 1 { print $1, $3 }')
+
+# 3. Container records.
 containers=0
 while read -r id; do
     [[ -n "$id" ]] || continue
@@ -96,7 +127,7 @@ while read -r id; do
     containers=$((containers + 1))
 done < <(ctr containers ls -q)
 
-# 3. Snapshots, children before parents: remove every snapshot no other one names as its parent,
+# 4. Snapshots, children before parents: remove every snapshot no other one names as its parent,
 # until none are left.
 removed=0
 while :; do
@@ -121,4 +152,5 @@ trap - EXIT
 rm -rf --one-file-system "$SNAPSHOTTER"
 [[ ! -e "$SNAPSHOTTER" ]] || fail "could not remove $SNAPSHOTTER"
 rm -rf "$RUN"
-log "Removed $bad mismatched blob(s), $containers container record(s) and $removed snapshot(s)"
+log "Removed $bad mismatched blob(s), $records mismatched image record(s), $containers container \
+record(s) and $removed snapshot(s)"
