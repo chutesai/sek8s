@@ -235,29 +235,7 @@ def test_attest_for_a_pod_leaves_the_gpu_evidence_nonce_as_given(
     )
 
 
-@pytest.mark.parametrize("route", ["/quote", "/tdx/quote"])
-def test_quote_for_a_pod_binds_its_image_digest(attestation_client, pod_digest, route):
-    nonce = "a" * 64
-    response = attestation_client.get(
-        route, params={"nonce": nonce}, headers={POD_IP_HEADER: "10.42.0.20"}
-    )
-
-    assert response.status_code == 200
-    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(_bound(nonce))
-
-
-@pytest.mark.parametrize("route", ["/quote", "/tdx/quote"])
-def test_quote_without_a_chute_pod_address_uses_the_nonce_as_given(
-    attestation_client, pod_digest, route
-):
-    nonce = "a" * 64
-    response = attestation_client.get(route, params={"nonce": nonce})
-
-    assert response.status_code == 200
-    attestation_client.tdx_provider.get_quote.assert_awaited_once_with(nonce)
-
-
-@pytest.mark.parametrize("route", ["/attest", "/quote", "/tdx/quote"])
+@pytest.mark.parametrize("route", ["/attest"])
 def test_pod_without_a_chute_workload_gets_no_quote(
     attestation_client, pod_digest, route
 ):
@@ -270,7 +248,7 @@ def test_pod_without_a_chute_workload_gets_no_quote(
     attestation_client.tdx_provider.get_quote.assert_not_awaited()
 
 
-@pytest.mark.parametrize("route", ["/attest", "/quote", "/tdx/quote"])
+@pytest.mark.parametrize("route", ["/attest"])
 def test_unreadable_runtime_gets_a_pod_no_quote(attestation_client, pod_digest, route):
     pod_digest.side_effect = WorkloadRuntimeError("Could not read the runtime")
     response = attestation_client.get(
@@ -281,7 +259,7 @@ def test_unreadable_runtime_gets_a_pod_no_quote(attestation_client, pod_digest, 
     attestation_client.tdx_provider.get_quote.assert_not_awaited()
 
 
-@pytest.mark.parametrize("route", ["/attest", "/quote", "/tdx/quote"])
+@pytest.mark.parametrize("route", ["/attest"])
 def test_pod_request_with_an_invalid_nonce_is_refused_before_the_lookup(
     attestation_client, pod_digest, route
 ):

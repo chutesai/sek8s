@@ -20,7 +20,7 @@
   from, the first 32 bytes of the report data are `sha256(nonce ‖ digest)` over raw bytes,
   where `nonce` is the caller's 32-byte value and `digest` is the 32 bytes of the registry
   digest of the pod's `chute` container. `/attest` returns that digest as
-  `workload.image_digest`; `/quote` and `/tdx/quote` bind it the same way. The digest is the
+  `workload.image_digest`. The digest is the
   one the pod's image reference is pinned to, used only when the container runtime holds it
   for the image ID the container runs. A pod with no running `chute` container gets no
   quote. GPU evidence and requests from the proxy's external port are unchanged.
@@ -29,7 +29,8 @@
   sandboxes of the `chutes` namespace, running containers and images, from
   `cri-list-helper`. The helper takes no input and runs as the new
   `cri-list` account (uid 10154) under the `sek8s.cri-list` AppArmor profile;
-  the profile and `/etc/cri-list` are measured.
+  the profile and `/etc/cri-list` are measured. At most 8 helpers run at once and the socket has
+  no trigger rate limit (`TriggerLimitIntervalSec=0`).
 - The mutating admission webhook sets `allowPrivilegeEscalation: false` and drops all
   capabilities on every container and init container of a new Pod in the `chutes` namespace,
   keeping capabilities the spec adds. The admission policy requires both on Pod creation.
@@ -286,6 +287,8 @@
   no rule covers, in every namespace.
 
 ### Removed
+- The attestation service's `GET /quote` and `GET /tdx/quote`, which returned a bare quote;
+  `/attest` returns the quote with the GPU evidence on both TDX and SEV-SNP.
 - The containerd config template no longer carries a `SeccompProfile` line; the kubelet applies
   the profile from the Pod spec.
 - The `automountServiceAccountToken` exemption for the agent in the `chutes` namespace, in the

@@ -60,12 +60,6 @@ class AttestationServer(WebServer):
             response_model_exclude_none=True,
         )
         self.app.add_api_route("/devices", self.get_device_info, methods=["GET"])
-        # Aliases onto one handler, not two formats: both return the same unqualified
-        # base64 blob. /tdx/quote predates AMD support and its name is now a misnomer on
-        # an SEV-SNP guest, but the proxy wildcards /server/{path} so it is externally
-        # reachable and no caller can be ruled out. /quote is the name to prefer.
-        self.app.add_api_route("/tdx/quote", self.get_quote, methods=["GET"])
-        self.app.add_api_route("/quote", self.get_quote, methods=["GET"])
         self.app.add_api_route(
             "/nvtrust/evidence", self.get_nvtrust_evidence, methods=["GET"]
         )
@@ -163,43 +157,6 @@ class AttestationServer(WebServer):
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Unexpected exception encountered getting device info.",
-            )
-
-    async def get_quote(
-        self,
-        request: Request,
-        nonce: str = Query(..., description="Nonce to include in the quote"),
-    ):
-        """A nonce-bound quote as bare base64, with no indication of which TEE made it.
-
-        As with /attest's ``quote``, the blob is unqualified: a TDX quote and an SEV-SNP
-        report are told apart by their bytes.
-
-        Intended for periodic health checks. Note what that can mean per platform: a TDX
-        runtime quote carries RTMR3 and so can show drift since boot, whereas SEV-SNP has
-        no runtime register -- its report repeats the launch measurement byte for byte, so
-        polling it proves liveness, key possession and freshness, but NOT that nothing
-        inside the guest changed.
-        """
-        try:
-            quote_nonce, _ = await self._quote_nonce(request, nonce)
-            provider = QuoteProvider.create()
-            quote_content = await provider.get_quote(quote_nonce)
-
-            return base64.b64encode(quote_content).decode("utf-8")
-        except HTTPException:
-            raise
-        except NonceError as e:
-            logger.warning(f"Rejected quote request with invalid nonce: {e}")
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-        except WorkloadDigestError as e:
-            logger.warning(f"Rejected quote request from a pod: {e}")
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
-        except Exception as e:
-            logger.error(f"Unexpected error generating attestation evidence:{e}")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Unexpected error generating attestation evidence.",
             )
 
     async def get_nvtrust_evidence(
