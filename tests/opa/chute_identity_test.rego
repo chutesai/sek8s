@@ -227,7 +227,26 @@ ci_shape_cases := [
 	{"spec": ci_with({"hostUsers": false}), "fragment": "pod spec sets hostUsers"},
 	{"spec": ci_with({"hostAliases": [{"ip": "10.0.0.1", "hostnames": ["api.chutes.ai"]}]}), "fragment": "pod spec sets hostAliases"},
 	{"spec": ci_with({"runtimeClassName": "runc"}), "fragment": "runtimeClassName is 'runc'"},
+	{"spec": ci_with({"priorityClassName": "system-node-critical"}), "fragment": "pod spec sets priorityClassName"},
+	{"spec": ci_with({"dnsConfig": {"nameservers": ["203.0.113.53"]}}), "fragment": "pod spec sets dnsConfig"},
+	{"spec": ci_with({"dnsPolicy": "None"}), "fragment": "dnsPolicy is 'None'"},
+	{"spec": ci_with({"dnsPolicy": "Default"}), "fragment": "dnsPolicy is 'Default'"},
+	{"spec": ci_with({"tolerations": [{"operator": "Exists"}]}), "fragment": "toleration '' is set"},
+	{"spec": ci_with({"tolerations": [{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}]}), "fragment": "toleration 'nvidia.com/gpu' is set"},
+	{"spec": ci_with({"tolerations": [{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoSchedule"}]}), "fragment": "toleration 'node.kubernetes.io/not-ready' is set"},
 ]
+
+# What the API server adds or defaults before admission is accepted.
+test_admission_defaults_are_admitted if {
+	spec := ci_with({
+		"dnsPolicy": "ClusterFirst",
+		"tolerations": [
+			{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 300},
+			{"key": "node.kubernetes.io/unreachable", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 300},
+		],
+	})
+	count(ci_denies(ci_pod(spec, ci_labels, "chute-dep-1-x", "system:serviceaccount:kube-system:job-controller"))) == 0
+}
 
 test_each_shape_departure_is_denied_on_a_job if {
 	every case in ci_shape_cases {

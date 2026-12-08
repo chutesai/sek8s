@@ -85,7 +85,7 @@ chute_changed_identity_labels contains key if {
 	input.request.operation == "UPDATE"
 	new := chute_pod_labels(input.request.object)
 	old := chute_pod_labels(input.request.oldObject)
-	some key in {k | some k, _ in new} | {k | some k, _ in old}
+	some key in ({k | some k, _ in new} | {k | some k, _ in old})
 	startswith(key, "chutes/")
 	object.get(new, key, null) != object.get(old, key, null)
 }
@@ -230,9 +230,32 @@ chute_shape_violation contains sprintf("container '%s' securityContext.%s is set
 	object.get(container, ["securityContext", field], null) != null
 }
 
+# priorityClassName could let a chute preempt the guest's own pods; dnsConfig could point its name
+# lookups at another resolver. nodeName stays allowed: the miner sets it, and the guest's cluster
+# has one node, so another name only leaves the pod pending. An unset fsGroup is allowed: it does
+# not apply to the hostPath cache mounts, and a set one must be chute_gid (above).
 chute_shape_violation contains sprintf("pod spec sets %s", [field]) if {
-	some field in ["hostUsers", "hostAliases"]
+	some field in ["hostUsers", "hostAliases", "priorityClassName", "dnsConfig"]
 	object.get(chute_workload_spec, field, null) != null
+}
+
+# The API server defaults dnsPolicy to ClusterFirst before admission.
+chute_shape_violation contains sprintf("dnsPolicy is '%s'", [policy]) if {
+	policy := object.get(chute_workload_spec, "dnsPolicy", "ClusterFirst")
+	policy != "ClusterFirst"
+}
+
+# Pod admission (DefaultTolerationSeconds) adds these two to every pod before this webhook runs;
+# no other toleration is accepted.
+chute_default_toleration(toleration) if {
+	toleration.key in {"node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable"}
+	object.get(toleration, "operator", "Equal") == "Exists"
+	toleration.effect == "NoExecute"
+}
+
+chute_shape_violation contains sprintf("toleration '%s' is set", [object.get(toleration, "key", "")]) if {
+	some toleration in object.get(chute_workload_spec, "tolerations", [])
+	not chute_default_toleration(toleration)
 }
 
 chute_shape_violation contains sprintf("runtimeClassName is '%s'", [runtime]) if {

@@ -201,9 +201,11 @@
     `subPath`/`subPathExpr`; the `chute` container mounts only at `/cache`, `/tmp` and
     `/dev/shm`, and `cache-init` only at `/cache`. Every container runs as uid 1000 (pod
     `runAsUser` and any container override), the pod sets `runAsGroup: 1000`, and group IDs are
-    1000; `sysctls`,
-    `seLinuxOptions`, `appArmorProfile` (and its annotation), `procMount`, `hostUsers` and
-    `hostAliases` are absent; `runtimeClassName` is `nvidia` if set.
+    1000; `sysctls`, `seLinuxOptions`, `appArmorProfile` (and its annotation), `procMount`,
+    `hostUsers`, `hostAliases`, `priorityClassName` and `dnsConfig` are absent; `dnsPolicy` is
+    `ClusterFirst`; the only tolerations are the `node.kubernetes.io/not-ready` and
+    `node.kubernetes.io/unreachable` NoExecute ones pod admission adds; `runtimeClassName` is
+    `nvidia` if set.
   - No container created by a user sets `args`.
 - A per-chute cache mount (`/var/snap/cache/<chute_id>`) is admitted only with a launch token
   (`CHUTES_LAUNCH_JWT` in the `chute` container) that verifies: ES256 under the new
