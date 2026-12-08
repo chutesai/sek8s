@@ -23,7 +23,7 @@ class OPAValidator(ValidatorBase):
         self.opa_url = "http://localhost" if self.opa_socket else config.opa_url
         self.timeout = aiohttp.ClientTimeout(total=config.opa_timeout)
         self.session = None
-        self._launch_token_public_key = ""
+        self._launch_token_public_key = ""  # nosec B105
 
     def launch_token_public_key(self) -> str:
         """The PEM that verifies chute launch tokens, or "" while it is unreadable.
