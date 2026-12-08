@@ -10,10 +10,13 @@
 #     time and covered by RTMR1.  The same file on the root filesystem is
 #     measured into RTMR3 via the /etc/chutes/ recursive path list.  Any
 #     offline tampering with the root key changes RTMR3.
-#   - Signatures are RSA PKCS#1 v1.5 over SHA-256 of the raw (base64-decoded)
-#     key bytes.  Leaf keys (cosign, Helm) are not measured in RTMR3; trust is
+#   - Signatures are RSA PKCS#1 v1.5 over SHA-256 of the entry's name, a zero
+#     byte, then the raw (base64-decoded) key bytes, from the bundle's
+#     bound_signatures: a key signed for one name is refused under another.
+#     (Its signatures, over the key bytes alone, are for images before 1.6.0.)
+#     Leaf keys (cosign, Helm, launch token) are not measured in RTMR3; trust is
 #     delegated via the RSA chain: RTMR3 attests root pubkey → root pubkey
-#     verifies the signature → signature authenticates the leaf key.
+#     verifies the signature → signature authenticates the leaf key and its name.
 #   - If any signature check fails, or the API is unreachable, the VM powers
 #     off.  Fail-closed by design — same pattern as rootfs-measure.
 #
@@ -101,28 +104,30 @@ for KEY_NAME in $KEY_NAMES; do
     esac
 
     KEY_B64=$(printf '%s' "$BUNDLE" | jq -r --arg k "$KEY_NAME" '.keys[$k] // empty' 2>/dev/null)
-    SIG_B64=$(printf '%s' "$BUNDLE" | jq -r --arg k "$KEY_NAME" '.signatures[$k] // empty' 2>/dev/null)
+    SIG_B64=$(printf '%s' "$BUNDLE" | jq -r --arg k "$KEY_NAME" '.bound_signatures[$k] // empty' 2>/dev/null)
 
     [ -n "$KEY_B64" ] || fail "missing key content for: $KEY_NAME"
     [ -n "$SIG_B64" ] || fail "missing signature for: $KEY_NAME"
 
     TMPKEY=$(mktemp /tmp/sigkey.XXXXXXXX)
     TMPSIG=$(mktemp /tmp/sigsig.XXXXXXXX)
-    chmod 600 "$TMPKEY" "$TMPSIG"
+    TMPMSG=$(mktemp /tmp/sigmsg.XXXXXXXX)
+    chmod 600 "$TMPKEY" "$TMPSIG" "$TMPMSG"
 
     printf '%s' "$KEY_B64" | base64 -d > "$TMPKEY" 2>/dev/null || {
-        rm -f "$TMPKEY" "$TMPSIG"
+        rm -f "$TMPKEY" "$TMPSIG" "$TMPMSG"
         fail "base64 decode failed for key: $KEY_NAME"
     }
     printf '%s' "$SIG_B64" | base64 -d > "$TMPSIG" 2>/dev/null || {
-        rm -f "$TMPKEY" "$TMPSIG"
+        rm -f "$TMPKEY" "$TMPSIG" "$TMPMSG"
         fail "base64 decode failed for signature: $KEY_NAME"
     }
 
-    # Verify the RSA signature (PKCS#1 v1.5, SHA-256) over the raw key bytes.
-    OPENSSL_ERR=$(openssl dgst -sha256 -verify "$ROOT_KEY" -signature "$TMPSIG" "$TMPKEY" 2>&1)
+    # Verify the RSA signature (PKCS#1 v1.5, SHA-256) over name ‖ 0x00 ‖ key bytes.
+    { printf '%s\000' "$KEY_NAME"; cat "$TMPKEY"; } > "$TMPMSG"
+    OPENSSL_ERR=$(openssl dgst -sha256 -verify "$ROOT_KEY" -signature "$TMPSIG" "$TMPMSG" 2>&1)
     if [ $? -ne 0 ]; then
-        rm -f "$TMPKEY" "$TMPSIG"
+        rm -f "$TMPKEY" "$TMPSIG" "$TMPMSG"
         echo "fetch-signing-keys: openssl output: $OPENSSL_ERR" > /dev/kmsg
         fail "RSA signature verification FAILED for: $KEY_NAME"
     fi
@@ -134,7 +139,7 @@ for KEY_NAME in $KEY_NAMES; do
     chmod 755 "$DEST_DIR"
     mv "$TMPKEY" "$DEST"
     chmod 644 "$DEST"
-    rm -f "$TMPSIG"
+    rm -f "$TMPSIG" "$TMPMSG"
 
     log_success_msg "fetch-signing-keys: verified $KEY_NAME"
 done

@@ -239,6 +239,10 @@
   `fetch-signing-keys` requires
   `cosign/system.pub` and no longer `cosign/dockerhub.pub`; `DOCKERHUB_PUBLIC_KEY_PATH` is now
   `SYSTEM_PUBLIC_KEY_PATH`.
+- `fetch-signing-keys` verifies each bundle key against its entry in the bundle's new
+  `bound_signatures`: the root key's signature over the entry's name, a zero byte, then the key
+  bytes, so a key is accepted only under the name it was signed for. The bundle's `signatures`,
+  over the key bytes alone, are no longer read; images before 1.6.0 still verify those.
 - Admission policy refuses `hostPort` and `hostIP` for users in every namespace.
 - Admission policy (new `nodes.rego`) lets cluster users outside the `system:` identities, such
   as the miner and validator users, change only the `chutes/validator` and `chutes/worker`
