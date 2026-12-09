@@ -237,11 +237,11 @@ class CosignClient:
                 return (False, None)
         return (False, None)
 
+    # Every phrase holds a space, which an image reference cannot: a run's output names the
+    # image, and the name is the tenant's.
     _RATE_LIMIT_PATTERNS = [
-        re.compile(r"\brate\s*limit", re.IGNORECASE),
-        re.compile(r"\b429\b"),
+        re.compile(r"\brate limit", re.IGNORECASE),
         re.compile(r"too many requests", re.IGNORECASE),
-        re.compile(r"pull rate limit", re.IGNORECASE),
     ]
     _CONNECTION_FAILURE_INDICATORS = [
         "connection refused",
@@ -260,7 +260,8 @@ class CosignClient:
         env: Optional[dict[str, str]] = None,
     ) -> tuple[bool, str, str]:
         """Run cosign command. Returns (success, stdout, stderr).
-        Raises CosignRateLimitError or CosignVerificationUnavailableError when detected.
+        Raises CosignRateLimitError or CosignVerificationUnavailableError when a failed run's
+        errors show one.
         """
         try:
             process = await asyncio.create_subprocess_exec(
@@ -275,9 +276,9 @@ class CosignClient:
             stdout = stdout_bytes.decode("utf-8", errors="replace")
             stderr = stderr_bytes.decode("utf-8", errors="replace")
 
-            combined = f"{stdout}\n{stderr}"
+            errors = stderr if process.returncode != 0 else ""
             matched_pattern = next(
-                (p.pattern for p in self._RATE_LIMIT_PATTERNS if p.search(combined)),
+                (p.pattern for p in self._RATE_LIMIT_PATTERNS if p.search(errors)),
                 None,
             )
             if matched_pattern:
@@ -294,9 +295,9 @@ class CosignClient:
                     "Cosign verification rate limited by upstream registry"
                 )
             if process.returncode != 0:
-                combined_lower = combined.lower()
+                errors_lower = errors.lower()
                 if any(
-                    ind in combined_lower for ind in self._CONNECTION_FAILURE_INDICATORS
+                    ind in errors_lower for ind in self._CONNECTION_FAILURE_INDICATORS
                 ):
                     raise CosignVerificationUnavailableError(
                         stderr or stdout or "Registry/network unavailable"

@@ -176,6 +176,9 @@
   entry is unchanged. The keyless `gcr.io/distroless` entry is removed; those images follow the
   `gcr.io` rule.
 - cosign 2.6.3 → 3.1.6.
+- The admission controller treats a cosign run as rate-limited or the registry as unavailable
+  only when cosign fails, from its error output, and only on phrases an image name cannot
+  contain, so an image named like a rate limit no longer blocks verification of others.
 - k3s v1.35.4+k3s1 → v1.35.11+k3s1, with its system images: pause 3.6 → 3.10.2, CoreDNS 1.14.2
   → 1.15.0, local-path-provisioner v0.0.35 → v0.0.37, metrics-server v0.8.1 → v0.9.1.
 - NVIDIA driver 595.71.05 → 595.91.07.
