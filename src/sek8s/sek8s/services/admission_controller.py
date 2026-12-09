@@ -424,7 +424,8 @@ class AdmissionWebhookServer(WebServer):
             operation = req.get("operation", "")
             kind = req.get("kind", {}).get("kind", "")
 
-            patches = await self.controller.build_image_pin_patches(req)
+            image_pins = await self.controller.build_image_pin_patches(req)
+            patches = list(image_pins)
 
             # automountServiceAccountToken is immutable on existing Pods.
             can_patch_sa_token = not (kind == "Pod" and operation != "CREATE")
@@ -434,7 +435,9 @@ class AdmissionWebhookServer(WebServer):
             if namespace == "chutes":
                 patches.extend(self._build_privilege_patches(req))
                 patches.extend(self._build_seccomp_patches(req))
-                patches.extend(await self.controller.launch_tokens.build_patches(req))
+                patches.extend(
+                    await self.controller.launch_tokens.build_patches(req, image_pins)
+                )
 
             patch_type: Optional[str] = None
             patch_data: Optional[str] = None

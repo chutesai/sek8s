@@ -244,8 +244,9 @@ deny contains msg if {
 #
 # Images are pinned to a digest only when a Pod is created, so the check is in two parts:
 # - workloads created or updated by a cluster user: the token has not expired;
-# - every Pod created, including by a controller from a template: the token's image_oci_digest is
-#   the digest the chute container is pinned to. Expiry is not checked there, so a controller
+# - every Pod created, including by a controller from a template, with or without a cache mount:
+#   the token's image_oci_digest is the digest the chute container is pinned to, so the pod the
+#   exchanged token reaches runs the chute's own image. Expiry is not checked there, so a controller
 #   re-creating a pod from an unchanged template is not refused.
 
 chutes_launch_tokens(spec) := {token |
@@ -323,13 +324,11 @@ chutes_chute_image_digest(spec) := digest if {
 # A verified token, and a chute container not pinned to a digest or pinned to another image than
 # the token's image_oci_digest (absent counts as another).
 chutes_launch_image_unbound(spec) if {
-	count(chutes_per_chute_cache_paths(spec)) > 0
 	chutes_launch_claims(spec)
 	chutes_chute_image_digest(spec) == ""
 }
 
 chutes_launch_image_unbound(spec) if {
-	count(chutes_per_chute_cache_paths(spec)) > 0
 	claims := chutes_launch_claims(spec)
 	object.get(claims, "image_oci_digest", "") != chutes_chute_image_digest(spec)
 }

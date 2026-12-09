@@ -57,8 +57,10 @@
   a token bound to this server, which the API then requires for the launch. The new token is
   stored as Secret `chute-launch-<config_id>` (key `token`) in `chutes`, owned by the pod's
   controller, and the env entry becomes a `secretKeyRef` to it; the original token moves to the
-  Pod's `chutes.ai/launch-token` annotation. Any failure leaves the Pod as written. The webhook
-  declares `sideEffects: NoneOnDryRun` and skips dry runs.
+  Pod's `chutes.ai/launch-token` annotation. Only a token that verifies under `launch-token.pub`,
+  has a UUID `sub` and whose `image_oci_digest` is the digest the `chute` container is pinned to
+  (as the same webhook call pins it) is exchanged. Any failure leaves the Pod as written. The
+  webhook declares `sideEffects: NoneOnDryRun` and skips dry runs.
   - New cluster-init step `03-launch-token-writer.sh` creates the `kube-system/launch-token-writer`
     ServiceAccount, allowed only to create Secrets in `chutes`, and on every boot writes a token
     for it and the cluster CA to `/run/admission-k8s` (root:admission, 0440 files).
@@ -266,9 +268,9 @@
 - A per-chute cache mount (`/var/snap/cache/<chute_id>`) is admitted only with a launch token
   (`CHUTES_LAUNCH_JWT` in the `chute` container) that verifies: ES256 under the new
   `launch-token.pub` from the signing-key bundle, issuer `chutes`, `chute_id` equal to the path.
-  For a cluster user's Pod or Job the token must not have expired; for every Pod, including one a
-  controller creates, its `image_oci_digest` must be the digest the `chute` container is pinned
-  to. `fetch-signing-keys` requires `launch-token.pub`, and the admission controller passes it to
+  For a cluster user's Pod or Job the token must not have expired; for every Pod carrying a
+  token, with or without a cache mount and including one a controller creates, its
+  `image_oci_digest` must be the digest the `chute` container is pinned to. `fetch-signing-keys` requires `launch-token.pub`, and the admission controller passes it to
   OPA (`LAUNCH_TOKEN_PUBLIC_KEY_PATH`).
 - System images verify under a separate key, `cosign/system.pub` from the signing-key bundle:
   `docker.io/parachutes`, and the images of `docker.io`, `gcr.io`, `registry.k8s.io`, `nvcr.io`

@@ -194,6 +194,28 @@ test_no_cache_mount_needs_only_a_token_for_its_config if {
 	jwt_denials(jwt_input(jwt_request("Pod", pod, jwt_controller))) == {jwt_label_mismatch}
 }
 
+# A token-carrying Pod without a cache mount is bound to the token's image as well, so the token
+# (and the one exchanged for it) reaches only a pod running the chute's own image.
+jwt_no_cache_pod(image) := jwt_request(
+	"Pod",
+	{
+		"metadata": {"labels": {"chutes/chute": "true", "chutes/config-id": "cfg-1"}},
+		"spec": {"containers": [{
+			"name": "chute",
+			"image": image,
+			"command": ["chutes", "run", "x"],
+			"env": [{"name": "CHUTES_LAUNCH_JWT", "value": jwt_valid_abc}],
+		}]},
+	},
+	jwt_controller,
+)
+
+test_a_pod_without_a_cache_mount_is_bound_to_the_token_image if {
+	count(jwt_denials(jwt_input(jwt_no_cache_pod(jwt_pinned)))) == 0
+	jwt_image_msg in jwt_denials(jwt_input(jwt_no_cache_pod(sprintf("registry.chutes.ai/org/other@%s", [jwt_digest_b]))))
+	jwt_image_msg in jwt_denials(jwt_input(jwt_no_cache_pod("registry.chutes.ai/org/chute:1")))
+}
+
 # --- a Pod whose token the mutating webhook exchanged -----------------------------
 
 jwt_exchanged_pod(annotation, cache_path, image) := jwt_request(
