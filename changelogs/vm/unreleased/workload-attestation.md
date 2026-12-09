@@ -45,6 +45,9 @@
 - The mutating admission webhook sets `allowPrivilegeEscalation: false` and drops all
   capabilities on every container and init container of a new Pod in the `chutes` namespace,
   keeping capabilities the spec adds. The admission policy requires both on Pod creation.
+- The admission policy refuses a container in the `chutes` namespace whose
+  `terminationMessagePolicy` is not `File` or whose `terminationMessagePath` is not
+  `/dev/termination-log` (the API server's defaults).
 - Launch token exchange. On a new Pod in the `chutes` namespace, the mutating webhook sends the
   `chute` container's `CHUTES_LAUNCH_JWT` to the validator (`POST
   /instances/launch_config/{config_id}/exchange` via `cvm.chutes.ai`, with the VM's mTLS leaf) for

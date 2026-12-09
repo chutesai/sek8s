@@ -230,6 +230,21 @@ chute_shape_violation contains sprintf("container '%s' securityContext.%s is set
 	object.get(container, ["securityContext", field], null) != null
 }
 
+# FallbackToLogsOnError has the kubelet copy a failed container's log tail into Pod status, which
+# cluster users can read; terminationMessagePath has it mount a file at that path. The API server
+# defaults both to the values allowed here.
+chute_shape_violation contains sprintf("container '%s' terminationMessagePolicy is '%s'", [container.name, policy]) if {
+	some container in chutes_workload_all_containers
+	policy := object.get(container, "terminationMessagePolicy", "File")
+	policy != "File"
+}
+
+chute_shape_violation contains sprintf("container '%s' terminationMessagePath is '%s'", [container.name, path]) if {
+	some container in chutes_workload_all_containers
+	path := object.get(container, "terminationMessagePath", "/dev/termination-log")
+	path != "/dev/termination-log"
+}
+
 # priorityClassName could let a chute preempt the guest's own pods; dnsConfig could point its name
 # lookups at another resolver. nodeName stays allowed: the miner sets it, and the guest's cluster
 # has one node, so another name only leaves the pod pending. An unset fsGroup is allowed: it does

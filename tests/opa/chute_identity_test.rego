@@ -224,6 +224,10 @@ ci_shape_cases := [
 	{"spec": json.remove(ci_spec, ["securityContext/runAsGroup"]), "fragment": "pod securityContext.runAsGroup is not 1000"},
 	{"spec": ci_with_chute({"securityContext": {"runAsUser": 994}}), "fragment": "container 'chute' securityContext.runAsUser is not 1000"},
 	{"spec": ci_with_cache_init({"securityContext": {"runAsUser": 0, "runAsGroup": 1000}}), "fragment": "container 'cache-init' securityContext.runAsUser is not 1000"},
+	{"spec": ci_with_chute({"terminationMessagePolicy": "FallbackToLogsOnError"}), "fragment": "container 'chute' terminationMessagePolicy is 'FallbackToLogsOnError'"},
+	{"spec": ci_with_cache_init({"terminationMessagePolicy": "FallbackToLogsOnError"}), "fragment": "container 'cache-init' terminationMessagePolicy is 'FallbackToLogsOnError'"},
+	{"spec": ci_with_chute({"terminationMessagePath": "/usr/local/bin/chutes"}), "fragment": "container 'chute' terminationMessagePath is '/usr/local/bin/chutes'"},
+	{"spec": ci_with_cache_init({"terminationMessagePath": "/etc/passwd"}), "fragment": "container 'cache-init' terminationMessagePath is '/etc/passwd'"},
 	{"spec": ci_with({"hostUsers": false}), "fragment": "pod spec sets hostUsers"},
 	{"spec": ci_with({"hostAliases": [{"ip": "10.0.0.1", "hostnames": ["api.chutes.ai"]}]}), "fragment": "pod spec sets hostAliases"},
 	{"spec": ci_with({"runtimeClassName": "runc"}), "fragment": "runtimeClassName is 'runc'"},
@@ -238,7 +242,10 @@ ci_shape_cases := [
 
 # What the API server adds or defaults before admission is accepted.
 test_admission_defaults_are_admitted if {
+	defaults := {"terminationMessagePolicy": "File", "terminationMessagePath": "/dev/termination-log"}
 	spec := ci_with({
+		"containers": [object.union(ci_chute, defaults)],
+		"initContainers": [object.union(ci_cache_init, defaults)],
 		"dnsPolicy": "ClusterFirst",
 		"tolerations": [
 			{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 300},
