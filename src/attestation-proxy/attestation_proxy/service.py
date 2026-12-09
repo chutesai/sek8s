@@ -189,7 +189,7 @@ class BaseProxyServer(WebServer):
         path: str,
         headers: Dict[str, str],
         body: bytes = b"",
-        params: Optional[Dict[str, str]] = None,
+        params: Optional[httpx.QueryParams] = None,
         use_unix_socket: bool = False,
         expose_errors: bool = False,
     ) -> Response:
@@ -361,7 +361,8 @@ class BaseProxyServer(WebServer):
     async def _forward_to_host_service(self, upstream_path: str, request: Request):
         method = request.method
         body = await request.body()
-        params = dict(request.query_params)
+        # Every value: a dict keeps only the last of a repeated parameter (gpu_ids).
+        params = httpx.QueryParams(tuple(request.query_params.multi_items()))
         headers = self.extract_client_cert_info(request)
 
         for key, value in request.headers.items():
@@ -412,7 +413,8 @@ class BaseProxyServer(WebServer):
 
         method = request.method
         body = await request.body()
-        params = dict(request.query_params)
+        # Every value: a dict keeps only the last of a repeated parameter (gpu_ids).
+        params = httpx.QueryParams(tuple(request.query_params.multi_items()))
         headers = self.extract_client_cert_info(request)
 
         for key, value in request.headers.items():

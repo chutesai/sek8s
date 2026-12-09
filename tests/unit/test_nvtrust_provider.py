@@ -63,6 +63,14 @@ async def test_gpu_evidence_is_filtered_to_the_gpus_asked_for(provider):
 
 
 @pytest.mark.asyncio
+async def test_a_repeated_gpu_is_not_every_gpu(provider):
+    with _commands():
+        evidence = await provider.get_evidence("node", "n" * 64, ["GPU-a", "GPU-a"])
+
+    assert evidence.gpu == json.dumps([{"evidence": "a"}])
+
+
+@pytest.mark.asyncio
 async def test_no_gpus_means_no_gpu_evidence_but_switches_are_still_gathered(provider):
     with _commands() as run:
         evidence = await provider.get_evidence("node", "n" * 64, [])

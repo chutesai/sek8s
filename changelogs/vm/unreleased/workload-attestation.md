@@ -176,6 +176,9 @@
   entry is unchanged. The keyless `gcr.io/distroless` entry is removed; those images follow the
   `gcr.io` rule.
 - cosign 2.6.3 → 3.1.6.
+- `/attest` from a non-pod caller returns evidence for just the listed GPUs when an ID is
+  repeated, rather than for every GPU; a malformed container device record gets a pod no quote
+  rather than an error.
 - The attestation service reads `chutes-nvevidence` output while the command runs, so evidence
   larger than a pipe no longer hangs it, and kills a run that exceeds
   `NVEVIDENCE_TIMEOUT_SECONDS` (default 60).

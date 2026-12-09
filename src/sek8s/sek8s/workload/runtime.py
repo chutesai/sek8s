@@ -111,6 +111,6 @@ async def caller_workload(
         gpu_uuids = container_gpu_uuids(
             chute_container(containers)["id"], state["container_devices"]
         )
-    except (KeyError, TypeError, ValueError, OSError) as e:
+    except (KeyError, TypeError, ValueError, AttributeError, OSError) as e:
         raise WorkloadRuntimeError(f"Unreadable GPU assignment: {e!r}") from e
     return digest, gpu_uuids

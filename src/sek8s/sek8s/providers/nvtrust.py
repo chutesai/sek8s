@@ -107,7 +107,8 @@ class NvEvidenceProvider:
                     raise NvTrustException(
                         f"Unknown GPUs: {', '.join(sorted(missing))}"
                     )
-                if len(formatted_targets) < len(all_gpu_uids):
+                # As sets: a repeated ID must not count towards "every GPU".
+                if set(formatted_targets) != set(all_gpu_uids):
                     target_indices = [
                         idx
                         for idx, gpu_id in enumerate(all_gpu_uids)

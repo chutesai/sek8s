@@ -20,3 +20,7 @@
 - `/server/nvtrust/evidence` on both ports: the proxy answers 404 without forwarding the request,
   including on guests whose attestation service still serves the route. It was used only by
   chutes libraries before 0.6.0; `/server/attest` returns the GPU evidence with the quote.
+
+### Fixed
+- Every value of a repeated query parameter (such as `gpu_ids`) is forwarded; only the last
+  was.

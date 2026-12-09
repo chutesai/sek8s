@@ -230,6 +230,23 @@ async def test_runtime_state_without_container_devices_is_reported(runtime_socke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "container_devices", [["not-a-record"], [{"id": "x", "devices": ["not-a-node"]}]]
+)
+async def test_malformed_container_devices_are_reported(
+    runtime_socket, container_devices
+):
+    container = _container(POD_A)
+    if container_devices[0] != "not-a-record":
+        container_devices = [{**container_devices[0], "id": container["id"]}]
+    state = _state([_pod(POD_A, "10.42.0.20")], [container], container_devices)
+    runtime_socket["payload"] = json.dumps(state).encode()
+
+    with pytest.raises(WorkloadRuntimeError, match="GPU assignment"):
+        await caller_workload("10.42.0.20", runtime_socket["path"], 5.0)
+
+
+@pytest.mark.asyncio
 async def test_caller_digest_is_refused_for_a_pod_running_another_container(
     runtime_socket,
 ):
