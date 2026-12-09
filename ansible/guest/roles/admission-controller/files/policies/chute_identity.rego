@@ -245,6 +245,18 @@ chute_shape_violation contains sprintf("container '%s' terminationMessagePath is
 	path != "/dev/termination-log"
 }
 
+# A probe's host has the kubelet connect from the node's network to that address, past
+# NetworkPolicy, and the outcome reaches Events; httpHeaders shape the request. Without them a
+# probe goes to the pod's own IP.
+chute_probe_fields := [["httpGet", "host"], ["httpGet", "httpHeaders"], ["tcpSocket", "host"]]
+
+chute_shape_violation contains sprintf("container '%s' %s sets %s.%s", [container.name, probe_name, action, field]) if {
+	some container in chutes_workload_all_containers
+	some probe_name in ["readinessProbe", "livenessProbe", "startupProbe"]
+	some [action, field] in chute_probe_fields
+	object.get(container, [probe_name, action, field], null) != null
+}
+
 # priorityClassName could let a chute preempt the guest's own pods; dnsConfig could point its name
 # lookups at another resolver. nodeName stays allowed: the miner sets it, and the guest's cluster
 # has one node, so another name only leaves the pod pending. An unset fsGroup is allowed: it does
