@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Sign every image in ansible/guest/runtime-images.txt, storing the signatures in a separate
-# repository. Each entry records the digest its tag named when it was reviewed; that digest is
+# Sign every image in ansible/guest/runtime-images/*.txt (one list per supported guest version),
+# storing the signatures in a separate repository. Each entry records the digest its tag named when it was reviewed; that digest is
 # what gets signed, and only if the tag still resolves to it at its registry. The images are not
 # copied; guests pull them from their own registries and the admission controller looks the
 # signature up in that repository.
@@ -13,7 +13,7 @@
 #   SIGNATURE_REPOSITORY  repository the signatures are pushed to (required)
 #   COSIGN_PRIVATE_KEY    signing key passed to `cosign sign --key` (required unless DRY_RUN=1)
 #   COSIGN_PASSWORD       the key's password; asked for once on the terminal when unset
-#   RUNTIME_IMAGES_LIST   image list (default: ansible/guest/runtime-images.txt)
+#   RUNTIME_IMAGES_DIR    directory of image lists (default: ansible/guest/runtime-images)
 #   DRY_RUN=1             resolve the tags, check them and print the plan; sign nothing
 #
 # Each entry is `<registry>/<repository>:<tag>@sha256:<digest>`. Every tag is resolved and
@@ -22,7 +22,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-LIST="${RUNTIME_IMAGES_LIST:-${REPO_ROOT}/ansible/guest/runtime-images.txt}"
+LIST_DIR="${RUNTIME_IMAGES_DIR:-${REPO_ROOT}/ansible/guest/runtime-images}"
 SIGNATURES="${SIGNATURE_REPOSITORY:-}"
 DRY_RUN="${DRY_RUN:-0}"
 
@@ -35,7 +35,7 @@ die() {
 }
 
 [[ -n "$SIGNATURES" ]] || die "SIGNATURE_REPOSITORY is required"
-[[ -r "$LIST" ]] || die "image list not readable: $LIST"
+[[ -d "$LIST_DIR" ]] || die "image list directory not found: $LIST_DIR"
 command -v crane >/dev/null || die "crane not found"
 if [[ "$DRY_RUN" != "1" ]]; then
     [[ -n "${COSIGN_PRIVATE_KEY:-}" ]] || die "COSIGN_PRIVATE_KEY is required"
@@ -51,15 +51,22 @@ if [[ "$DRY_RUN" != "1" ]]; then
     export COSIGN_PASSWORD
 fi
 
+# An entry listed for several guest versions is signed once.
 entries=()
-while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%%#*}"
-    line="${line//[[:space:]]/}"
-    [[ -z "$line" ]] && continue
-    [[ "$line" =~ $ENTRY_RE ]] || die "malformed entry: $line"
-    entries+=("$line")
-done <"$LIST"
-[[ ${#entries[@]} -gt 0 ]] || die "no entries in $LIST"
+declare -A seen=()
+for list in "$LIST_DIR"/*.txt; do
+    [[ -r "$list" ]] || continue
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%%#*}"
+        line="${line//[[:space:]]/}"
+        [[ -z "$line" ]] && continue
+        [[ "$line" =~ $ENTRY_RE ]] || die "malformed entry in ${list}: $line"
+        [[ -n "${seen[$line]+set}" ]] && continue
+        seen["$line"]=1
+        entries+=("$line")
+    done <"$list"
+done
+[[ ${#entries[@]} -gt 0 ]] || die "no entries in $LIST_DIR"
 
 # Resolve and compare every tag first, so a list with an unresolvable or moved entry signs nothing.
 moved=0

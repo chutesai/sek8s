@@ -1,39 +1,33 @@
 #!/usr/bin/env bash
-# Remove the signatures of runtime-image digests that no supported release uses any more, so the
-# admission controller refuses them. Companion to sign-runtime-images.sh.
+# Remove every runtime-image signature whose image digest is in no list under
+# ansible/guest/runtime-images/, so the admission controller refuses it. Companion to
+# sign-runtime-images.sh. The lists are the allowlist: deleting a guest version's file and running
+# this removes the signatures of the digests only that version used.
 #
-# The digests come from the git history of the image list: every `<image>:<tag>@<digest>` entry
-# it has ever held was signed by sign-runtime-images.sh. Those still listed in the working-tree
-# list, or in the list at any ref in KEEP_REFS, are kept; the rest have their signature removed
-# from the signature repository with `cosign clean --type signature`. Uses the caller's existing
-# registry login.
+# Every manifest in the signature repository is listed, its subject (the signed image digest) is
+# read, and each sigstore bundle whose subject is not listed is deleted. Afterwards the referrers
+# of each removed subject are read back, and the run fails if any bundle is still there. Uses the
+# caller's gcloud login; the repository must be in Artifact Registry.
 #
-#   SIGNATURE_REPOSITORY=<registry>/<repository> KEEP_REFS="v1.5.0" \
+#   SIGNATURE_REPOSITORY=us-central1-docker.pkg.dev/<project>/<repository>/signatures \
 #       guest-tools/scripts/revoke-runtime-image-signatures.sh            # print the plan
-#   APPLY=1 SIGNATURE_REPOSITORY=... KEEP_REFS=... guest-tools/scripts/...  # remove
+#   APPLY=1 SIGNATURE_REPOSITORY=... guest-tools/scripts/...              # remove
 #
 # Environment:
-#   SIGNATURE_REPOSITORY  repository the signatures were pushed to (required)
-#   KEEP_REFS             space-separated git refs of supported releases whose listed digests stay
-#                         signed, in addition to the working-tree list (default: none)
-#   EXTRA_REVOKE          file of further `<image>@<digest>` lines to remove, e.g. digests signed
-#                         from list entries that recorded only a tag (default: none)
-#   RUNTIME_IMAGES_LIST   image list (default: ansible/guest/runtime-images.txt)
+#   SIGNATURE_REPOSITORY  repository the signatures were pushed to, as for sign-runtime-images.sh
+#                         (required)
+#   RUNTIME_IMAGES_DIR    directory of image lists (default: ansible/guest/runtime-images)
 #   APPLY=1               remove the signatures; without it the script only prints the plan
-#
-# A digest that is both revoked and kept is kept. Every ref in KEEP_REFS must resolve and hold the
-# list, so a mistyped release cannot widen the removal.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-LIST="${RUNTIME_IMAGES_LIST:-${REPO_ROOT}/ansible/guest/runtime-images.txt}"
+LIST_DIR="${RUNTIME_IMAGES_DIR:-${REPO_ROOT}/ansible/guest/runtime-images}"
 SIGNATURES="${SIGNATURE_REPOSITORY:-}"
-KEEP_REFS="${KEEP_REFS:-}"
-EXTRA="${EXTRA_REVOKE:-}"
 APPLY="${APPLY:-0}"
 
-ENTRY_RE='^([^/]+/[^:@]+):([^:@]+)@(sha256:[0-9a-f]{64})$'
-PINNED_RE='^([^/]+/[^:@]+)@(sha256:[0-9a-f]{64})$'
+ENTRY_RE='^[^/]+/[^:@]+:[^:@]+@(sha256:[0-9a-f]{64})$'
+DIGEST_RE='^sha256:[0-9a-f]{64}$'
+BUNDLE_TYPE='application/vnd.dev.sigstore.bundle.v0.3+json'
 
 die() {
     echo "error: $*" >&2
@@ -41,71 +35,75 @@ die() {
 }
 
 [[ -n "$SIGNATURES" ]] || die "SIGNATURE_REPOSITORY is required"
-[[ -r "$LIST" ]] || die "image list not readable: $LIST"
-[[ -z "$EXTRA" || -r "$EXTRA" ]] || die "EXTRA_REVOKE not readable: $EXTRA"
-command -v git >/dev/null || die "git not found"
-[[ "$APPLY" != "1" ]] || command -v cosign >/dev/null || die "cosign not found"
-
-LIST_DIR="$(cd "$(dirname "$LIST")" && pwd)"
-git -C "$LIST_DIR" rev-parse --git-dir >/dev/null 2>&1 || die "$LIST is not in a git repository"
-LIST_PATH="$(git -C "$LIST_DIR" ls-files --full-name -- "$(basename "$LIST")")"
-[[ -n "$LIST_PATH" ]] || die "$LIST is not tracked by git"
-
-# Print `<image>@<digest>` for every pinned entry of a list read from stdin.
-pinned_entries() {
-    local line
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line%%#*}"
-        line="${line//[[:space:]]/}"
-        [[ "$line" =~ $ENTRY_RE ]] && echo "${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
-    done
-}
-
-declare -A keep=() revoke=()
-
-while IFS= read -r ref; do keep["$ref"]=1; done < <(pinned_entries <"$LIST")
-for ref in $KEEP_REFS; do
-    text="$(git -C "$LIST_DIR" show "${ref}:${LIST_PATH}" 2>/dev/null)" ||
-        die "KEEP_REFS: ${ref} does not resolve or holds no ${LIST_PATH}"
-    while IFS= read -r pinned; do keep["$pinned"]=1; done < <(pinned_entries <<<"$text")
+[[ -d "$LIST_DIR" ]] || die "image list directory not found: $LIST_DIR"
+for tool in gcloud crane curl jq; do
+    command -v "$tool" >/dev/null || die "$tool not found"
 done
-[[ ${#keep[@]} -gt 0 ]] || die "nothing to keep; refusing to remove every signature"
 
-while IFS= read -r commit; do
-    while IFS= read -r pinned; do revoke["$pinned"]=1; done < <(
-        git -C "$LIST_DIR" show "${commit}:${LIST_PATH}" 2>/dev/null | pinned_entries
-    )
-done < <(git -C "$LIST_DIR" log --all --format=%H -- "$LIST_PATH")
-
-if [[ -n "$EXTRA" ]]; then
+declare -A allowed=()
+for list in "$LIST_DIR"/*.txt; do
+    [[ -r "$list" ]] || continue
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%%#*}"
         line="${line//[[:space:]]/}"
         [[ -z "$line" ]] && continue
-        [[ "$line" =~ $PINNED_RE ]] || die "malformed EXTRA_REVOKE entry: $line"
-        revoke["$line"]=1
-    done <"$EXTRA"
-fi
-
-targets=()
-for pinned in "${!revoke[@]}"; do
-    [[ -n "${keep[$pinned]+set}" ]] || targets+=("$pinned")
+        [[ "$line" =~ $ENTRY_RE ]] || die "malformed entry in ${list}: $line"
+        allowed["${BASH_REMATCH[1]}"]=1
+    done <"$list"
 done
-if [[ ${#targets[@]} -eq 0 ]]; then
-    echo "nothing to remove (${#keep[@]} digests kept)"
+[[ ${#allowed[@]} -gt 0 ]] || die "no entries in $LIST_DIR; refusing to remove every signature"
+
+manifests="$(gcloud artifacts docker images list "$SIGNATURES" --include-tags --format=json |
+    jq -r '.[].version')" || die "cannot list $SIGNATURES"
+
+# Bundle manifests to delete, and the subjects whose signatures they are.
+targets=()
+declare -A subjects=()
+kept=0
+while IFS= read -r manifest; do
+    [[ -z "$manifest" ]] && continue
+    [[ "$manifest" =~ $DIGEST_RE ]] || die "unexpected manifest digest: $manifest"
+    info="$(crane manifest "${SIGNATURES}@${manifest}" |
+        jq -r '"\(.artifactType // "-") \(.subject.digest // "-")"')" ||
+        die "cannot read ${SIGNATURES}@${manifest}"
+    type="${info% *}"
+    subject="${info#* }"
+    if [[ "$type" != "$BUNDLE_TYPE" || ! "$subject" =~ $DIGEST_RE ]]; then
+        echo "skip ${manifest}: not a signature bundle"
+    elif [[ -n "${allowed[$subject]+set}" ]]; then
+        kept=$((kept + 1))
+    else
+        echo "remove signature ${manifest} of ${subject}"
+        targets+=("$manifest")
+        subjects["$subject"]=1
+    fi
+done <<<"$manifests"
+
+echo "${#targets[@]} signatures to remove, ${kept} kept (${#allowed[@]} listed digests)"
+if [[ "$APPLY" != "1" ]]; then
+    echo "plan only; nothing removed (set APPLY=1 to remove)"
     exit 0
 fi
-mapfile -t targets < <(printf '%s\n' "${targets[@]}" | LC_ALL=C sort)
+[[ ${#targets[@]} -gt 0 ]] || exit 0
 
 failed=0
-for pinned in "${targets[@]}"; do
-    echo "remove signature: ${pinned} (${SIGNATURES})"
-    [[ "$APPLY" == "1" ]] || continue
-    if ! COSIGN_REPOSITORY="$SIGNATURES" cosign clean --type signature --force "$pinned"; then
-        echo "error: could not remove the signature of ${pinned}" >&2
+for manifest in "${targets[@]}"; do
+    if ! gcloud artifacts docker images delete "${SIGNATURES}@${manifest}" --quiet; then
+        echo "error: could not delete ${manifest}" >&2
         failed=1
     fi
 done
-echo "${#targets[@]} signatures to remove, ${#keep[@]} digests kept"
-[[ "$APPLY" == "1" ]] || echo "plan only; nothing removed (set APPLY=1 to remove)"
+
+# Guests find signatures through the referrers API, so that is what is checked.
+token="$(gcloud auth print-access-token)" || die "cannot get an access token"
+for subject in "${!subjects[@]}"; do
+    left="$(curl -fsS -H "Authorization: Bearer ${token}" \
+        "https://${SIGNATURES%%/*}/v2/${SIGNATURES#*/}/referrers/${subject}" |
+        jq --arg t "$BUNDLE_TYPE" '[.manifests[]? | select(.artifactType == $t)] | length')" ||
+        left="unknown"
+    if [[ "$left" != "0" ]]; then
+        echo "error: ${subject} still has signatures served (${left})" >&2
+        failed=1
+    fi
+done
 exit "$failed"

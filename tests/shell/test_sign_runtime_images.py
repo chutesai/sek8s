@@ -35,15 +35,16 @@ STUB_COSIGN += (
 
 
 def _setup(shell, list_text=LIST, **extra):
-    images = shell.tmp / "images.txt"
-    images.write_text(list_text)
+    images = shell.tmp / "images"
+    images.mkdir(exist_ok=True)
+    (images / "1.6.0.txt").write_text(list_text)
     record = shell.tmp / "tools.txt"
     record.write_text("")
     (shell.tmp / "passwords.txt").write_text("")
     shell.stub("crane", STUB_CRANE)
     shell.stub("cosign", STUB_COSIGN)
     env = {
-        "RUNTIME_IMAGES_LIST": str(images),
+        "RUNTIME_IMAGES_DIR": str(images),
         "SIGNATURE_REPOSITORY": "sigs.example.test/signatures",
         "COSIGN_PRIVATE_KEY": "/keys/cosign.key",
         "TOOL_RECORD": str(record),
@@ -196,11 +197,27 @@ def test_empty_list_is_refused(shell):
     assert "no entries" in result.stderr
 
 
-def test_repository_list_is_well_formed():
+def test_every_version_list_is_signed_and_a_shared_entry_once(shell):
+    record, env = _setup(shell)
+    later = f"docker.io/rancher/local-path-provisioner:v0.0.35@{DIGEST_A}\n"
+    (shell.tmp / "images" / "1.7.0.txt").write_text(later)
+    result = shell.run(SCRIPT, env=env)
+    assert result.returncode == 0, result.stderr
+    signs = [c for c in record.read_text().splitlines() if " sign " in c]
+    assert len(signs) == 2
+    assert "2 images processed" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted((REPO / "ansible/guest/runtime-images").glob("*.txt")),
+    ids=lambda p: p.name,
+)
+def test_repository_list_is_well_formed(path):
     entry = re.compile(r"^[^/\s]+/[^:@\s]+:[^:@\s]+@sha256:[0-9a-f]{64}$")
     lines = [
         line.strip()
-        for line in (REPO / "ansible/guest/runtime-images.txt").read_text().splitlines()
+        for line in path.read_text().splitlines()
         if line.strip() and not line.startswith("#")
     ]
     assert lines and all(entry.match(line) for line in lines)

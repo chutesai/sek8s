@@ -1,11 +1,13 @@
 ### Added
-- `ansible/guest/runtime-images.txt` lists the upstream images the guest pulls at runtime, by
-  tag. `guest-tools/scripts/sign-runtime-images.sh` resolves each tag and signs the digest it
-  names into a separate signature repository; the images are not copied.
-- `guest-tools/scripts/revoke-runtime-image-signatures.sh` removes (`cosign clean --type
-  signature`) the signature of every digest the image list has recorded in its git history, except
-  those in the current list and in the list at each release ref in `KEEP_REFS`. `EXTRA_REVOKE`
-  names further digests. It prints the plan and removes nothing unless `APPLY=1` is set.
+- `ansible/guest/runtime-images/<guest version>.txt` lists the upstream images that guest version
+  pulls at runtime as `<registry>/<repository>:<tag>@<digest>`, one file per supported version.
+  `guest-tools/scripts/sign-runtime-images.sh` signs the recorded digests into a separate
+  signature repository, and signs nothing when a tag no longer resolves to its recorded digest;
+  the images are not copied.
+- `guest-tools/scripts/revoke-runtime-image-signatures.sh` lists the signature repository in
+  Artifact Registry (`SIGNATURE_REPOSITORY`) and deletes every signature whose image digest is in no version
+  list, then fails if any of those digests still has a signature served. It prints the plan and
+  removes nothing unless `APPLY=1` is set.
 - Cosign registry config accepts `signature_repository`. When set, the admission controller
   looks up that registry's signatures there (cosign's `COSIGN_REPOSITORY`); the image is still
   resolved and pulled from its own registry.
@@ -211,9 +213,6 @@
 - NVIDIA Container Toolkit pinned at 1.20.2 (`nvidia_container_toolkit_version`;
   `nvidia-container-toolkit`, `nvidia-container-toolkit-base`, `libnvidia-container-tools`,
   `libnvidia-container1`).
-- `ansible/guest/runtime-images.txt` records each image as `<registry>/<repository>:<tag>@<digest>`.
-  `sign-runtime-images.sh` signs the recorded digests and signs nothing when a tag no longer
-  resolves to its recorded digest.
 - RTMR3 also measures `/etc/group`, `/etc/gshadow`, `/etc/ld.so.cache`, `/etc/ld.so.conf`,
   `/etc/ld.so.conf.d`, `/etc/ld.so.preload`, `/etc/python3`, `/etc/python3.12`,
   `/etc/udev/rules.d`, `/etc/tmpfiles.d` and `/usr/libexec`.

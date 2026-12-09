@@ -1,9 +1,11 @@
-# Upstream images the guest pulls at runtime: one `<registry>/<repository>:<tag>@<digest>` per
-# line, the digest being the one the tag named when it was reviewed.
-# guest-tools/scripts/sign-runtime-images.sh signs exactly these digests into a separate
-# signature repository (the images stay at their own registries), and refuses to sign anything
-# if a tag no longer resolves to its recorded digest. Changing a tag or a digest is a change to
-# this file; `crane digest <registry>/<repository>:<tag>` gives the value to review.
+# Upstream images the 1.6.0 guest pulls at runtime: one `<registry>/<repository>:<tag>@<digest>`
+# per line, the digest being the one the tag named when it was reviewed.
+# Each supported guest version has its own file in this directory. sign-runtime-images.sh signs
+# the digests of every file into a separate signature repository (the images stay at their own
+# registries), and refuses to sign anything if a tag no longer resolves to its recorded digest.
+# revoke-runtime-image-signatures.sh removes every signature whose digest is in no file, so
+# deleting a version's file retires its images. `crane digest <registry>/<repository>:<tag>`
+# gives the value to review.
 
 # k3s v1.35.11+k3s1 system images
 docker.io/rancher/local-path-provisioner:v0.0.37@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f
