@@ -62,6 +62,9 @@
     for it and the cluster CA to `/run/admission-k8s` (root:admission, 0440 files).
   - The admission policy checks the launch token's cache path and pinned image against that
     annotation on a Pod whose `CHUTES_LAUNCH_JWT` is a `secretKeyRef`.
+- The admission policy requires a new Pod's `chutes/config-id` label to be the `sub` of its
+  verified launch token, with or without a cache mount, so the log shipper cannot be pointed at
+  another config's pod.
 - New `chutes-tls-roots` role installs `/etc/chutes/tls/chutes-roots.crt` (measured): the root
   certificates that `cvm.chutes.ai`, `registry.chutes.ai` and `api.chutes.ai` chain to
   (Go Daddy Root Certificate Authority - G2 and GoDaddy TLS Root CA - R1). The file is joined

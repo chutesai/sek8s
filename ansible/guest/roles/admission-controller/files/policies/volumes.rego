@@ -383,6 +383,21 @@ deny contains chutes_launch_image_msg if {
 	chutes_launch_image_unbound(input.request.object.spec)
 }
 
+# The log shipper and the API know a pod's launch by its chutes/config-id label (required by
+# chutes.rego), so it must be the config of the pod's verified launch token.
+chutes_launch_config_label_msg := "Chutes namespace: the pod's config-id label is not the config of its launch token"
+
+chutes_launch_config_labelled(pod) if {
+	chutes_launch_claims(pod.spec).sub == object.get(pod.metadata, ["labels", "chutes/config-id"], "")
+}
+
+deny contains chutes_launch_config_label_msg if {
+	input.request.operation == "CREATE"
+	input.request.kind.kind == "Pod"
+	input.request.namespace == "chutes"
+	not chutes_launch_config_labelled(input.request.object)
+}
+
 # =============================================================================
 # IMAGE VOLUMES
 # =============================================================================

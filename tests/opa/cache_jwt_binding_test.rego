@@ -56,7 +56,7 @@ jwt_request(kind, object, user) := {
 
 jwt_pod(token, cache_path, image, user) := jwt_request(
 	"Pod",
-	{"metadata": {"labels": {"chutes/chute": "true"}}, "spec": jwt_spec(token, cache_path, image)},
+	{"metadata": {"labels": {"chutes/chute": "true", "chutes/config-id": "cfg-1"}}, "spec": jwt_spec(token, cache_path, image)},
 	user,
 )
 
@@ -164,11 +164,12 @@ test_deny_a_token_without_an_image_digest if {
 	jwt_image_msg in jwt_denials(jwt_input(jwt_pod(jwt_no_digest_abc, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)))
 }
 
-# --- pods without a per-chute cache mount are not affected -----------------------
+# --- a pod without a per-chute cache mount still needs a token for its config ---
 
-test_no_cache_mount_needs_no_token if {
+test_no_cache_mount_needs_only_a_token_for_its_config if {
 	spec := {"containers": [{"name": "chute", "image": "registry.chutes.ai/org/chute:1"}]}
-	count(jwt_denials(jwt_input(jwt_request("Pod", {"spec": spec}, jwt_controller)))) == 0
+	pod := {"metadata": {"labels": {"chutes/config-id": "cfg-1"}}, "spec": spec}
+	jwt_denials(jwt_input(jwt_request("Pod", pod, jwt_controller))) == {jwt_label_mismatch}
 }
 
 # --- a Pod whose token the mutating webhook exchanged -----------------------------
@@ -176,7 +177,7 @@ test_no_cache_mount_needs_no_token if {
 jwt_exchanged_pod(annotation, cache_path, image) := jwt_request(
 	"Pod",
 	{
-		"metadata": {"annotations": {"chutes.ai/launch-token": annotation}},
+		"metadata": {"labels": {"chutes/config-id": "cfg-1"}, "annotations": {"chutes.ai/launch-token": annotation}},
 		"spec": object.union(jwt_spec("", cache_path, image), {"containers": [{
 			"name": "chute",
 			"image": image,
@@ -209,4 +210,31 @@ test_the_annotation_is_ignored_for_a_plain_token if {
 	pod := jwt_pod(jwt_valid_other, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)
 	annotated := object.union(pod, {"object": object.union(pod.object, {"metadata": {"annotations": {"chutes.ai/launch-token": jwt_valid_abc}}})})
 	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials(jwt_input(annotated))
+}
+
+# --- the config-id label names the token's config -----------------------------------
+
+jwt_label_mismatch := "Chutes namespace: the pod's config-id label is not the config of its launch token"
+
+jwt_labelled_pod(token, config_id) := object.union(
+	jwt_pod(token, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller),
+	{"object": {"metadata": {"labels": {"chutes/chute": "true", "chutes/config-id": config_id}}}},
+)
+
+test_allow_a_pod_labelled_with_its_tokens_config if {
+	not jwt_label_mismatch in jwt_denials(jwt_input(jwt_labelled_pod(jwt_valid_abc, "cfg-1")))
+}
+
+test_deny_a_pod_labelled_with_another_config if {
+	jwt_label_mismatch in jwt_denials(jwt_input(jwt_labelled_pod(jwt_valid_abc, "cfg-2")))
+}
+
+test_deny_a_labelled_pod_without_a_token_that_verifies if {
+	every token in [jwt_forged_abc, ""] {
+		jwt_label_mismatch in jwt_denials(jwt_input(jwt_labelled_pod(token, "cfg-1")))
+	}
+}
+
+test_an_exchanged_pod_is_checked_against_its_annotation if {
+	not jwt_label_mismatch in jwt_denials(jwt_input(jwt_exchanged_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", jwt_pinned)))
 }
