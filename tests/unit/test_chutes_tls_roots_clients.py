@@ -17,7 +17,6 @@ from cryptography.x509.oid import NameOID
 import sek8s.clients.cosign as cosign_mod
 from sek8s.clients.cosign import _cosign_env
 from sek8s.config import CosignVerificationConfig, cache_config
-from sek8s.log_shipper.agent import build_ssl_context
 from sek8s.log_shipper.config import LogShipperConfig
 from sek8s.system_manager.cache import util as cache_util
 
@@ -78,7 +77,7 @@ def test_log_shipper_trusts_the_chutes_roots_only(client_leaf, roots):
         CHUTES_TLS_ROOTS=str(roots),
     )
 
-    assert _trusted_names(build_ssl_context(config)) == ROOT_NAMES
+    assert _trusted_names(config.ssl_context()) == ROOT_NAMES
 
 
 def test_log_shipper_does_not_start_without_the_roots_file(client_leaf, tmp_path):
@@ -90,7 +89,7 @@ def test_log_shipper_does_not_start_without_the_roots_file(client_leaf, tmp_path
     )
 
     with pytest.raises(OSError):
-        build_ssl_context(config)
+        config.ssl_context()
 
 
 def test_validator_calls_trust_the_chutes_roots_only(monkeypatch, roots):

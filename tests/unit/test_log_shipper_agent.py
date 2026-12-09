@@ -203,7 +203,7 @@ async def test_run_stops_shippers_when_cancelled(tmp_path, monkeypatch):
         return [pod("a")]
 
     monkeypatch.setattr(agent_module, "list_chute_pods", pods)
-    monkeypatch.setattr(agent_module, "build_ssl_context", lambda config: None)
+    monkeypatch.setattr(LogShipperConfig, "ssl_context", lambda self: None)
 
     task = asyncio.create_task(agent.run())
     await asyncio.sleep(0.05)

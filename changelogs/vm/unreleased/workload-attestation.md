@@ -45,6 +45,19 @@
 - The mutating admission webhook sets `allowPrivilegeEscalation: false` and drops all
   capabilities on every container and init container of a new Pod in the `chutes` namespace,
   keeping capabilities the spec adds. The admission policy requires both on Pod creation.
+- Launch token exchange. On a new Pod in the `chutes` namespace, the mutating webhook sends the
+  `chute` container's `CHUTES_LAUNCH_JWT` to the validator (`POST
+  /instances/launch_config/{config_id}/exchange` via `cvm.chutes.ai`, with the VM's mTLS leaf) for
+  a token bound to this server, which the API then requires for the launch. The new token is
+  stored as Secret `chute-launch-<config_id>` (key `token`) in `chutes`, owned by the pod's
+  controller, and the env entry becomes a `secretKeyRef` to it; the original token moves to the
+  Pod's `chutes.ai/launch-token` annotation. Any failure leaves the Pod as written. The webhook
+  declares `sideEffects: NoneOnDryRun` and skips dry runs.
+  - New cluster-init step `03-launch-token-writer.sh` creates the `kube-system/launch-token-writer`
+    ServiceAccount, allowed only to create Secrets in `chutes`, and on every boot writes a token
+    for it and the cluster CA to `/run/admission-k8s` (root:admission, 0440 files).
+  - The admission policy checks the launch token's cache path and pinned image against that
+    annotation on a Pod whose `CHUTES_LAUNCH_JWT` is a `secretKeyRef`.
 - New `chutes-tls-roots` role installs `/etc/chutes/tls/chutes-roots.crt` (measured): the root
   certificates that `cvm.chutes.ai`, `registry.chutes.ai` and `api.chutes.ai` chain to
   (Go Daddy Root Certificate Authority - G2 and GoDaddy TLS Root CA - R1). The file is joined

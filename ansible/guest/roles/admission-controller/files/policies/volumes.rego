@@ -236,18 +236,42 @@ deny contains msg if {
 # key the admission controller passes as input.launch_token_public_key (from the signing-key bundle
 # the initramfs verifies at boot), issuer "chutes". Without the key nothing verifies (fail closed).
 #
+# On a new chute Pod the mutating webhook exchanges that token for one bound to this VM, stores it
+# in a Secret the pod reads through valueFrom.secretKeyRef, and records the original in the Pod's
+# chutes.ai/launch-token annotation; the original is what these rules check. Only that webhook
+# writes a secretKeyRef here (cluster users may not, see chutes.rego), so the annotation is read
+# only for a Pod whose token env is one.
+#
 # Images are pinned to a digest only when a Pod is created, so the check is in two parts:
 # - workloads created or updated by a cluster user: the token has not expired;
 # - every Pod created, including by a controller from a template: the token's image_oci_digest is
 #   the digest the chute container is pinned to. Expiry is not checked there, so a controller
 #   re-creating a pod from an unchanged template is not refused.
 
-chutes_launch_claims(spec) := payload if {
+chutes_launch_tokens(spec) := {token |
 	some container in object.get(spec, "containers", [])
 	container.name == "chute"
 	some env_var in object.get(container, "env", [])
 	env_var.name == "CHUTES_LAUNCH_JWT"
-	token := object.get(env_var, "value", "")
+	token := chutes_launch_token(env_var)
+}
+
+chutes_launch_token(env_var) := object.get(env_var, "value", "") if {
+	not chutes_launch_token_exchanged(env_var)
+}
+
+chutes_launch_token(env_var) := annotations["chutes.ai/launch-token"] if {
+	chutes_launch_token_exchanged(env_var)
+	input.request.kind.kind == "Pod"
+	annotations := object.get(input.request.object.metadata, "annotations", {})
+}
+
+chutes_launch_token_exchanged(env_var) if {
+	object.get(object.get(env_var, "valueFrom", {}), "secretKeyRef", null) != null
+}
+
+chutes_launch_claims(spec) := payload if {
+	some token in chutes_launch_tokens(spec)
 	key := object.get(input, "launch_token_public_key", "")
 	key != ""
 	io.jwt.verify_es256(token, key)

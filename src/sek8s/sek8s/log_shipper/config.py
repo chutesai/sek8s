@@ -10,36 +10,14 @@ from pathlib import Path
 from typing import Any, List
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
-from sek8s_common.constants import CHUTES_TLS_ROOTS, MTLS_CLIENT_CERT, MTLS_CLIENT_KEY
+from pydantic_settings import SettingsConfigDict
+
+from sek8s.config import ValidatorMtlsConfig
 
 
-class LogShipperConfig(BaseSettings):
+class LogShipperConfig(ValidatorMtlsConfig):
     """Settings for the chute-log-shipper systemd service."""
 
-    # ── Validator egress (CVM mTLS host) ────────────────────────────────────
-    validator_base_url: str = Field(
-        default="https://cvm.chutes.ai",
-        alias="VALIDATOR_BASE_URL",
-        description="Base URL of the dedicated CVM mTLS proxy that fronts the ingest endpoint",
-    )
-    # The VM's shared mTLS client identity (same env name + default as the cosign client): the one
-    # cert presented for all CVM->Chutes mTLS, which the API validates against the /provision CA.
-    mtls_cert_path: Path = Field(
-        default=Path(MTLS_CLIENT_CERT),
-        alias="SEK8S_MTLS_CLIENT_CERT",
-        description="Per-boot VM mTLS client leaf presented as the log-egress identity",
-    )
-    mtls_key_path: Path = Field(
-        default=Path(MTLS_CLIENT_KEY),
-        alias="SEK8S_MTLS_CLIENT_KEY",
-        description="Private key for the mTLS client leaf",
-    )
-    tls_roots_path: Path = Field(
-        default=Path(CHUTES_TLS_ROOTS),
-        alias="CHUTES_TLS_ROOTS",
-        description="Root certificates the validator's server certificate must chain to",
-    )
     # HTTP status the validator returns to signal "stop capturing this pod".
     # Any other 2xx = keep sending; non-2xx / connection error = transient retry.
     stop_status_code: int = Field(default=204, alias="STOP_STATUS_CODE", ge=200, le=599)

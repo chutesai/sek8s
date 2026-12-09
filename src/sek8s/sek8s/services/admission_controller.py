@@ -22,6 +22,7 @@ from sek8s.image_utils import (
     is_digest_pinned_reference,
     pin_to_digest,
 )
+from sek8s.launch_token import LaunchTokenExchanger
 from sek8s.server import WebServer
 from sek8s.services.admission_models import (
     AdmissionResponseBody,
@@ -120,6 +121,7 @@ class AdmissionController:
 
         self.validators: List[ValidatorBase] = []
         self._init_validators()
+        self.launch_tokens = LaunchTokenExchanger(config)
 
         logger.info(
             "Admission controller initialized with %d validators", len(self.validators)
@@ -411,6 +413,8 @@ class AdmissionWebhookServer(WebServer):
         - No privilege escalation and no capabilities beyond those the spec adds
           for the containers of a new Pod in chutes namespace
         - The user-workload.json seccomp profile for a new Pod in chutes namespace
+        - The chute container's launch token, exchanged for one bound to this VM and read from
+          a Secret, for a new Pod in chutes namespace (sek8s.launch_token)
         """
         try:
             request_data = await request.json()
@@ -430,6 +434,7 @@ class AdmissionWebhookServer(WebServer):
             if namespace == "chutes":
                 patches.extend(self._build_privilege_patches(req))
                 patches.extend(self._build_seccomp_patches(req))
+                patches.extend(await self.controller.launch_tokens.build_patches(req))
 
             patch_type: Optional[str] = None
             patch_data: Optional[str] = None

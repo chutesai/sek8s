@@ -170,3 +170,43 @@ test_no_cache_mount_needs_no_token if {
 	spec := {"containers": [{"name": "chute", "image": "registry.chutes.ai/org/chute:1"}]}
 	count(jwt_denials(jwt_input(jwt_request("Pod", {"spec": spec}, jwt_controller)))) == 0
 }
+
+# --- a Pod whose token the mutating webhook exchanged -----------------------------
+
+jwt_exchanged_pod(annotation, cache_path, image) := jwt_request(
+	"Pod",
+	{
+		"metadata": {"annotations": {"chutes.ai/launch-token": annotation}},
+		"spec": object.union(jwt_spec("", cache_path, image), {"containers": [{
+			"name": "chute",
+			"image": image,
+			"command": ["chutes", "run", "x"],
+			"env": [{
+				"name": "CHUTES_LAUNCH_JWT",
+				"valueFrom": {"secretKeyRef": {"name": "chute-launch-cfg-1", "key": "token"}},
+			}],
+		}]}),
+	},
+	jwt_controller,
+)
+
+test_allow_an_exchanged_token_checked_from_the_annotation if {
+	count(jwt_denials(jwt_input(jwt_exchanged_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", jwt_pinned)))) == 0
+}
+
+test_deny_an_exchanged_token_whose_annotation_does_not_match if {
+	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials(jwt_input(jwt_exchanged_pod(jwt_valid_other, "/var/snap/cache/chute-abc", jwt_pinned)))
+	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials(jwt_input(jwt_exchanged_pod(jwt_forged_abc, "/var/snap/cache/chute-abc", jwt_pinned)))
+}
+
+test_deny_an_exchanged_token_pinned_to_another_image if {
+	image := sprintf("registry.chutes.ai/org/chute@%s", [jwt_digest_b])
+	"Chutes namespace: the launch token's image_oci_digest is not the chute container's pinned image" in jwt_denials(jwt_input(jwt_exchanged_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", image)))
+}
+
+# The annotation stands in for the token only when the env entry is a secretKeyRef.
+test_the_annotation_is_ignored_for_a_plain_token if {
+	pod := jwt_pod(jwt_valid_other, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)
+	annotated := object.union(pod, {"object": object.union(pod.object, {"metadata": {"annotations": {"chutes.ai/launch-token": jwt_valid_abc}}})})
+	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials(jwt_input(annotated))
+}

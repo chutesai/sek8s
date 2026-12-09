@@ -31,6 +31,7 @@ webhooks:
     failurePolicy: Ignore
     reinvocationPolicy: IfNeeded
     admissionReviewVersions: ["v1", "v1beta1"]
-    sideEffects: None
+    # A chute Pod's launch token is exchanged and stored as a Secret on CREATE; skipped on dry runs.
+    sideEffects: NoneOnDryRun
     # Pod image pinning runs cosign here; COSIGN_VERIFY_TIMEOUT stays below this.
     timeoutSeconds: {{ admission_webhook_timeout_seconds | default(30) }}

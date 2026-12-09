@@ -5,6 +5,7 @@ Configuration management for admission controller using Pydantic v2.
 import json
 import logging
 import os
+import ssl
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
@@ -12,7 +13,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sek8s_common.config import AuthConfig, ServerConfig
-from sek8s_common.constants import CHUTES_TLS_ROOTS
+from sek8s_common.constants import CHUTES_TLS_ROOTS, MTLS_CLIENT_CERT, MTLS_CLIENT_KEY
 from sek8s_common.hotkey import load_miner_keypair
 from substrateinterface import Keypair
 
@@ -161,7 +162,47 @@ class ImageConfig(AuthConfig):
 image_config = ImageConfig()
 
 
-class AdmissionConfig(ServerConfig):
+class ValidatorMtlsConfig(BaseSettings):
+    """The validator API behind the CVM mTLS proxy, reached with the VM's mTLS client leaf.
+
+    The leaf is the VM's one identity for all CVM->Chutes mTLS; the API checks it against the
+    per-VM CA registered at /provision.
+    """
+
+    validator_base_url: str = Field(
+        default="https://cvm.chutes.ai",
+        alias="VALIDATOR_BASE_URL",
+        description="Base URL of the CVM mTLS proxy in front of the validator API",
+    )
+    mtls_cert_path: Path = Field(
+        default=Path(MTLS_CLIENT_CERT),
+        alias="SEK8S_MTLS_CLIENT_CERT",
+        description="Per-boot VM mTLS client leaf",
+    )
+    mtls_key_path: Path = Field(
+        default=Path(MTLS_CLIENT_KEY),
+        alias="SEK8S_MTLS_CLIENT_KEY",
+        description="Private key for the mTLS client leaf",
+    )
+    tls_roots_path: Path = Field(
+        default=Path(CHUTES_TLS_ROOTS),
+        alias="CHUTES_TLS_ROOTS",
+        description="Root certificates the validator's server certificate must chain to",
+    )
+
+    def ssl_context(self) -> ssl.SSLContext:
+        """TLS context presenting the VM's mTLS leaf; the server must chain to the Chutes roots.
+
+        Reads the files on each call: the leaf is re-minted every boot.
+        """
+        context = ssl.create_default_context(cafile=str(self.tls_roots_path))
+        context.load_cert_chain(
+            certfile=str(self.mtls_cert_path), keyfile=str(self.mtls_key_path)
+        )
+        return context
+
+
+class AdmissionConfig(ServerConfig, ValidatorMtlsConfig):
     """Main configuration for admission controller using Pydantic v2."""
 
     model_config = SettingsConfigDict(
@@ -226,6 +267,27 @@ class AdmissionConfig(ServerConfig):
         default=Path("/run/chutes/signing-keys/launch-token.pub"),
         alias="LAUNCH_TOKEN_PUBLIC_KEY_PATH",
         description="Path to the public key that verifies chute launch tokens at admission",
+    )
+
+    # Launch token exchange at chute Pod CREATE (sek8s.launch_token): the validator (via
+    # ValidatorMtlsConfig) and the local API server the exchanged token is stored through.
+    kube_api_url: str = Field(
+        default="https://127.0.0.1:6443",
+        alias="KUBE_API_URL",
+        description="Local API server",
+    )
+    kube_credentials_dir: Path = Field(
+        default=Path("/run/admission-k8s"),
+        alias="KUBE_CREDENTIALS_DIR",
+        description="Holds the launch-token-writer token and the cluster CA, minted each boot "
+        "by the 03-launch-token-writer cluster-init step",
+    )
+    launch_token_exchange_timeout: float = Field(
+        default=10.0,
+        alias="LAUNCH_TOKEN_EXCHANGE_TIMEOUT",
+        gt=0,
+        description="Seconds for each call of the exchange (validator, then API server); both "
+        "stay inside the webhook timeout",
     )
 
     @field_validator("namespace_policies", mode="before")
