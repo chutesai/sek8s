@@ -1,3 +1,5 @@
+# A k3s static manifest, not a chart: the admission webhooks must be registered when the API
+# server starts, before any chart is installed, since every install goes through them.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration

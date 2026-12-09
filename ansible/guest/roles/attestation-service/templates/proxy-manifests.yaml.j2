@@ -1,5 +1,9 @@
 # Dual-Port Attestation Proxy - Kubernetes Manifests
-# 
+#
+# A k3s static manifest because it is a sek8s service with its own namespace. Anything that
+# lives in or governs the miner's namespaces (e.g. the chute NetworkPolicies) belongs in the
+# chutes-miner-gpu chart, installed with the namespace it governs.
+#
 # Architecture:
 #   - External port 8443: NodePort service, requires validator signature
 #   - Internal port 8444: ClusterIP service, NetworkPolicy restricted to chutes namespace
@@ -375,82 +379,3 @@ spec:
   - ports:
     - protocol: TCP
       port: 8443
-
----
-# NetworkPolicy: Chute pods egress to attestation service
-# Only pods with chutes/chute=true label can egress to attestation
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: chute-attestation-access
-  namespace: chutes
-spec:
-  podSelector:
-    matchLabels:
-      chutes/chute: "true"
-  policyTypes:
-  - Egress
-  egress:
-  # Allow access to attestation service internal port ONLY
-  - to:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: attestation-system
-      podSelector:
-        matchLabels:
-          app: attestation-proxy
-    ports:
-    - protocol: TCP
-      port: 8444
-  
-  # Allow DNS resolution
-  - to:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: kube-system
-      podSelector:
-        matchLabels:
-          k8s-app: kube-dns
-    ports:
-    - protocol: UDP
-      port: 53
-  
-  # Allow internet egress on any TCP port, but not to private, link-local or shared address
-  # space: no cluster services, node services, host bridge or other private hosts. Attestation
-  # access is handled by the explicit rule above.
-  - to:
-    - ipBlock:
-        cidr: 0.0.0.0/0
-        except:
-{% for cidr in chute_egress_blocked_cidrs %}
-        - {{ cidr }}
-{% endfor %}
-    ports:
-    - protocol: TCP
-
----
-# NetworkPolicy: Allow attestation-proxy to access chute services on port 8002
-# This allows the attestation-proxy to connect to chute pods' proxy server
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: chute-proxy-access
-  namespace: chutes
-spec:
-  podSelector:
-    matchLabels:
-      chutes/chute: "true"
-  policyTypes:
-  - Ingress
-  ingress:
-  # Allow attestation-proxy pods to connect to chute services on port 8002
-  - from:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: attestation-system
-      podSelector:
-        matchLabels:
-          app: attestation-proxy
-    ports:
-    - protocol: TCP
-      port: 8002

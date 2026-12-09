@@ -94,8 +94,8 @@ GUEST_CLUSTER_NETWORKS = tuple(
     ipaddress.ip_network(n) for n in ("10.42.0.0/16", "10.43.0.0/16")
 )
 
-# Address space chute egress may not reach (chute_egress_blocked_cidrs in the guest's
-# attestation-service role). The VM's network must lie inside it so chutes cannot reach the node.
+# Address space chute egress may not reach (the chute-attestation-access NetworkPolicy in the
+# chutes-miner-gpu chart). The VM's network must lie inside it so chutes cannot reach the node.
 CHUTE_EGRESS_BLOCKED_NETWORKS = tuple(
     ipaddress.IPv4Network(n)
     for n in (

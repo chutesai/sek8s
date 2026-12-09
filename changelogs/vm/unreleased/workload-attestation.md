@@ -115,9 +115,12 @@
 - The attestation proxy's NetworkPolicies select namespaces by the `kubernetes.io/metadata.name`
   label, which the API server sets on every namespace.
 - The chute egress NetworkPolicy's internet rule excludes private, link-local and shared address
-  space (`chute_egress_blocked_cidrs`: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
-  169.254.0.0/16, 100.64.0.0/10) instead of only the cluster and service CIDRs, matching the
-  Chutes chart's own egress rules. Chutes keep any TCP port to public addresses.
+  space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10) instead of
+  only the cluster and service CIDRs, matching the Chutes chart's own egress rules. Chutes keep
+  any TCP port to public addresses.
+- The chute NetworkPolicies (`chute-attestation-access`, `chute-proxy-access`) are installed by
+  the chutes-miner-gpu chart with the `chutes` namespace, instead of from the attestation proxy's
+  k3s manifest, where they were applied before the namespace existed.
 - The initramfs requires the guest address from the config volume to lie in that private address
   space and clear of the cluster's pod and service CIDRs, and powers the VM off otherwise, on
   debug builds as well.

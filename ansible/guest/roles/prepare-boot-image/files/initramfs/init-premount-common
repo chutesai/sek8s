@@ -151,8 +151,8 @@ unmount_config_volume() {
 
 # The guest address (from the host-written config volume) must lie in private address space,
 # where the chute egress NetworkPolicy blocks traffic, and clear of the cluster's pod and service
-# ranges. Same lists as chute_egress_blocked_cidrs and cluster_cidr / service_cidr in Ansible
-# and the chutes-cvm launch config; a test keeps them equal.
+# ranges. Same lists as cluster_cidr / service_cidr in Ansible and the chutes-cvm launch config;
+# a test keeps them equal.
 GUEST_PRIVATE_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
 GUEST_CLUSTER_CIDRS="10.42.0.0/16 10.43.0.0/16"
 

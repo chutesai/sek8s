@@ -8,17 +8,6 @@ intel_sgx_key_sha256: "92f96f84281031d889deb81060c44325f0481aee621ae47a15ae1df44
 admission_bind_address: "0.0.0.0"
 admission_port: 8080
 
-# Destinations chute egress may not reach on the internet rule: private, link-local and shared
-# address space. Covers the cluster and service CIDRs, the node's own address and the host
-# bridge. chutes-cvm requires the VM address to fall inside one of these (a test keeps the two
-# lists equal).
-chute_egress_blocked_cidrs:
-  - 10.0.0.0/8
-  - 172.16.0.0/12
-  - 192.168.0.0/16
-  - 169.254.0.0/16
-  - 100.64.0.0/10
-
 # Sek8s image configuration
 # Override via inventory to use dev/test images (e.g., sek8s_image_tag: "dev-latest")
 sek8s_image_tag: "latest"

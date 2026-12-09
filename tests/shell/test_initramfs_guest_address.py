@@ -87,16 +87,10 @@ def test_cidr_lists_match_the_image_and_launch_config():
         value = re.search(rf'^{name}="([^"]*)"', text, re.M).group(1)
         return {ipaddress.ip_network(n) for n in value.split()}
 
-    defaults = yaml.safe_load(
-        (REPO / "ansible/guest/roles/attestation-service/defaults/main.yml").read_text()
-    )
     group_vars = yaml.safe_load(
         (REPO / "ansible/guest/playbooks/group_vars/all.yml").read_text()
     )
 
-    assert shell_list("GUEST_PRIVATE_CIDRS") == {
-        ipaddress.ip_network(n) for n in defaults["chute_egress_blocked_cidrs"]
-    }
     assert shell_list("GUEST_PRIVATE_CIDRS") == set(CHUTE_EGRESS_BLOCKED_NETWORKS)
     assert shell_list("GUEST_CLUSTER_CIDRS") == {
         ipaddress.ip_network(group_vars["cluster_cidr"]),
