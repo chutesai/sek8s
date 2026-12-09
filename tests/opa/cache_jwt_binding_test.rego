@@ -124,6 +124,28 @@ test_deny_tokens_that_do_not_verify if {
 	}
 }
 
+# Signed by a second throwaway key (only its public half kept): tokens with no chute_id, an empty
+# one and a number.
+jwt_no_chute_id_public_key := `-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEidJHcPXfCRvkpj117HIoN7tqcD7f
+/uDvQeTnxIpolCAilbAjzoof/OZmeM1s8TvCW44mVVJ4Q5dYEePQkYlj6A==
+-----END PUBLIC KEY-----
+`
+
+jwt_no_chute_id := [
+	"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjZmctMSIsImlzcyI6ImNodXRlcyIsImlhdCI6MSwiZXhwIjoyMDAwMDAwMDAwLCJpbWFnZV9vY2lfZGlnZXN0Ijoic2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEifQ.cnC4Aab-bVzr4qWkjPlGMCkQsndacBl6WPPA-_m1LNPo2RpH5dHVhO7c0QbQFbuw12Pf9CRNVlOkgjY6W0YpcA",
+	"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjZmctMSIsImlzcyI6ImNodXRlcyIsImlhdCI6MSwiZXhwIjoyMDAwMDAwMDAwLCJpbWFnZV9vY2lfZGlnZXN0Ijoic2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJjaHV0ZV9pZCI6IiJ9.q5rUnVKOLH3D3a6ktU9vJKnO9zx8DoMX908-amKBhkiME4zdnO06bbXUnfREVaTT8CLXA6po223mjQA6zYWFKg",
+	"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjZmctMSIsImlzcyI6ImNodXRlcyIsImlhdCI6MSwiZXhwIjoyMDAwMDAwMDAwLCJpbWFnZV9vY2lfZGlnZXN0Ijoic2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJjaHV0ZV9pZCI6N30.oXBzxiNkw6T_o9o_0ZoIjLhYjouRbRSvvl3ASLSTyXCv_aQo5kXf30LjSw3SwHWujBp2j_n_3ne2H6HGHv4MBQ",
+]
+
+test_deny_a_token_without_a_chute_id if {
+	every token in jwt_no_chute_id {
+		req := jwt_pod(token, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)
+		inp := {"request": req, "launch_token_public_key": jwt_no_chute_id_public_key}
+		jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials(inp)
+	}
+}
+
 test_deny_without_the_public_key if {
 	req := jwt_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)
 	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials({"request": req})

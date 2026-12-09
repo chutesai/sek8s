@@ -278,6 +278,8 @@ chutes_launch_claims(spec) := payload if {
 	[header, payload, _] := io.jwt.decode(token)
 	header.alg == "ES256"
 	payload.iss == "chutes"
+	is_string(payload.chute_id)
+	payload.chute_id != ""
 }
 
 # Cache-tree mounts, excluding the root itself (covered above).
