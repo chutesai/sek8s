@@ -41,7 +41,6 @@
   block:
     - name: Configure NVIDIA container runtime
       ansible.builtin.shell: |
-        nvidia-ctk runtime configure --runtime=docker --set-as-default
         nvidia-ctk runtime configure --runtime=containerd --config=/var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl
       register: container_runtime
       notify: restart k3s

@@ -188,6 +188,8 @@
 - `setup-storage-bind-mounts.sh` exits before touching the storage volume if any directory it
   uses there, or a parent of one, is not a real directory, or if `registries.yaml` there is a
   link.
+- IPv6 is disabled on the kernel command line (`ipv6.disable=1`); the cluster is IPv4-only. The
+  `ipv6_enabled` build variable and its sysctl task are gone.
 - On an RTMR3 mismatch, `rootfs-verify` writes the per-file hashes to
   `/run/sek8s/rootfs-verify-files.txt` and prints only the computed and hardware values.
 - NVIDIA Container Toolkit pinned at 1.20.2 (`nvidia_container_toolkit_version`;
@@ -335,6 +337,9 @@
   no rule covers, in every namespace.
 
 ### Removed
+- The `docker.io`, `docker-compose`, `nginx` and `redis` packages, which nothing in the guest
+  used (k3s runs its own containerd), the NVIDIA runtime configuration for Docker, and
+  `/etc/docker/daemon.json` from the RTMR3 measured paths.
 - The attestation proxy's `wait-for-attestation-socket` init container and the
   `busybox_image_tag` variable. The proxy's startup probe (`/health`, which answers 503 until the
   attestation socket exists) holds the pod back until the socket is bound.
