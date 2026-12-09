@@ -60,7 +60,8 @@ luks_remove_key() {
 # luks_header_allowed <device> [token type]
 # Returns 0 when the device's LUKS header is one this image would have written: LUKS2, every
 # keyslot aes-xts-plain64 with a 512-bit key and a sha256 AF, a single aes-xts-plain64 crypt
-# segment with no integrity, pbkdf2-sha256 digests, no requirements or flags, and no tokens
+# segment at the standard 16 MiB offset running to the end of the device, with no integrity,
+# pbkdf2-sha256 digests, no requirements or flags, and no tokens
 # except of the given type (the root volume's first-boot token). <device> may be a header file:
 # luks_open_checked passes the copy it opens from.
 luks_header_allowed() {
@@ -75,6 +76,7 @@ luks_header_allowed() {
             and .area.key_size == 64)
         and (.segments | length) == 1
         and all(.segments[]; .type == "crypt" and .encryption == "aes-xts-plain64"
+            and .offset == "16777216" and .size == "dynamic"
             and .integrity == null and (.sector_size == 512 or .sector_size == 4096))
         and all(.digests[]; .type == "pbkdf2" and .hash == "sha256")
         and all(.tokens[]; $tok != "" and .type == $tok and (.keyslots | length) == 0)
@@ -111,13 +113,14 @@ luks_open_checked() {
 }
 
 # _luks_header_commit <mapping name> <device>
-# Writes the scratch copy <copy>.new to the device; on success it becomes the copy. On failure
-# the scratch copy is dropped and the device and the copy are as they were.
+# Writes the scratch copy <copy>.new to the device; on success it becomes the copy. If the write
+# fails the scratch copy is dropped and the device and the copy are as they were; if only the
+# copy cannot be replaced it no longer matches the device, so that fails too.
 _luks_header_commit() {
     local header="$LUKS_HEADER_DIR/$1"
     if cryptsetup luksHeaderRestore "$2" --header-backup-file "$header.new" \
             --batch-mode >/dev/null 2>&1; then
-        mv -f "$header.new" "$header"
+        mv -f "$header.new" "$header" || return 1
         return 0
     fi
     rm -f "$header.new"

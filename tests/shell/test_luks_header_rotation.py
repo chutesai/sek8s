@@ -127,6 +127,18 @@ def test_a_failed_write_back_leaves_the_copy_as_it_was(volume):
     assert sorted(p.name for p in copy.parent.iterdir()) == ["vol"]
 
 
+def test_a_copy_that_cannot_be_replaced_fails_the_change(volume):
+    tmp_path, device = volume
+    # mv fails only when replacing the kept copy; the stub's own edits still work.
+    fail_mv = 'mv() { [ "$3" = "$LUKS_HEADER_DIR/vol" ] && return 1; command mv "$@"; }'
+
+    result, _, _ = _run(
+        tmp_path, device, f"{fail_mv}\nluks_header_add_key vol {device} cur nxt"
+    )
+
+    assert result.returncode == 1
+
+
 def test_slots_are_written_back_only_when_every_kill_succeeded(volume):
     tmp_path, device = volume
 

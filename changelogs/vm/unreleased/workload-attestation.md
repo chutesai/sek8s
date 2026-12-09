@@ -298,8 +298,8 @@
 - The initramfs opens every LUKS volume (root, storage, cache, including a volume it has just
   formatted) from a copy of its header in tmpfs, used as a detached header, after checking that
   copy. Any other layout than the one the image writes is refused: LUKS2, aes-xts-plain64
-  keyslots with 512-bit keys and a sha256 AF, one aes-xts-plain64 crypt segment without
-  integrity, pbkdf2-sha256 digests, no requirements or flags, and no tokens except the root
+  keyslots with 512-bit keys and a sha256 AF, one aes-xts-plain64 crypt segment at the standard
+  16 MiB offset running to the end of the device, without integrity, pbkdf2-sha256 digests, no requirements or flags, and no tokens except the root
   volume's first-boot token. Passphrase rotation and the first-boot token removal change that
   same copy and write it back to the device with `luksHeaderRestore`; a failed write leaves the
   copy and the device unchanged. The copies are removed before the initramfs hands over `/run`.
