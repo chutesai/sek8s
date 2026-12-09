@@ -20,7 +20,10 @@ class NvEvidence:
 
 
 class NvEvidenceProvider:
-    """Async web server for admission webhook."""
+    """GPU and NVSwitch evidence from the chutes-nvevidence commands."""
+
+    def __init__(self, timeout: float):
+        self._timeout = timeout
 
     def __enter__(self):
         pynvml.nvmlInit()
@@ -57,13 +60,21 @@ class NvEvidenceProvider:
                 cwd="/var/log/attestation-service",
             )
 
-            await result.wait()
+            # communicate() reads both pipes while waiting: a child whose output outgrows a pipe
+            # blocks until it is read.
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    result.communicate(), self._timeout
+                )
+            except asyncio.TimeoutError:
+                result.kill()
+                await result.wait()
+                raise NvTrustException(
+                    f"{command} evidence timed out after {self._timeout:.0f}s"
+                )
 
             if result.returncode == 0:
-                if result.stdout is None:
-                    raise NvTrustException("No stdout from evidence command")
-                result_output = await result.stdout.read()
-                output_str = result_output.decode()
+                output_str = stdout.decode()
 
                 # Get the last non-empty line
                 lines = [
@@ -75,10 +86,7 @@ class NvEvidenceProvider:
                 logger.info(f"Successfully gathered {command} evidence")
                 return lines[-1]
             else:
-                if result.stderr is None:
-                    raise NvTrustException("No stderr from evidence command")
-                result_output = await result.stderr.read()
-                logger.error(f"Failed to gather {command} evidence:{result_output!r}")
+                logger.error(f"Failed to gather {command} evidence:{stderr!r}")
                 raise NvTrustException("Failed to gather evidence.")
         except Exception as e:
             logger.error(f"Unexpected error gathering {command} evidence:{e}")

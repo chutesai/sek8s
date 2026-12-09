@@ -100,7 +100,9 @@ class AttestationServer(WebServer):
                 request, nonce, _normalize_gpu_ids(gpu_ids)
             )
             # Evidence first: the quote binds the exact evidence strings returned with it.
-            with NvEvidenceProvider() as nvtrust_provider:
+            with NvEvidenceProvider(
+                self.config.nvevidence_timeout_seconds
+            ) as nvtrust_provider:
                 evidence = await nvtrust_provider.get_evidence(
                     self.config.hostname, nonce, gpus
                 )

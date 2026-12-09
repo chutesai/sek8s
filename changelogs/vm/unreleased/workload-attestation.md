@@ -176,6 +176,9 @@
   entry is unchanged. The keyless `gcr.io/distroless` entry is removed; those images follow the
   `gcr.io` rule.
 - cosign 2.6.3 → 3.1.6.
+- The attestation service reads `chutes-nvevidence` output while the command runs, so evidence
+  larger than a pipe no longer hangs it, and kills a run that exceeds
+  `NVEVIDENCE_TIMEOUT_SECONDS` (default 60).
 - The admission controller treats a cosign run as rate-limited or the registry as unavailable
   only when cosign fails, from its error output, and only on phrases an image name cannot
   contain, so an image named like a rate limit no longer blocks verification of others.

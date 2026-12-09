@@ -1,6 +1,8 @@
 """NvEvidenceProvider: GPU and NVSwitch evidence from the chutes-nvevidence commands."""
 
+import asyncio
 import json
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -15,9 +17,9 @@ SWITCH_EVIDENCE = json.dumps([{"evidence": "s"}])
 
 def _process(stdout: str, returncode: int = 0):
     process = MagicMock(returncode=returncode)
-    process.wait = AsyncMock()
-    process.stdout.read = AsyncMock(return_value=f"log line\n{stdout}\n".encode())
-    process.stderr.read = AsyncMock(return_value=b"boom")
+    process.communicate = AsyncMock(
+        return_value=(f"log line\n{stdout}\n".encode(), b"boom")
+    )
     return process
 
 
@@ -37,7 +39,7 @@ def _commands(gpus=GPU_EVIDENCE, switches=SWITCH_EVIDENCE, failing=None):
 @pytest.fixture
 def provider():
     with patch.object(NvEvidenceProvider, "_get_gpu_ids", return_value=GPUS):
-        yield NvEvidenceProvider()
+        yield NvEvidenceProvider(timeout=5.0)
 
 
 @pytest.mark.asyncio
@@ -82,3 +84,42 @@ async def test_a_failed_command_is_reported(provider, failing):
     with _commands(failing=failing):
         with pytest.raises(NvTrustException, match=f"{failing} evidence"):
             await provider.get_evidence("node", "n" * 64)
+
+
+@pytest.mark.asyncio
+async def test_evidence_larger_than_a_pipe_is_read_in_full(provider):
+    """The child blocks writing once a pipe is full; the output must be read while it runs."""
+    evidence = json.dumps([{"evidence": "x" * 300_000}])
+    script = (
+        "import json, sys; "
+        "sys.stdout.write('log line\\n' + json.dumps([{'evidence': 'x' * 300_000}]) + '\\n')"
+    )
+    spawn = asyncio.create_subprocess_exec
+
+    async def chutes_nvevidence(*argv, **kwargs):
+        return await spawn(
+            sys.executable,
+            "-c",
+            script,
+            stdout=kwargs["stdout"],
+            stderr=kwargs["stderr"],
+        )
+
+    with patch("asyncio.create_subprocess_exec", side_effect=chutes_nvevidence):
+        result = await asyncio.wait_for(provider._gather("switches", "vm", "n"), 10)
+
+    assert result == evidence
+
+
+@pytest.mark.asyncio
+async def test_a_run_past_the_timeout_is_killed(provider):
+    process = MagicMock(returncode=None)
+    process.communicate = AsyncMock(side_effect=asyncio.TimeoutError)
+    process.wait = AsyncMock()
+
+    with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=process)):
+        with pytest.raises(NvTrustException):
+            await provider._gather("gpus", "vm", "n")
+
+    process.kill.assert_called_once()
+    process.wait.assert_awaited_once()

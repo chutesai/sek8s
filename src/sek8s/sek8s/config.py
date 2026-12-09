@@ -37,6 +37,10 @@ class AttestationServiceConfig(ServerConfig):
     cri_list_timeout_seconds: float = Field(
         default=15.0, alias="CRI_LIST_TIMEOUT_SECONDS", gt=0.0, le=60.0
     )
+    # Per chutes-nvevidence run; the child is killed when it is exceeded.
+    nvevidence_timeout_seconds: float = Field(
+        default=60.0, alias="NVEVIDENCE_TIMEOUT_SECONDS", gt=0.0, le=300.0
+    )
 
     model_config = SettingsConfigDict(
         env_file_encoding="utf-8", case_sensitive=False, extra="ignore"

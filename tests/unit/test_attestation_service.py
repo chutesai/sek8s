@@ -92,7 +92,7 @@ def attestation_client(monkeypatch, sample_devices):
     )
     monkeypatch.setattr(
         "sek8s.services.attestation.NvEvidenceProvider",
-        lambda: nvtrust_provider,
+        lambda timeout: nvtrust_provider,
     )
 
     config = AttestationServiceConfig(
