@@ -1,11 +1,9 @@
-"""k3s-image-store-reset.sh: before k3s starts, the image store keeps only content whose sha256
-matches its name and image records that point at the digest they are named for, and loses every
-container record and unpacked layer. A store reached through a symlink is refused.
+"""k3s-image-store-reset.sh: before k3s starts, the image store is replaced by one holding only the
+content blobs whose sha256 matches their name; containerd's metadata, unpacked layers and every
+other state directory are removed without running containerd. A store reached through a symlink is
+refused, and a hash run that does not cover every blob stops the boot.
 
-The script runs as a copy with its fixed paths under tmp_path. A stub k3s "extracts" a bundle whose
-containerd idles and whose ctr acts on state files: one container id per line in containers, one
-"<key> <parent>" per line in snapshots, one "<name> <target digest>" per line in images. Each ctr
-call is recorded.
+The script runs as a copy with its store path under tmp_path.
 """
 
 import hashlib
@@ -14,39 +12,7 @@ import pytest
 from conftest import REPO
 
 SCRIPT = REPO / "ansible/guest/roles/k3s/files/k3s-image-store-reset.sh"
-
-CTR_STUB = r"""#!/usr/bin/env bash
-# drop --address <sock> --namespace <ns>
-shift 4
-echo "$*" >> "$STATE/calls"
-case "$1 $2" in
-  "version ") [ -e "$STATE/down" ] && exit 1; exit 0 ;;
-  "content rm") exit 0 ;;
-  "images ls")
-    echo "REF TYPE DIGEST SIZE PLATFORMS LABELS"
-    awk '{ print $1, "application/vnd.oci.image.index.v1+json", $2, "1 MiB", "linux/amd64", "-" }' \
-      "$STATE/images" ;;
-  "images rm") grep -v "^$3 " "$STATE/images" > "$STATE/images.new"; mv "$STATE/images.new" "$STATE/images" ;;
-  "containers ls") cat "$STATE/containers" ;;
-  "containers rm") sed -i "/^$3\$/d" "$STATE/containers" ;;
-  "snapshots ls")
-    echo "KEY PARENT KIND"
-    awk '{ print $1, ($2 == "-" ? "" : $2), "Committed" }' "$STATE/snapshots" ;;
-  "snapshots rm")
-    [ "$3" = "${FAIL_SNAPSHOT:-none}" ] && exit 1
-    sed -i "/^$3 /d" "$STATE/snapshots" ;;
-  *) [ "$1" = version ] && exit 0 ;;
-esac
-"""
-
-K3S_STUB = r"""#!/usr/bin/env bash
-# Extract: a bundle with an idle containerd and the ctr stub.
-mkdir -p "$DATA/bundle/bin"
-printf '#!/usr/bin/env bash\n[ -e "$STATE/down" ] && exit 1\nexec sleep 300\n' > "$DATA/bundle/bin/containerd"
-cp "$CTR_SOURCE" "$DATA/bundle/bin/ctr"
-chmod +x "$DATA/bundle/bin/containerd" "$DATA/bundle/bin/ctr"
-ln -sfn "$DATA/bundle" "$DATA/current"
-"""
+CONTENT = "io.containerd.content.v1.content/blobs/sha256"
 
 
 def _blob(blobs, content, name=None):
@@ -58,122 +24,90 @@ def _blob(blobs, content, name=None):
 @pytest.fixture
 def store(shell):
     root = shell.tmp / "containerd"
-    meta = root / "io.containerd.metadata.v1.bolt"
-    meta.mkdir(parents=True)
-    (meta / "meta.db").write_text("db")
-    blobs = root / "io.containerd.content.v1.content/blobs/sha256"
+    (root / "io.containerd.metadata.v1.bolt").mkdir(parents=True)
+    (root / "io.containerd.metadata.v1.bolt/meta.db").write_text("db")
+    (root / "io.containerd.snapshotter.v1.overlayfs/snapshots/1/fs").mkdir(parents=True)
+    (root / "io.containerd.content.v1.content/ingest/x").mkdir(parents=True)
+    (root / "io.containerd.grpc.v1.cri/containers").mkdir(parents=True)
+    (root / "containerd.log").write_text("log")
+    blobs = root / CONTENT
     blobs.mkdir(parents=True)
-    snapshotter = root / "io.containerd.snapshotter.v1.overlayfs"
-    (snapshotter / "snapshots/1/fs").mkdir(parents=True)
-    (snapshotter / "metadata.db").write_text("db")
-    state = shell.tmp / "state"
-    state.mkdir()
-    (state / "containers").write_text("")
-    (state / "snapshots").write_text("")
-    (state / "images").write_text("")
-    data = shell.tmp / "data"
 
-    ctr_source = shell.tmp / "ctr-stub"
-    ctr_source.write_text(CTR_STUB)
-    k3s = shell.tmp / "k3s"
-    k3s.write_text(K3S_STUB)
-    k3s.chmod(0o755)
-
-    replacements = {
-        "K3S=/usr/local/bin/k3s": f"K3S={k3s}",
-        "DATA_DIR=/var/lib/rancher/k3s/data": f"DATA_DIR={data}",
-        "ROOT=/var/lib/rancher/k3s/agent/containerd": f"ROOT={root}",
-        "RUN=/run/k3s-image-store-reset": f"RUN={shell.tmp / 'run'}",
-    }
     text = SCRIPT.read_text()
-    for old, new in replacements.items():
-        assert old in text, old
-        text = text.replace(old, new)
+    old = "ROOT=/var/lib/rancher/k3s/agent/containerd"
+    assert old in text
     script = shell.tmp / "k3s-image-store-reset.sh"
-    script.write_text(text)
+    script.write_text(text.replace(old, f"ROOT={root}"))
 
     def _run(**env):
-        result = shell.run(
-            str(script),
-            env={
-                "STATE": str(state),
-                "DATA": str(data),
-                "CTR_SOURCE": str(ctr_source),
-                **env,
-            },
-        )
-        calls = (
-            (state / "calls").read_text().splitlines()
-            if (state / "calls").exists()
-            else []
-        )
-        changes = ("content rm", "images rm", "containers rm", "snapshots rm")
-        return result, [c for c in calls if c.startswith(changes)]
+        return shell.run(str(script), env=env)
 
-    _run.root, _run.blobs, _run.state = root, blobs, state
-    _run.snapshotter = snapshotter
+    _run.root, _run.blobs = root, blobs
     return _run
 
 
-def test_nothing_is_done_before_the_store_exists(store):
-    (store.root / "io.containerd.metadata.v1.bolt/meta.db").unlink()
-
-    result, calls = store()
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert calls == []
-    assert store.snapshotter.exists()
+def _tree(root):
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
 
 
-def test_content_whose_sha256_does_not_match_its_name_is_removed(store):
+def test_only_verified_blobs_are_kept(store):
     good = _blob(store.blobs, b"layer")
     bad = _blob(store.blobs, b"altered", name=hashlib.sha256(b"original").hexdigest())
 
-    result, calls = store()
+    result = store()
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert calls == [f"content rm sha256:{bad}"]
-    assert f"sha256:{good}" not in " ".join(calls)
-
-
-def test_every_container_record_and_snapshot_is_removed_children_first(store):
-    (store.state / "containers").write_text("c1\nc2\n")
-    (store.state / "snapshots").write_text("base -\nmid base\ntop mid\nother base\n")
-
-    result, calls = store()
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert calls[:2] == ["containers rm c1", "containers rm c2"]
-    removed = [c.split()[-1] for c in calls if c.startswith("snapshots rm")]
-    assert sorted(removed) == ["base", "mid", "other", "top"]
-    assert removed.index("top") < removed.index("mid") < removed.index("base")
-    assert removed.index("other") < removed.index("base")
-    assert not store.snapshotter.exists()
-    assert (
-        "Removed 0 mismatched blob(s), 0 mismatched image record(s), 2 container record(s)"
-        " and 4 snapshot(s)" in result.stdout
+    assert _tree(store.root) == sorted(
+        [
+            "io.containerd.content.v1.content",
+            "io.containerd.content.v1.content/blobs",
+            CONTENT,
+            f"{CONTENT}/{good}",
+        ]
     )
+    assert (store.blobs / good).read_bytes() == b"layer"
+    assert f"content sha256:{bad} does not match its name" in result.stdout
+    assert "Kept 1 verified blob(s); removed 1 other content entries" in result.stdout
+    assert (store.root.stat().st_mode & 0o777) == 0o700
+    assert not store.root.with_name("containerd.old").exists()
 
 
-def test_a_snapshot_that_cannot_be_removed_stops_k3s_and_keeps_the_layers(store):
-    (store.state / "snapshots").write_text("base -\ntop base\n")
+def test_a_store_without_blobs_is_emptied(store):
+    store.blobs.rmdir()
 
-    result, _ = store(FAIL_SNAPSHOT="top")
+    result = store()
 
-    assert result.returncode == 1
-    assert "could not remove snapshot top" in result.stdout
-    assert store.snapshotter.exists()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _tree(store.root) == [
+        "io.containerd.content.v1.content",
+        "io.containerd.content.v1.content/blobs",
+    ]
 
 
-def test_a_containerd_that_fails_to_start_stops_k3s(store):
-    (store.state / "down").write_text("")
+def test_nothing_is_done_before_the_store_exists(store, shell):
+    root = shell.tmp / "containerd"
+    for path in sorted(root.rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+    root.rmdir()
 
-    result, calls = store()
+    result = store()
 
-    assert result.returncode == 1
-    assert "containerd exited" in result.stdout
-    assert calls == []
-    assert store.snapshotter.exists()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "nothing to reset" in result.stdout
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("suffix", ["  ", ".tmp", "-X"])
+def test_a_blob_not_named_by_64_hex_digits_is_removed_unhashed(store, suffix):
+    content = b"padded"
+    _blob(store.blobs, content, name=hashlib.sha256(content).hexdigest() + suffix)
+    _blob(store.blobs, b"upper", name=hashlib.sha256(b"upper").hexdigest().upper())
+
+    result = store()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert list(store.blobs.iterdir()) == []
+    assert "removed 2 other content entries" in result.stdout
 
 
 def test_a_blob_entry_that_is_not_a_regular_file_is_removed_without_following_it(store):
@@ -182,14 +116,24 @@ def test_a_blob_entry_that_is_not_a_regular_file_is_removed_without_following_it
     (store.blobs / linked).symlink_to(store.blobs / good)
     (store.blobs / "nested").mkdir()
 
-    result, calls = store()
+    result = store()
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"content rm sha256:{linked}" in calls
-    assert not (store.blobs / linked).is_symlink()
-    assert not (store.blobs / "nested").exists()
+    assert sorted(p.name for p in store.blobs.iterdir()) == [good]
     assert (store.blobs / good).read_bytes() == b"manifest"
-    assert f"content rm sha256:{good}" not in calls
+
+
+def test_hashes_that_do_not_cover_every_blob_stop_k3s(store, shell):
+    _blob(store.blobs, b"one")
+    _blob(store.blobs, b"two")
+    # A sha256sum that reports only the first file it is given.
+    shell.stub("sha256sum", 'shift; exec /usr/bin/sha256sum -- "$1"\n')
+
+    result = store()
+
+    assert result.returncode == 1
+    assert "the hashes do not cover every blob" in result.stdout
+    assert (store.root / "io.containerd.metadata.v1.bolt/meta.db").exists()
 
 
 @pytest.mark.parametrize("redirected", ["root", "blobs"])
@@ -199,25 +143,34 @@ def test_a_store_reached_through_a_symlink_stops_k3s(store, redirected):
     path.rename(real)
     path.symlink_to(real)
 
-    result, calls = store()
+    result = store()
 
     assert result.returncode == 1
     assert "is reached through a symlink" in result.stdout
-    assert calls == []
+    assert path.is_symlink()
 
 
-def test_an_image_record_named_for_a_digest_must_point_at_it(store):
-    pinned, other = "sha256:" + "a" * 64, "sha256:" + "b" * 64
-    (store.state / "images").write_text(
-        f"registry.example/app@{pinned} {pinned}\n"
-        f"registry.example/forged@{pinned} {other}\n"
-        f"registry.example/app:1.0 {other}\n"
-    )
+@pytest.mark.parametrize("leftover", ["containerd.new", "containerd.old"])
+def test_a_swap_interrupted_by_an_earlier_boot_is_discarded(store, leftover):
+    stale = store.root.with_name(leftover)
+    (stale / CONTENT).mkdir(parents=True)
+    _blob(stale / CONTENT, b"unchecked", name="0" * 64)
+    good = _blob(store.blobs, b"layer")
 
-    result, calls = store()
+    result = store()
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert [c for c in calls if c.startswith("images rm")] == [
-        f"images rm registry.example/forged@{pinned}"
-    ]
-    assert "1 mismatched image record(s)" in result.stdout
+    assert not stale.exists()
+    assert sorted(p.name for p in store.blobs.iterdir()) == [good]
+
+
+def test_a_leftover_symlink_is_removed_without_following_it(store, shell):
+    target = shell.tmp / "elsewhere"
+    target.mkdir()
+    (target / "keep").write_text("x")
+    store.root.with_name("containerd.old").symlink_to(target)
+
+    result = store()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "keep").read_text() == "x"
