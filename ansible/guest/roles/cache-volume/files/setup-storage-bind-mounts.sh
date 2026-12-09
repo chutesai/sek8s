@@ -21,6 +21,22 @@ fi
 
 # --- Helpers ---
 
+# Exit unless every existing component of $STORAGE_BASE/<rel> is a real directory, not a link.
+# Files on the volume are written at runtime (a hostPath pod mounts chutes-agent), and each
+# step below would follow a link off it: mkdir -p, find -delete, rsync --delete, mount --bind,
+# chown/chmod -R.
+require_real_dirs() {
+    local rel="$1" path="$STORAGE_BASE" part
+    local IFS=/
+    for part in $rel; do
+        path="$path/$part"
+        if [[ -L "$path" ]] || { [[ -e "$path" ]] && [[ ! -d "$path" ]]; }; then
+            log "ERROR: $path is not a directory; refusing to use the storage volume"
+            exit 1
+        fi
+    done
+}
+
 # One-time sync from root filesystem to storage, protected by a completion marker.
 # If no marker exists the storage dir is wiped first to handle partially-interrupted syncs.
 # Args: $1 = root fs path (source), $2 = storage path (destination), $3 = marker name
@@ -204,6 +220,23 @@ MOUNT_ONLY=(
     "admission-controller-certs /etc/admission-controller/certs"
     "chutes-agent               /var/lib/chutes/agent"
 )
+
+# Every storage path used below, checked before any of them is touched.
+for entry in "${SYNC_MOUNTS[@]}" "${MOUNT_ONLY[@]}"; do
+    read -r storage_subdir _ <<< "$entry"
+    require_real_dirs "$storage_subdir"
+done
+for entry in "${ALWAYS_SYNC_DIRS[@]}"; do
+    read -r _ storage_subdir <<< "$entry"
+    require_real_dirs "$storage_subdir"
+done
+require_real_dirs ".sync-markers"
+require_real_dirs "k3s/init-markers"
+require_real_dirs "k3s/server/db"
+if [[ -L "${STORAGE_BASE}/rancher-config/registries.yaml" ]]; then
+    log "ERROR: ${STORAGE_BASE}/rancher-config/registries.yaml is a link; refusing to use the storage volume"
+    exit 1
+fi
 
 for entry in "${SYNC_MOUNTS[@]}"; do
     read -r storage_subdir root_path <<< "$entry"

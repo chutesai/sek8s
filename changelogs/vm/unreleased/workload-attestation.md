@@ -185,6 +185,9 @@
 - `setup-storage-bind-mounts.sh` refreshes `/var/lib/kubelet/seccomp` from the image into the
   storage volume on every boot, as it does for the k3s static manifests, so an upgraded VM runs
   the image's seccomp profiles.
+- `setup-storage-bind-mounts.sh` exits before touching the storage volume if any directory it
+  uses there, or a parent of one, is not a real directory, or if `registries.yaml` there is a
+  link.
 - On an RTMR3 mismatch, `rootfs-verify` writes the per-file hashes to
   `/run/sek8s/rootfs-verify-files.txt` and prints only the computed and hardware values.
 - NVIDIA Container Toolkit pinned at 1.20.2 (`nvidia_container_toolkit_version`;
