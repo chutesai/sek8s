@@ -258,3 +258,78 @@ def test_an_existing_k3s_copy_is_replaced_not_merged(pc, registries):
     assert pc.write_k3s_registries(None, None)
 
     assert set(pc.yaml.safe_load(out.read_text())["configs"]) == {"registry.chutes.ai"}
+
+
+# --- network config: one interface, one address, the one the initramfs checked ---------
+
+NETWORK = """network:
+  version: 2
+  ethernets:
+    any-ethernet:
+      match:
+        name: "en*"
+      addresses:
+        - 10.10.0.5/24
+      routes:
+        - to: default
+          via: 10.10.0.1
+      nameservers:
+        addresses:
+          - 1.1.1.1
+"""
+
+
+def test_the_generated_network_config_is_valid(pc):
+    assert pc.validate_network_config(NETWORK)[0]
+    assert pc.initramfs_guest_address(NETWORK) == "10.10.0.5/24"
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(
+            NETWORK.replace(
+                "  ethernets:\n",
+                "  ethernets:\n    decoy:\n      addresses:\n"
+                "        - 10.10.0.9/24\n",
+            ),
+            id="decoy-interface-first",
+        ),
+        pytest.param(
+            NETWORK.replace(
+                "        - 10.10.0.5/24\n",
+                "        - 10.10.0.5/24\n        - 172.17.0.9/16\n",
+            ),
+            id="second-address",
+        ),
+        pytest.param(
+            NETWORK
+            + "  bridges:\n    br0:\n      addresses:\n        - 172.17.0.9/16\n",
+            id="bridge",
+        ),
+        pytest.param(
+            NETWORK.replace(
+                "      addresses:\n        - 10.10.0.5/24\n", "      dhcp4: true\n"
+            ),
+            id="dhcp",
+        ),
+        pytest.param(
+            NETWORK.replace(
+                "      addresses:\n        - 10.10.0.5/24\n",
+                "      addresses: [10.10.0.5/24]\n",
+            ),
+            id="flow-list-the-initramfs-misreads",
+        ),
+        pytest.param(
+            NETWORK.replace(
+                "      match:\n",
+                "      # addresses:\n      #   - 10.10.0.5/24\n      match:\n",
+            ).replace("        - 10.10.0.5/24\n", "        - 172.17.0.9/16\n"),
+            id="commented-address-first",
+        ),
+        pytest.param("network: {version: 2}\n", id="no-ethernets"),
+        pytest.param("version: 2\n", id="no-network-section"),
+    ],
+)
+def test_anything_but_the_checked_address_is_refused(pc, config):
+    assert not pc.validate_network_config(config)[0]

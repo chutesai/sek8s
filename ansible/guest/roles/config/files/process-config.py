@@ -155,41 +155,50 @@ def validate_hostname(hostname):
     
     return True, "Hostname is valid"
 
+def initramfs_guest_address(network_config):
+    """The address setup_network in the initramfs takes and checks: the line after the file's
+    first ``addresses:``, less leading spaces and dashes (its awk, line for line)."""
+    lines = network_config.splitlines()
+    for i, line in enumerate(lines):
+        if "addresses:" in line:
+            return lines[i + 1].lstrip(" -") if i + 1 < len(lines) else ""
+    return ""
+
+
 def validate_network_config(network_config):
-    """Validate network configuration YAML"""
+    """One ethernet interface with one static address, which must be the address the initramfs
+    checked: netplan applies the whole file, so nothing in it may bring up another."""
     try:
         content = yaml.safe_load(network_config)
     except yaml.YAMLError as e:
         return False, f"Invalid YAML: {e}"
-    
-    if not isinstance(content, dict):
-        return False, "Network config must be a dictionary"
-    
+
+    if not isinstance(content, dict) or not isinstance(content.get('network'), dict):
+        return False, "Network config must have a 'network' section"
     config: dict = content['network']
-    # Check for required version
     if config.get('version') != 2:
         return False, "Network config must have version: 2"
-    
-    # Validate ethernets section
-    if 'ethernets' not in config:
-        return False, "Network config must have 'ethernets' section"
-    
-    ethernets = config['ethernets']
-    if not isinstance(ethernets, dict):
-        return False, "ethernets must be a dictionary"
-    
-    # For now, just validate structure - don't enforce specific interface names
-    for interface, settings in ethernets.items():
-        if not isinstance(settings, dict):
-            return False, f"Settings for interface {interface} must be a dictionary"
-        
-        # Allow either static config (addresses) or DHCP
-        has_addresses = 'addresses' in settings
-        has_dhcp = settings.get('dhcp4') is True or settings.get('dhcp6') is True
-        
-        if not has_addresses and not has_dhcp:
-            return False, f"Interface {interface} must have either addresses or DHCP enabled"
-    
+    other = sorted(set(config) - {'version', 'renderer', 'ethernets'})
+    if other:
+        return False, f"Network config may configure only ethernets, not {', '.join(other)}"
+
+    ethernets = config.get('ethernets')
+    if not isinstance(ethernets, dict) or len(ethernets) != 1:
+        return False, "Network config must configure exactly one ethernet interface"
+    (interface, settings), = ethernets.items()
+    if not isinstance(settings, dict):
+        return False, f"Settings for interface {interface} must be a dictionary"
+    if settings.get('dhcp4') or settings.get('dhcp6'):
+        return False, f"Interface {interface} must use a static address, not DHCP"
+    addresses = settings.get('addresses')
+    if not isinstance(addresses, list) or len(addresses) != 1:
+        return False, f"Interface {interface} must have exactly one address"
+    if str(addresses[0]) != initramfs_guest_address(network_config):
+        return False, (
+            f"Interface {interface} address must be the first 'addresses:' entry in the file, "
+            "which is the one checked at boot"
+        )
+
     return True, "Network config is valid"
 
 
