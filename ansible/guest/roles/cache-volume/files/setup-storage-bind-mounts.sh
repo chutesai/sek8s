@@ -98,7 +98,8 @@ always_sync_admission_certs() {
     local dest="${STORAGE_BASE}/admission-controller-certs"
     if [[ -d "$src" ]]; then
         mkdir -p "$dest"
-        if rsync -a --delete "$src/" "$dest/"; then
+        # --checksum (-c): a same-size, same-mtime openssl.cnf with other content is replaced too.
+        if rsync -ac --delete "$src/" "$dest/"; then
             log "Synced admission certs: $src -> $dest"
         else
             log "ERROR: Failed to sync admission certs"

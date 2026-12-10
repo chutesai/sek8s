@@ -153,3 +153,20 @@ def test_only_single_link_files_and_directories_stay_in_chutes_agent(storage):
     ]
     assert (storage.outside / "keep").read_text() == "not the volume's"
     assert (storage.outside / "keep").stat().st_nlink == 1
+
+
+def test_an_altered_openssl_cnf_is_replaced_even_with_the_same_size_and_time(storage):
+    """openssl.cnf can load a provider module; the storage copy must be the image's."""
+    image = storage.base.parent.parent / "etc/admission-controller/certs/openssl.cnf"
+    image.write_text("[req]\ndistinguished_name = dn\n")
+    stored = storage.base / "admission-controller-certs/openssl.cnf"
+    stored.parent.mkdir(parents=True)
+    stored.write_text("[req]\ndistinguished_name = XX\n")
+    st = image.stat()
+    os.utime(stored, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    result, _ = storage()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert stored.read_text() == image.read_text()
+
