@@ -222,8 +222,9 @@
   and so is a file with anything but printable ASCII and newlines (in the file and in every
   decoded value), a repeated YAML key, an explicit YAML tag, or a top-level key other than
   `network`.
-- IPv6 is disabled on the kernel command line (`ipv6.disable=1`); the cluster is IPv4-only. The
-  `ipv6_enabled` build variable and its sysctl task are gone.
+- IPv6 is disabled on the kernel command line (`ipv6.disable=1`, from
+  `/etc/default/grub.d/60-disable-ipv6.cfg`) in debug and production builds; the cluster is
+  IPv4-only. The `ipv6_enabled` build variable and its sysctl task are gone.
 - On an RTMR3 mismatch, `rootfs-verify` writes the per-file hashes to
   `/run/sek8s/rootfs-verify-files.txt` and prints only the computed and hardware values.
 - NVIDIA Container Toolkit pinned at 1.20.2 (`nvidia_container_toolkit_version`;

@@ -390,6 +390,29 @@
         name: lock-accounts
       when: not (debug_build | default(false))
 
+# Debug and production alike, so a debug guest runs the same network stack. ipv6.disable=1
+# removes IPv6 from the kernel: the cluster is IPv4-only, and its network policies would not
+# cover IPv6 link-local traffic between pods and the node. A grub.d file is read after
+# /etc/default/grub, so it appends to whatever GRUB_CMDLINE_LINUX disable-console sets.
+# Measured — the cmdline reaches <image>.cmdline.
+- name: Disable IPv6
+  hosts: vm
+  become: true
+  tags:
+    - disable-ipv6
+    - build
+  handlers:
+    - name: Global handlers
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../handlers/main.yml"
+  tasks:
+    - name: Disable IPv6 on the kernel command line
+      ansible.builtin.copy:
+        dest: /etc/default/grub.d/60-disable-ipv6.cfg
+        content: |
+          GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX} ipv6.disable=1"
+        mode: "0644"
+      notify: update grub
+
 - name: Disable console access
   hosts: vm
   become: true

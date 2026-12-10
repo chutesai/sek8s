@@ -3,7 +3,7 @@
 #
 # Sets up the kernel modules, sysctl, and userspace packages the container
 # runtime needs.  Runs for all build types.  IPv6 is disabled on the kernel
-# command line (disable-console).
+# command line (playbooks/chutes-miner-vm.yml, "Disable IPv6").
 #
 # Idempotent: safe to re-run. No flags or conditionals.
 
