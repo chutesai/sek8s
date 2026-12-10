@@ -106,7 +106,8 @@ def test_cluster_ranges_lie_inside_the_private_ranges():
 
 def _setup_network(tmp_path, address):
     """Run setup_network against a network-config.yaml, with a fail-open handle_failure (as on a
-    debug build) and the system commands stubbed; return (exit code, poweroff called).
+    debug build) and the system commands stubbed; return (exit code, poweroff called, the
+    recorded address or None).
     """
     cfg = tmp_path / "tdx-config"
     cfg.mkdir()
@@ -120,6 +121,8 @@ def _setup_network(tmp_path, address):
     start, end = text.index('GUEST_PRIVATE_CIDRS="'), text.index("read_vm_name() {")
     functions = text[start:end]
     functions = functions.replace("/run/tdx-config", str(cfg))
+    recorded = tmp_path / "guest-address"
+    functions = functions.replace("/run/chutes/guest-address", str(recorded))
     script = f"""
 log_begin_msg() {{ :; }}; log_end_msg() {{ :; }}; log_failure_msg() {{ :; }}
 handle_failure() {{ :; }}
@@ -129,17 +132,21 @@ poweroff() {{ echo called > {record}; }}
 setup_network
 """
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
-    return result.returncode, record.exists()
+    address = recorded.read_text() if recorded.exists() else None
+    return result.returncode, record.exists(), address
 
 
 def test_refused_address_powers_off_even_with_a_fail_open_handler(tmp_path):
-    rc, powered_off = _setup_network(tmp_path, "10.42.0.5/24")
+    rc, powered_off, recorded = _setup_network(tmp_path, "10.42.0.5/24")
 
     assert powered_off
     assert rc != 0
+    assert recorded is None
 
 
 def test_allowed_address_does_not_power_off(tmp_path):
-    _, powered_off = _setup_network(tmp_path, "192.168.100.2/24")
+    _, powered_off, recorded = _setup_network(tmp_path, "192.168.100.2/24")
 
     assert not powered_off
+    # The root filesystem requires netplan's address to be exactly this one.
+    assert recorded == "192.168.100.2/24\n"

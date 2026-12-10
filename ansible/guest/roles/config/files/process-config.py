@@ -155,21 +155,37 @@ def validate_hostname(hostname):
     
     return True, "Hostname is valid"
 
-def initramfs_guest_address(network_config):
-    """The address setup_network in the initramfs takes and checks: the line after the file's
-    first ``addresses:``, less leading spaces and dashes (its awk, line for line)."""
-    lines = network_config.splitlines()
-    for i, line in enumerate(lines):
-        if "addresses:" in line:
-            return lines[i + 1].lstrip(" -") if i + 1 < len(lines) else ""
-    return ""
+# The address the initramfs range-checked (setup_network); netplan must apply exactly this one.
+GUEST_ADDRESS_FILE = "/run/chutes/guest-address"
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a repeated mapping key, which SafeLoader keeps the last of."""
+
+
+def _construct_unique_mapping(loader, node, deep=False):
+    mapping = loader.construct_mapping(node, deep=deep)
+    if len(mapping) != len(node.value):
+        raise yaml.constructor.ConstructorError(
+            None, None, "repeated mapping key", node.start_mark
+        )
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
+)
 
 
 def validate_network_config(network_config):
     """One ethernet interface with one static address, which must be the address the initramfs
-    checked: netplan applies the whole file, so nothing in it may bring up another."""
+    range-checked and recorded: netplan applies the whole file, so nothing in it may bring up
+    another."""
+    # Printable ASCII and newlines only: the initramfs (awk) and YAML then split lines alike.
+    if any(not (" " <= ch <= "~" or ch == "\n") for ch in network_config):
+        return False, "Network config may contain only printable ASCII and newlines"
     try:
-        content = yaml.safe_load(network_config)
+        content = yaml.load(network_config, Loader=_UniqueKeyLoader)  # nosec B506
     except yaml.YAMLError as e:
         return False, f"Invalid YAML: {e}"
 
@@ -193,10 +209,14 @@ def validate_network_config(network_config):
     addresses = settings.get('addresses')
     if not isinstance(addresses, list) or len(addresses) != 1:
         return False, f"Interface {interface} must have exactly one address"
-    if str(addresses[0]) != initramfs_guest_address(network_config):
+    try:
+        with open(GUEST_ADDRESS_FILE) as f:
+            checked = f.read().strip()
+    except OSError as e:
+        return False, f"No address was checked at boot: {e}"
+    if str(addresses[0]) != checked:
         return False, (
-            f"Interface {interface} address must be the first 'addresses:' entry in the file, "
-            "which is the one checked at boot"
+            f"Interface {interface} address {addresses[0]} is not the address checked at boot"
         )
 
     return True, "Network config is valid"

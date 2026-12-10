@@ -209,8 +209,9 @@
   uses there, or a parent of one, is not a real directory, or if `registries.yaml` there is a
   link.
 - `config-manager` refuses a network config that is not one ethernet interface with one static
-  address, or whose address is not the one the initramfs checked at boot (the line after the
-  file's first `addresses:`). Other netplan sections and DHCP are refused.
+  address, or whose address is not the one the initramfs range-checked at boot, which the
+  initramfs records in `/run/chutes/guest-address`. Other netplan sections and DHCP are refused,
+  and so is a file with anything but printable ASCII and newlines, or with a repeated YAML key.
 - IPv6 is disabled on the kernel command line (`ipv6.disable=1`); the cluster is IPv4-only. The
   `ipv6_enabled` build variable and its sysctl task are gone.
 - On an RTMR3 mismatch, `rootfs-verify` writes the per-file hashes to

@@ -224,6 +224,9 @@ setup_network() {
         poweroff -f
         exit 1
     fi
+    # The ranges are checked here only: on the root filesystem, process-config.py requires the
+    # address netplan applies to be exactly this one.
+    printf '%s\n' "$ip_addr" > /run/chutes/guest-address
     log_end_msg 0
 
     log_begin_msg "Configuring $iface with $ip_addr"

@@ -52,6 +52,9 @@ def pc(monkeypatch, tmp_path):
         module, "MINER_CREDENTIALS_JSON", str(tmp_path / "miner-credentials.json")
     )
     monkeypatch.setattr(module, "LOG_FILE", str(tmp_path / "log" / "validator.log"))
+    guest_address = tmp_path / "guest-address"
+    guest_address.write_text("10.10.0.5/24\n")
+    monkeypatch.setattr(module, "GUEST_ADDRESS_FILE", str(guest_address))
     monkeypatch.setattr(os, "chown", lambda *args, **kwargs: None)
 
     module.volume = volume
@@ -260,7 +263,7 @@ def test_an_existing_k3s_copy_is_replaced_not_merged(pc, registries):
     assert set(pc.yaml.safe_load(out.read_text())["configs"]) == {"registry.chutes.ai"}
 
 
-# --- network config: one interface, one address, the one the initramfs checked ---------
+# --- network config: one interface, one address, the one the initramfs checked and recorded ---
 
 NETWORK = """network:
   version: 2
@@ -281,7 +284,12 @@ NETWORK = """network:
 
 def test_the_generated_network_config_is_valid(pc):
     assert pc.validate_network_config(NETWORK)[0]
-    assert pc.initramfs_guest_address(NETWORK) == "10.10.0.5/24"
+
+
+def test_without_a_recorded_address_the_config_is_refused(pc, tmp_path):
+    (tmp_path / "guest-address").unlink()
+
+    assert not pc.validate_network_config(NETWORK)[0]
 
 
 @pytest.mark.parametrize(
@@ -315,13 +323,6 @@ def test_the_generated_network_config_is_valid(pc):
         ),
         pytest.param(
             NETWORK.replace(
-                "      addresses:\n        - 10.10.0.5/24\n",
-                "      addresses: [10.10.0.5/24]\n",
-            ),
-            id="flow-list-the-initramfs-misreads",
-        ),
-        pytest.param(
-            NETWORK.replace(
                 "      match:\n",
                 "      # addresses:\n      #   - 10.10.0.5/24\n      match:\n",
             ).replace("        - 10.10.0.5/24\n", "        - 172.17.0.9/16\n"),
@@ -329,6 +330,29 @@ def test_the_generated_network_config_is_valid(pc):
         ),
         pytest.param("network: {version: 2}\n", id="no-ethernets"),
         pytest.param("version: 2\n", id="no-network-section"),
+        # The file as it is now, not as the initramfs read it: an address changed since boot.
+        pytest.param(
+            NETWORK.replace("10.10.0.5/24", "8.8.8.8/24"), id="changed-since-boot"
+        ),
+        # Line breaks awk and YAML split differently, and repeated keys (YAML keeps the last),
+        # are refused outright, even where the address itself is fine.
+        pytest.param(
+            NETWORK.replace("  version: 2\n", "  version: 2\r\n"), id="carriage-return"
+        ),
+        pytest.param(
+            NETWORK.replace("network:\n", "# note\u2028\nnetwork:\n"),
+            id="line-separator",
+        ),
+        pytest.param(
+            NETWORK.replace("network:\n", "# note\x85\nnetwork:\n"), id="next-line"
+        ),
+        pytest.param(
+            NETWORK.replace(
+                "      routes:\n",
+                "      dhcp4: false\n      dhcp4: false\n      routes:\n",
+            ),
+            id="duplicate-key",
+        ),
     ],
 )
 def test_anything_but_the_checked_address_is_refused(pc, config):
