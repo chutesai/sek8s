@@ -92,7 +92,8 @@
   written again. A kept entry that is a symbolic link, or of the wrong type, stops the boot.
 - New `k3s-image-store-reset.sh` runs in `k3s-pre-start.service` after `k3s-cluster-reset.sh`.
   Without running containerd, it removes every image content blob whose sha256 does not match its
-  name and anything in the blob directory that is not a regular file named by 64 hex digits, then
+  name and anything in the blob directory that is not a single-link regular file named by 64 hex
+  digits, then
   replaces the image store with one holding only the checked blobs: containerd's metadata
   database, image and container records, unpacked layers (snapshots) and every other state
   directory are removed. The next pull of an image fetches only its manifest, records the layers
@@ -207,7 +208,8 @@
   the image's seccomp profiles.
 - `setup-storage-bind-mounts.sh` exits before touching the storage volume if any directory it
   uses there, or a parent of one, is not a real directory, or if `registries.yaml` or a sync
-  marker under `.sync-markers` there is a link.
+  marker under `.sync-markers` there is a link. Before handing `chutes-agent` to uid 1000 it
+  removes everything there but directories and single-link regular files.
 - `config-manager` refuses a network config that is not one ethernet interface with one static
   address, or whose address is not the one the initramfs range-checked at boot, which the
   initramfs records in `/run/chutes/guest-address`. Other netplan sections and DHCP are refused,

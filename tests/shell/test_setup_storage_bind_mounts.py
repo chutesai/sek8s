@@ -6,6 +6,7 @@ them runs. The shipped script's absolute paths are rewritten into a temporary ro
 mount, mountpoint, chown and logger are stubs that record their calls.
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -133,3 +134,22 @@ def test_a_linked_sync_marker_stops_the_script_first(storage, target):
     assert "is a link" in result.stdout
     assert calls == []
     assert not (storage.outside / "created").exists()
+
+
+def test_only_single_link_files_and_directories_stay_in_chutes_agent(storage):
+    """The chown hands chutes-agent to the agent pod; a hard link would hand over the other name."""
+    agent = storage.base / "chutes-agent"
+    (agent / "state").mkdir(parents=True)
+    (agent / "state/config.json").write_text("{}")
+    (agent / "linked").hardlink_to(storage.outside / "keep")
+    os.mkfifo(agent / "fifo")
+
+    result, _ = storage()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(str(p.relative_to(agent)) for p in agent.rglob("*")) == [
+        "state",
+        "state/config.json",
+    ]
+    assert (storage.outside / "keep").read_text() == "not the volume's"
+    assert (storage.outside / "keep").stat().st_nlink == 1

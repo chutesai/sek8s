@@ -8,7 +8,7 @@
 # starts, without running containerd, this:
 #   1. refuses an image store reached through a symlink;
 #   2. removes every blob whose sha256 does not match its name, and anything in the blob directory
-#      that is not a regular file named by 64 hex digits;
+#      that is not a regular file with one link, named by 64 hex digits;
 #   3. replaces the store with a new one holding only that blob directory.
 # A pull then finds each layer already present and records it without downloading it (containerd's
 # shared content policy): only the manifest is fetched, and the image is unpacked again. Blobs no
@@ -52,17 +52,18 @@ if [[ ! -e "$ROOT" ]]; then
 fi
 
 # 1. Content: each blob is a regular file named by its sha256. Anything else there (a symlink, a
-# directory, another name) is never hashed, so it is removed unchecked. The hashes are then read
-# whole: one line per blob, each "<64 hex>  <64 hex>".
+# directory, another name, or a file with another name elsewhere on the volume, which could be
+# changed through that name after its check) is never hashed, so it is removed unchecked. The
+# hashes are then read whole: one line per blob, each "<64 hex>  <64 hex>".
 bad=0
 kept=0
 if [[ -d "$BLOBS" ]]; then
     find_other() {
         find "$BLOBS" -mindepth 1 -maxdepth 1 -regextype posix-extended \
-            \( ! -type f -o ! -regex '.*/[0-9a-f]{64}' \) -print0
+            \( ! -type f -o -links +1 -o ! -regex '.*/[0-9a-f]{64}' \) -print0
     }
     while IFS= read -r -d '' path; do
-        log "content entry ${path##*/} is not a regular file named by its digest; removing it"
+        log "content entry ${path##*/} is not a single-link regular file named by its digest; removing it"
         rm -rf --one-file-system -- "$path"
         bad=$((bad + 1))
     done < <(find_other)

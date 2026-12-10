@@ -174,3 +174,18 @@ def test_a_leftover_symlink_is_removed_without_following_it(store, shell):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert (target / "keep").read_text() == "x"
+
+
+def test_a_blob_with_another_name_on_the_volume_is_removed_unhashed(store, shell):
+    """The other name could be used to change the blob after its check."""
+    good = _blob(store.blobs, b"layer")
+    linked = _blob(store.blobs, b"shared layer")
+    elsewhere = shell.tmp / "elsewhere"
+    elsewhere.hardlink_to(store.blobs / linked)
+
+    result = store()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(p.name for p in store.blobs.iterdir()) == [good]
+    assert elsewhere.read_bytes() == b"shared layer"
+    assert f"content entry {linked} is not a single-link regular file" in result.stdout

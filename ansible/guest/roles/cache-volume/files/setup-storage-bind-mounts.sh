@@ -219,7 +219,13 @@ done
 mkdir -p "${STORAGE_BASE}/k3s/init-markers"
 mkdir -p "$MARKER_DIR"
 
-# chutes-agent: pod-friendly ownership (must match runAsUser/runAsGroup in pod spec)
+# chutes-agent: pod-friendly ownership (must match runAsUser/runAsGroup in pod spec). A hard link
+# here can be another name for a file elsewhere on the volume (an image blob, a k3s manifest), which
+# the chown would hand to the agent pod, so only directories and single-link regular files stay.
+find "${STORAGE_BASE}/chutes-agent" -mindepth 1 \( \( -type f -links +1 \) -o \( ! -type f ! -type d \) \) \
+    -print -delete | while IFS= read -r path; do
+    log "Removed ${path}: not a directory or a single-link regular file"
+done
 chown -R 1000:1000 "${STORAGE_BASE}/chutes-agent"
 chmod -R 755 "${STORAGE_BASE}/chutes-agent"
 
