@@ -75,9 +75,11 @@ jwt_mismatch(path) := sprintf(
 	[path],
 )
 
+# The binding denials; the plain-token denial has its own tests below.
 jwt_denials(inp) := {m |
 	some m in deny with input as inp with time.now_ns as jwt_now
 	contains(m, "launch token")
+	m != chutes_launch_plain_msg
 }
 
 # --- the legitimate cases -------------------------------------------------------
@@ -254,6 +256,23 @@ test_the_annotation_is_ignored_for_a_plain_token if {
 	pod := jwt_pod(jwt_valid_other, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller)
 	annotated := object.union(pod, {"object": object.union(pod.object, {"metadata": {"annotations": {"chutes.ai/launch-token": jwt_valid_abc}}})})
 	jwt_mismatch("/var/snap/cache/chute-abc") in jwt_denials(jwt_input(annotated))
+}
+
+# --- a chute Pod is created only with its token exchanged ----------------------------
+
+test_deny_a_pod_created_with_a_plain_token if {
+	every user in ["miner", jwt_controller] {
+		chutes_launch_plain_msg in deny with input as jwt_input(jwt_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", jwt_pinned, user)) with time.now_ns as jwt_now
+	}
+}
+
+test_allow_a_pod_whose_token_was_exchanged if {
+	not chutes_launch_plain_msg in deny with input as jwt_input(jwt_exchanged_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", jwt_pinned)) with time.now_ns as jwt_now
+}
+
+# The Job's template carries the plain token; its Pod is exchanged when created.
+test_allow_a_job_with_a_plain_token if {
+	not chutes_launch_plain_msg in deny with input as jwt_input(jwt_job(jwt_valid_abc, "/var/snap/cache/chute-abc", "registry.chutes.ai/org/chute:1")) with time.now_ns as jwt_now
 }
 
 # --- the config-id label names the token's config -----------------------------------

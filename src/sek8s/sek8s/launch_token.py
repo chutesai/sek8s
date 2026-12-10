@@ -11,8 +11,9 @@ Only a token that verifies under the launch-token key, names a config, and is bo
 the chute container is pinned to is exchanged, so the exchanged token reaches only a pod running
 the chute's own image, and nothing is sent to the validator for any other token.
 
-Any failure leaves the pod as written. Its claim then carries the original token, which the API
-refuses for a 1.6.0 server, so the launch fails rather than running with a token the miner holds.
+A chute Pod whose token is refused or whose exchange fails is denied, so no pod runs, or pulls its
+image, on a token the miner holds. The validating policy also refuses a chute Pod created with the
+token still written in plain, for any path that skips this webhook's patches.
 """
 
 import base64
@@ -38,6 +39,10 @@ LAUNCH_TOKEN_ANNOTATION = "chutes.ai/launch-token"  # nosec B105
 SECRET_KEY = "token"  # nosec B105
 
 
+class LaunchTokenRefused(Exception):
+    """A new chute Pod is denied: its launch token was refused or could not be exchanged."""
+
+
 def secret_name(config_id: str) -> str:
     return f"chute-launch-{config_id}"
 
@@ -50,6 +55,9 @@ class LaunchTokenExchanger:
 
     async def build_patches(self, req: dict, image_pins: List[dict]) -> List[dict]:
         """JSON Patch operations for a chute Pod CREATE whose token is still written in plain.
+
+        Raises LaunchTokenRefused, with the reason the miner is told, when the token is refused or
+        the exchange fails.
 
         ``image_pins`` are the patches pinning the Pod's images to their verified digests, made in
         the same webhook call: the chute image is checked as they leave it.
@@ -71,7 +79,7 @@ class LaunchTokenExchanger:
         refusal = _refusal(claims, _chute_image(pod, image_pins), owner)
         if refusal or claims is None or owner is None:
             logger.warning("Launch token not exchanged: %s", refusal)
-            return []
+            raise LaunchTokenRefused(f"Chute launch token refused: {refusal}")
         config_id = claims["sub"]
 
         try:
@@ -81,7 +89,9 @@ class LaunchTokenExchanger:
             logger.warning(
                 "Launch token exchange failed for config %s: %s", config_id, exc
             )
-            return []
+            raise LaunchTokenRefused(
+                f"Chute launch token exchange failed for config {config_id}"
+            ) from exc
 
         logger.info("Launch token exchanged for config %s", config_id)
         return [

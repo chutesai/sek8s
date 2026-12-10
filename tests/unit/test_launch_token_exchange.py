@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from sek8s import launch_token
 from sek8s.config import AdmissionConfig
-from sek8s.launch_token import LaunchTokenExchanger
+from sek8s.launch_token import LaunchTokenExchanger, LaunchTokenRefused
 from sek8s.services.admission_controller import AdmissionWebhookServer
 
 # A throwaway key made per run; the config points the exchanger at its public half.
@@ -193,7 +193,6 @@ async def test_an_annotation_already_there_is_replaced(exchanger):
             id="already-moved",
         ),
         pytest.param({"object": _pod(env=[])}, id="no-token"),
-        pytest.param({"object": _pod(owners=())}, id="no-controller"),
     ],
 )
 async def test_a_pod_that_is_not_a_new_chute_with_a_plain_token_is_left_alone(
@@ -244,23 +243,26 @@ def _with_token(token, **pod_fields):
             ),
             id="no-image-digest",
         ),
+        pytest.param(_request(_pod(owners=())), id="no-controller"),
     ],
 )
-async def test_a_token_not_bound_to_this_pod_is_not_exchanged(exchanger, req):
-    assert await exchanger.build_patches(req, []) == []
+async def test_a_token_not_bound_to_this_pod_refuses_the_pod(exchanger, req):
+    with pytest.raises(LaunchTokenRefused, match="refused"):
+        await exchanger.build_patches(req, [])
     exchanger._exchange.assert_not_awaited()
     exchanger._store.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_a_token_that_breaks_the_json_parser_is_not_exchanged(exchanger):
+async def test_a_token_that_breaks_the_json_parser_refuses_the_pod(exchanger):
     """Deeply nested JSON raises RecursionError, not ValueError; it still only fails to verify."""
     header = _b64(json.dumps({"alg": "ES256"}).encode())
     nested = _b64(b"[" * 100_000 + b"]" * 100_000)
 
     req = _with_token(f"{header}.{nested}.{_b64(b'x' * 64)}")
 
-    assert await exchanger.build_patches(req, []) == []
+    with pytest.raises(LaunchTokenRefused, match="does not verify"):
+        await exchanger.build_patches(req, [])
     exchanger._exchange.assert_not_awaited()
 
 
@@ -268,13 +270,17 @@ async def test_a_token_that_breaks_the_json_parser_is_not_exchanged(exchanger):
 async def test_an_unreadable_public_key_is_no_key(exchanger, config):
     config.launch_token_public_key_path.write_bytes(b"\xff\xfe not a pem")
 
-    assert await exchanger.build_patches(_request(), []) == []
+    with pytest.raises(LaunchTokenRefused, match="does not verify"):
+        await exchanger.build_patches(_request(), [])
     exchanger._exchange.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_the_token_and_the_image_come_from_the_same_container(exchanger):
-    """A token in a second container named chute is not read beside the first one's image."""
+    """A token in a second container named chute is not read beside the first one's image.
+
+    The validating policy refuses that pod: it checks every container named chute.
+    """
     pod = _pod(env=[{"name": "HF_HOME", "value": "/cache"}])
     pod["spec"]["containers"].append(
         {
@@ -289,19 +295,25 @@ async def test_the_token_and_the_image_come_from_the_same_container(exchanger):
 
 
 @pytest.mark.asyncio
-async def test_without_the_public_key_nothing_is_exchanged(exchanger, config):
+async def test_without_the_public_key_the_pod_is_refused(exchanger, config):
     config.launch_token_public_key_path.unlink()
 
-    assert await exchanger.build_patches(_request(), []) == []
+    with pytest.raises(LaunchTokenRefused, match="does not verify"):
+        await exchanger.build_patches(_request(), [])
     exchanger._exchange.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failing", ["_exchange", "_store"])
-async def test_a_failed_exchange_leaves_the_pod_as_written(exchanger, failing):
-    getattr(exchanger, failing).side_effect = RuntimeError("down")
+async def test_a_failed_exchange_refuses_the_pod(exchanger, failing):
+    getattr(exchanger, failing).side_effect = RuntimeError(
+        "validator answered 404: <html>"
+    )
 
-    assert await exchanger.build_patches(_request(), []) == []
+    with pytest.raises(LaunchTokenRefused, match="exchange failed") as refused:
+        await exchanger.build_patches(_request(), [])
+    # The miner is told the exchange failed, not what the validator answered.
+    assert "404" not in str(refused.value)
 
 
 # --- the calls --------------------------------------------------------------------------
@@ -436,6 +448,22 @@ def test_the_mutating_webhook_applies_the_exchange(config, monkeypatch):
     assert patches[-1]["path"] == "/metadata/annotations"
 
 
+def test_the_mutating_webhook_denies_a_pod_whose_exchange_failed(config, monkeypatch):
+    server = AdmissionWebhookServer(config)
+    monkeypatch.setattr(
+        server.controller.launch_tokens,
+        "_exchange",
+        AsyncMock(side_effect=RuntimeError("validator answered 404")),
+    )
+
+    response = TestClient(server.app).post("/mutate", json={"request": _request()})
+
+    body = response.json()["response"]
+    assert body["allowed"] is False
+    assert "exchange failed" in body["status"]["message"]
+    assert "patch" not in body
+
+
 @pytest.mark.parametrize(
     ("pinned_to", "exchanged"),
     [
@@ -466,7 +494,10 @@ def test_a_tag_is_checked_as_the_webhook_pins_it(
 
     response = TestClient(server.app).post("/mutate", json={"request": _request(pod)})
 
-    patches = json.loads(base64.b64decode(response.json()["response"]["patch"]))
-    assert pin in patches
-    assert any(p.get("path") == "/metadata/annotations" for p in patches) is exchanged
+    body = response.json()["response"]
+    assert body["allowed"] is exchanged
     assert server.controller.launch_tokens._exchange.await_count == int(exchanged)
+    if exchanged:
+        patches = json.loads(base64.b64decode(body["patch"]))
+        assert pin in patches
+        assert any(p.get("path") == "/metadata/annotations" for p in patches)

@@ -22,7 +22,7 @@ from sek8s.image_utils import (
     is_digest_pinned_reference,
     pin_to_digest,
 )
-from sek8s.launch_token import LaunchTokenExchanger
+from sek8s.launch_token import LaunchTokenExchanger, LaunchTokenRefused
 from sek8s.server import WebServer
 from sek8s.services.admission_models import (
     AdmissionResponseBody,
@@ -414,7 +414,8 @@ class AdmissionWebhookServer(WebServer):
           for the containers of a new Pod in chutes namespace
         - The user-workload.json seccomp profile for a new Pod in chutes namespace
         - The chute container's launch token, exchanged for one bound to this VM and read from
-          a Secret, for a new Pod in chutes namespace (sek8s.launch_token)
+          a Secret, for a new Pod in chutes namespace (sek8s.launch_token); the Pod is denied when
+          the token is refused or the exchange fails
         """
         try:
             request_data = await request.json()
@@ -435,9 +436,21 @@ class AdmissionWebhookServer(WebServer):
             if namespace == "chutes":
                 patches.extend(self._build_privilege_patches(req))
                 patches.extend(self._build_seccomp_patches(req))
-                patches.extend(
-                    await self.controller.launch_tokens.build_patches(req, image_pins)
-                )
+                try:
+                    patches.extend(
+                        await self.controller.launch_tokens.build_patches(
+                            req, image_pins
+                        )
+                    )
+                except LaunchTokenRefused as refused:
+                    denied = AdmissionReviewResponse(
+                        response=AdmissionResponseBody(
+                            uid=uid,
+                            allowed=False,
+                            status=AdmissionStatus(message=str(refused)),
+                        )
+                    )
+                    return JSONResponse(content=denied.model_dump(exclude_none=True))
 
             patch_type: Optional[str] = None
             patch_data: Optional[str] = None

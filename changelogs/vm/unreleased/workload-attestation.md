@@ -59,13 +59,16 @@
   controller, and the env entry becomes a `secretKeyRef` to it; the original token moves to the
   Pod's `chutes.ai/launch-token` annotation. Only a token that verifies under `launch-token.pub`,
   has a UUID `sub` and whose `image_oci_digest` is the digest the `chute` container is pinned to
-  (as the same webhook call pins it) is exchanged. Any failure leaves the Pod as written. The
-  webhook declares `sideEffects: NoneOnDryRun` and skips dry runs.
+  (as the same webhook call pins it) is exchanged. A Pod whose token is refused, or whose
+  exchange or Secret write fails, is denied. The webhook declares `sideEffects: NoneOnDryRun` and
+  skips dry runs.
   - New cluster-init step `03-launch-token-writer.sh` creates the `kube-system/launch-token-writer`
     ServiceAccount, allowed only to create Secrets in `chutes`, and on every boot writes a token
     for it and the cluster CA to `/run/admission-k8s` (root:admission, 0440 files).
   - The admission policy checks the launch token's cache path and pinned image against that
     annotation on a Pod whose `CHUTES_LAUNCH_JWT` is a `secretKeyRef`.
+  - The admission policy refuses a Pod created in `chutes` whose `chute` container still has
+    `CHUTES_LAUNCH_JWT` as a plain value.
 - The admission policy requires a new Pod's `chutes/config-id` label to be the `sub` of its
   verified launch token, with or without a cache mount, so the log shipper cannot be pointed at
   another config's pod.

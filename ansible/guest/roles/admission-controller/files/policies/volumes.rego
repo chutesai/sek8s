@@ -384,6 +384,21 @@ deny contains chutes_launch_image_msg if {
 	chutes_launch_image_unbound(input.request.object.spec)
 }
 
+# The mutating webhook moves every chute Pod's token into a Secret or denies the Pod; one created
+# with the token still in plain skipped the exchange.
+chutes_launch_plain_msg := "Chutes namespace: the chute container's launch token was not exchanged"
+
+deny contains chutes_launch_plain_msg if {
+	input.request.operation == "CREATE"
+	input.request.kind.kind == "Pod"
+	input.request.namespace == "chutes"
+	some container in object.get(input.request.object.spec, "containers", [])
+	container.name == "chute"
+	some env_var in object.get(container, "env", [])
+	env_var.name == "CHUTES_LAUNCH_JWT"
+	object.get(env_var, "value", "") != ""
+}
+
 # The log shipper and the API know a pod's launch by its chutes/config-id label (required by
 # chutes.rego), so it must be the config of the pod's verified launch token.
 chutes_launch_config_label_msg := "Chutes namespace: the pod's config-id label is not the config of its launch token"
