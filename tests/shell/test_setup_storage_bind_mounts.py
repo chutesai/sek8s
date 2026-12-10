@@ -117,3 +117,19 @@ def test_a_linked_registries_file_is_refused(storage):
     assert result.returncode != 0
     assert calls == []
     assert (storage.outside / "keep").read_text() == "not the volume's"
+
+
+@pytest.mark.parametrize("target", ["dangling", "existing"])
+def test_a_linked_sync_marker_stops_the_script_first(storage, target):
+    """A dangling link would be created by touch; a link to a file would skip the sync."""
+    markers = storage.base / ".sync-markers"
+    markers.mkdir()
+    pointee = storage.outside / ("created" if target == "dangling" else "keep")
+    (markers / "k3s.done").symlink_to(pointee)
+
+    result, calls = storage()
+
+    assert result.returncode != 0
+    assert "is a link" in result.stdout
+    assert calls == []
+    assert not (storage.outside / "created").exists()

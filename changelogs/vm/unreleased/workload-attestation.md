@@ -206,8 +206,8 @@
   storage volume on every boot, as it does for the k3s static manifests, so an upgraded VM runs
   the image's seccomp profiles.
 - `setup-storage-bind-mounts.sh` exits before touching the storage volume if any directory it
-  uses there, or a parent of one, is not a real directory, or if `registries.yaml` there is a
-  link.
+  uses there, or a parent of one, is not a real directory, or if `registries.yaml` or a sync
+  marker under `.sync-markers` there is a link.
 - `config-manager` refuses a network config that is not one ethernet interface with one static
   address, or whose address is not the one the initramfs range-checked at boot, which the
   initramfs records in `/run/chutes/guest-address`. Other netplan sections and DHCP are refused,
@@ -358,6 +358,9 @@
   no rule covers, in every namespace.
 
 ### Removed
+- `setup-storage-bind-mounts.sh` no longer deletes the admission webhooks and k3s addon
+  records from the k3s datastore at boot; `k3s-cluster-reset.sh` removes the datastore before
+  k3s starts.
 - The `docker.io`, `docker-compose`, `nginx` and `redis` packages, which nothing in the guest
   used (k3s runs its own containerd), the NVIDIA runtime configuration for Docker, and
   `/etc/docker/daemon.json` from the RTMR3 measured paths.

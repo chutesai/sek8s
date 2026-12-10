@@ -107,62 +107,6 @@ always_sync_admission_certs() {
     fi
 }
 
-# Evict admission webhooks from kine so k3s can bootstrap without the admission controller
-# blocking internal operations (the service isn't running yet at boot). k3s will re-create
-# them from the static manifests after startup completes.
-evict_stale_webhooks() {
-    local db="${STORAGE_BASE}/k3s/server/db/state.db"
-    if [[ -f "$db" ]]; then
-        if python3 - "$db" <<'PYEOF'
-import sqlite3
-import sys
-db = sys.argv[1]
-conn = sqlite3.connect(db)
-for resource_type, name in [
-    ("validatingwebhookconfigurations", "admission-controller-webhook"),
-    ("mutatingwebhookconfigurations", "admission-controller-mutating-webhook"),
-]:
-    key = f"/registry/{resource_type}/{name}"
-    cur = conn.execute("DELETE FROM kine WHERE name = ?", (key,))
-    if cur.rowcount:
-        print(f"Evicted {key}")
-conn.commit()
-conn.close()
-PYEOF
-        then
-            log "Evicted stale admission webhooks from kine"
-        else
-            log "WARNING: Failed to evict admission webhooks from kine"
-        fi
-    fi
-}
-
-# Evict k3s addon tracking entries from kine so the deploy controller re-applies all static
-# manifests on every boot. k3s tracks applied manifests via Addon CRs with content hashes;
-# deleting these forces a fresh apply on next start. Running unconditionally is safe because
-# re-applying manifests is idempotent, and it avoids edge cases where file sync completed on
-# a prior boot but addon tracking was never cleared.
-evict_stale_addons() {
-    local db="${STORAGE_BASE}/k3s/server/db/state.db"
-    if [[ -f "$db" ]]; then
-        if python3 - "$db" <<'PYEOF'
-import sqlite3
-import sys
-db = sys.argv[1]
-conn = sqlite3.connect(db)
-cur = conn.execute("DELETE FROM kine WHERE name LIKE '/registry/k3s.cattle.io/addons/%'")
-print(f"Evicted {cur.rowcount} addon tracking entries")
-conn.commit()
-conn.close()
-PYEOF
-        then
-            log "Evicted stale addon tracking from kine (k3s will re-apply all static manifests)"
-        else
-            log "WARNING: Failed to evict addon tracking from kine"
-        fi
-    fi
-}
-
 always_sync_registries() {
     local src="/etc/rancher/k3s/registries.yaml"
     local dest="${STORAGE_BASE}/rancher-config/registries.yaml"
@@ -232,7 +176,14 @@ for entry in "${ALWAYS_SYNC_DIRS[@]}"; do
 done
 require_real_dirs ".sync-markers"
 require_real_dirs "k3s/init-markers"
-require_real_dirs "k3s/server/db"
+# A marker that is a link would be followed by its test and by touch (creating the target).
+for entry in "${SYNC_MOUNTS[@]}"; do
+    read -r storage_subdir _ <<< "$entry"
+    if [[ -L "${MARKER_DIR}/${storage_subdir}.done" ]]; then
+        log "ERROR: ${MARKER_DIR}/${storage_subdir}.done is a link; refusing to use the storage volume"
+        exit 1
+    fi
+done
 if [[ -L "${STORAGE_BASE}/rancher-config/registries.yaml" ]]; then
     log "ERROR: ${STORAGE_BASE}/rancher-config/registries.yaml is a link; refusing to use the storage volume"
     exit 1
@@ -256,10 +207,6 @@ for entry in "${ALWAYS_SYNC_DIRS[@]}"; do
 done
 always_sync_registries
 always_sync_admission_certs
-
-# Evict webhooks so k3s can bootstrap, then evict addon tracking so it re-applies all manifests.
-evict_stale_webhooks
-evict_stale_addons
 
 for entry in "${SYNC_MOUNTS[@]}" "${MOUNT_ONLY[@]}"; do
     read -r storage_subdir root_path <<< "$entry"
