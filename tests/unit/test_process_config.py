@@ -292,6 +292,13 @@ def test_without_a_recorded_address_the_config_is_refused(pc, tmp_path):
     assert not pc.validate_network_config(NETWORK)[0]
 
 
+def test_an_empty_record_matches_nothing(pc, tmp_path):
+    (tmp_path / "guest-address").write_text("\n")
+    config = NETWORK.replace("        - 10.10.0.5/24\n", "        - ''\n")
+
+    assert not pc.validate_network_config(config)[0]
+
+
 @pytest.mark.parametrize(
     "config",
     [
@@ -357,3 +364,63 @@ def test_without_a_recorded_address_the_config_is_refused(pc, tmp_path):
 )
 def test_anything_but_the_checked_address_is_refused(pc, config):
     assert not pc.validate_network_config(config)[0]
+
+
+# Ways netplan could bring the node up on, or route it through, a public address or prefix while
+# the recorded address still matches.
+_ROUTES = "      routes:\n        - to: default\n          via: 10.10.0.1\n"
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(
+            NETWORK.replace(
+                "      routes:\n", "      dhcp4: !!null true\n      routes:\n"
+            ),
+            id="dhcp-behind-a-null-tag",
+        ),
+        pytest.param(
+            NETWORK.replace("      routes:\n", "      dhcp4: false\n      routes:\n"),
+            id="any-dhcp-key",
+        ),
+        pytest.param(
+            NETWORK.replace(
+                _ROUTES, _ROUTES + "        - to: 8.8.8.0/24\n          type: local\n"
+            ),
+            id="local-route-to-a-public-prefix",
+        ),
+        pytest.param(
+            NETWORK.replace(
+                _ROUTES,
+                _ROUTES + "        - to: 8.8.8.0/24\n          via: 10.10.0.1\n",
+            ),
+            id="route-to-a-public-prefix",
+        ),
+        pytest.param(
+            NETWORK.replace(
+                "          via: 10.10.0.1\n",
+                "          via: 10.10.0.1\n          table: 100\n",
+            ),
+            id="default-route-in-another-table",
+        ),
+        pytest.param(
+            NETWORK.replace(
+                "      routes:\n",
+                "      routing-policy:\n        - from: 8.8.8.8/32\n          table: 100\n"
+                "      routes:\n",
+            ),
+            id="routing-policy",
+        ),
+        pytest.param(NETWORK + "extra: true\n", id="top-level-key-netplan-rejects"),
+    ],
+)
+def test_routes_and_dhcp_beyond_the_default_route_are_refused(pc, config):
+    assert not pc.validate_network_config(config)[0]
+
+
+def test_settings_that_move_no_address_or_route_are_kept(pc):
+    config = NETWORK.replace(
+        "          - 1.1.1.1\n", "          - 1.1.1.1\n        search: [internal]\n"
+    ).replace("      routes:\n", "      mtu: 9000\n      routes:\n")
+    assert pc.validate_network_config(config)[0], pc.validate_network_config(config)[1]

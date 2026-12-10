@@ -177,6 +177,16 @@ _UniqueKeyLoader.add_constructor(
 )
 
 
+def _default_route(route):
+    """A route netplan can only use as the interface's default route."""
+    return (
+        isinstance(route, dict)
+        and set(route) <= {'to', 'via', 'metric', 'on-link'}
+        and route.get('to') in ('default', '0.0.0.0/0')
+        and 'via' in route
+    )
+
+
 def validate_network_config(network_config):
     """One ethernet interface with one static address, which must be the address the initramfs
     range-checked and recorded: netplan applies the whole file, so nothing in it may bring up
@@ -185,11 +195,17 @@ def validate_network_config(network_config):
     if any(not (" " <= ch <= "~" or ch == "\n") for ch in network_config):
         return False, "Network config may contain only printable ASCII and newlines"
     try:
+        # An explicit tag (e.g. `!!null true`) can make PyYAML read a value netplan reads otherwise.
+        events = yaml.parse(network_config, Loader=yaml.SafeLoader)
+        if any(getattr(e, 'tag', None) for e in events):
+            return False, "Network config may not use explicit YAML tags"
         content = yaml.load(network_config, Loader=_UniqueKeyLoader)  # nosec B506
     except yaml.YAMLError as e:
         return False, f"Invalid YAML: {e}"
 
-    if not isinstance(content, dict) or not isinstance(content.get('network'), dict):
+    if not isinstance(content, dict) or set(content) != {'network'}:
+        return False, "Network config must hold only a 'network' section"
+    if not isinstance(content['network'], dict):
         return False, "Network config must have a 'network' section"
     config: dict = content['network']
     if config.get('version') != 2:
@@ -204,8 +220,13 @@ def validate_network_config(network_config):
     (interface, settings), = ethernets.items()
     if not isinstance(settings, dict):
         return False, f"Settings for interface {interface} must be a dictionary"
-    if settings.get('dhcp4') or settings.get('dhcp6'):
+    if 'dhcp4' in settings or 'dhcp6' in settings:
         return False, f"Interface {interface} must use a static address, not DHCP"
+    if 'routing-policy' in settings:
+        return False, f"Interface {interface} may not set a routing policy"
+    routes = settings.get('routes', [])
+    if not isinstance(routes, list) or not all(_default_route(r) for r in routes):
+        return False, f"Interface {interface} may set only a default route with a 'via' gateway"
     addresses = settings.get('addresses')
     if not isinstance(addresses, list) or len(addresses) != 1:
         return False, f"Interface {interface} must have exactly one address"
@@ -214,6 +235,8 @@ def validate_network_config(network_config):
             checked = f.read().strip()
     except OSError as e:
         return False, f"No address was checked at boot: {e}"
+    if not checked:
+        return False, "No address was checked at boot: the record is empty"
     if str(addresses[0]) != checked:
         return False, (
             f"Interface {interface} address {addresses[0]} is not the address checked at boot"
