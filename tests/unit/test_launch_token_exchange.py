@@ -253,6 +253,30 @@ async def test_a_token_not_bound_to_this_pod_is_not_exchanged(exchanger, req):
 
 
 @pytest.mark.asyncio
+async def test_an_unreadable_public_key_is_no_key(exchanger, config):
+    config.launch_token_public_key_path.write_bytes(b"\xff\xfe not a pem")
+
+    assert await exchanger.build_patches(_request(), []) == []
+    exchanger._exchange.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_token_and_the_image_come_from_the_same_container(exchanger):
+    """A token in a second container named chute is not read beside the first one's image."""
+    pod = _pod(env=[{"name": "HF_HOME", "value": "/cache"}])
+    pod["spec"]["containers"].append(
+        {
+            "name": "chute",
+            "image": IMAGE,
+            "env": [{"name": "CHUTES_LAUNCH_JWT", "value": TOKEN}],
+        }
+    )
+
+    assert await exchanger.build_patches(_request(pod), []) == []
+    exchanger._exchange.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_without_the_public_key_nothing_is_exchanged(exchanger, config):
     config.launch_token_public_key_path.unlink()
 

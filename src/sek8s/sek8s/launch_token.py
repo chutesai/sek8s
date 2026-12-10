@@ -9,7 +9,7 @@ it (cache path, pinned image).
 
 Only a token that verifies under the launch-token key, names a config, and is bound to the image
 the chute container is pinned to is exchanged, so the exchanged token reaches only a pod running
-the chute's own image, and nothing is sent to the validator for a pod the policy would refuse.
+the chute's own image, and nothing is sent to the validator for any other token.
 
 Any failure leaves the pod as written. Its claim then carries the original token, which the API
 refuses for a 1.6.0 server, so the launch fails rather than running with a token the miner holds.
@@ -156,19 +156,28 @@ class LaunchTokenExchanger:
         """The launch-token PEM, or "" while it is unreadable (no token then verifies)."""
         try:
             return self.config.launch_token_public_key_path.read_text()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             logger.warning("Launch token public key unavailable: %s", exc)
             return ""
 
 
+def _chute_container(pod: dict) -> Optional[tuple]:
+    """(index, container) of the pod's chute container; both the token and the image come from it."""
+    for c, container in enumerate((pod.get("spec") or {}).get("containers") or []):
+        if container.get("name") == CHUTE_CONTAINER:
+            return c, container
+    return None
+
+
 def _plain_launch_token(pod: dict) -> Optional[tuple]:
     """(JSON Patch path of the chute container's token env, its value), if written in plain."""
-    for c, container in enumerate((pod.get("spec") or {}).get("containers") or []):
-        if container.get("name") != CHUTE_CONTAINER:
-            continue
-        for e, env in enumerate(container.get("env") or []):
-            if env.get("name") == LAUNCH_TOKEN_ENV and env.get("value"):
-                return f"/spec/containers/{c}/env/{e}", env["value"]
+    found = _chute_container(pod)
+    if found is None:
+        return None
+    c, container = found
+    for e, env in enumerate(container.get("env") or []):
+        if env.get("name") == LAUNCH_TOKEN_ENV and env.get("value"):
+            return f"/spec/containers/{c}/env/{e}", env["value"]
     return None
 
 
@@ -227,12 +236,13 @@ def _refusal(claims: Optional[dict], chute_image: str, owner: Optional[dict]) ->
 
 def _chute_image(pod: dict, image_pins: List[dict]) -> str:
     """The chute container's image as the pin patches leave it."""
-    for c, container in enumerate((pod.get("spec") or {}).get("containers") or []):
-        if container.get("name") == CHUTE_CONTAINER:
-            path = f"/spec/containers/{c}/image"
-            pinned = [p.get("value") for p in image_pins if p.get("path") == path]
-            return str(pinned[-1] if pinned else container.get("image") or "")
-    return ""
+    found = _chute_container(pod)
+    if found is None:
+        return ""
+    c, container = found
+    path = f"/spec/containers/{c}/image"
+    pinned = [p.get("value") for p in image_pins if p.get("path") == path]
+    return str(pinned[-1] if pinned else container.get("image") or "")
 
 
 def _controller_owner(pod: dict) -> Optional[dict]:
