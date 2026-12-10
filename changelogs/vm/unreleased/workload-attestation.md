@@ -301,10 +301,11 @@
   bytes, so a key is accepted only under the name it was signed for. The bundle's `signatures`,
   over the key bytes alone, are no longer read; images before 1.6.0 still verify those.
 - Admission policy refuses `hostPort` and `hostIP` for users in every namespace.
-- Admission policy (new `nodes.rego`) lets cluster users outside the `system:` identities, such
-  as the miner and validator users, change only the `chutes/validator` and `chutes/worker`
-  labels on a Node, and not create or delete one or change its status. `nodes/status` is sent to
-  the validating webhook. The Chutes chart no longer grants `nodes/status`.
+- Admission policy (new `nodes.rego`) refuses cluster users outside the `system:` identities,
+  such as the miner and validator users, any change to a Node: its labels, annotations, spec or
+  status, and creating or deleting one. `nodes/status` is sent to the validating webhook. The
+  Chutes chart no longer grants `nodes/status`. Adding a node needs a chutes-miner release that
+  no longer labels it.
 - The rule that users may only rollout-restart Deployments and DaemonSets (a `restartedAt`-only
   change) applies in every namespace, including `chutes`.
 - The admission policy and the mutating webhook accept only `ALL` (any case) as dropping every

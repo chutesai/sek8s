@@ -5,20 +5,16 @@ import future.keywords.if
 import future.keywords.in
 
 # =============================================================================
-# NODE UPDATES BY CLUSTER USERS
+# NODE CHANGES BY CLUSTER USERS
 # =============================================================================
-# The miner control plane labels the node it tracks with chutes/validator and chutes/worker
-# (chutes-miner api/server/util.py track_server) and reads them back. A user outside the
-# system: identities (the miner and validator users) may change those two labels on a Node
-# and nothing else, and may not change its status. Kubelets (system:node:*), k3s and operator
-# service accounts are not affected.
+# A user outside the system: identities (the miner and validator users) may not create, delete
+# or change a Node: not its labels, annotations, owner references, finalizers, spec or status.
+# Kubelets (system:node:*), k3s and operator service accounts are not affected.
 #
 # k3s's embedded cloud controller authenticates with a client certificate from the k3s client CA
 # named k3s-cloud-controller-manager, outside the system: prefix. It removes the
 # node.cloudprovider.kubernetes.io/uninitialized taint and sets the node's addresses; if it is
 # refused, k3s stops once its network policy controller gives up waiting for that taint.
-
-node_user_labels := {"chutes/validator", "chutes/worker"}
 
 node_k3s_component_users := {"k3s-cloud-controller-manager"}
 
@@ -29,7 +25,7 @@ node_is_cluster_user if {
 }
 
 node_fixed_view(obj) := {
-	"labels": object.remove(object.get(obj, ["metadata", "labels"], {}), node_user_labels),
+	"labels": object.get(obj, ["metadata", "labels"], {}),
 	"annotations": object.get(obj, ["metadata", "annotations"], {}),
 	"ownerReferences": object.get(obj, ["metadata", "ownerReferences"], []),
 	"finalizers": object.get(obj, ["metadata", "finalizers"], []),
@@ -42,7 +38,7 @@ deny contains msg if {
 	object.get(input.request, "subResource", "") == ""
 	node_is_cluster_user
 	node_fixed_view(input.request.object) != node_fixed_view(input.request.oldObject)
-	msg := "Node: users may change only the labels chutes/validator and chutes/worker"
+	msg := "Node: users may not change a Node"
 }
 
 deny contains msg if {

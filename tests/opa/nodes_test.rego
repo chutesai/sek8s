@@ -1,5 +1,4 @@
-# OPA tests: the miner and validator users may change only the chutes/validator and
-# chutes/worker labels on a Node.
+# OPA tests: the miner and validator users may not change a Node.
 # Run locally: make test-opa-policies
 package kubernetes.admission
 
@@ -7,7 +6,7 @@ import future.keywords.every
 import future.keywords.if
 import future.keywords.in
 
-node_msg := "Node: users may change only the labels chutes/validator and chutes/worker"
+node_msg := "Node: users may not change a Node"
 
 node_old := {
 	"metadata": {
@@ -33,30 +32,23 @@ node_with_labels(extra) := json.patch(node_old, [{
 	"value": object.union(node_old.metadata.labels, extra),
 }])
 
-node_tracked := node_with_labels({"chutes/validator": "5Fvalidator", "chutes/worker": "true"})
-
-# ── what the control plane does ─────────────────────────────────────────────
-
-test_allow_adding_the_tracking_labels if {
+test_allow_an_unchanged_update if {
 	every user in ["miner", "validator"] {
-		not deny[node_msg] with input as {"request": node_update(node_tracked, user)}
+		not deny[node_msg] with input as {"request": node_update(node_old, user)}
 	}
 }
 
-test_allow_changing_the_validator_label if {
-	req := object.union(node_update(node_with_labels({"chutes/validator": "5Fother"}), "miner"), {"oldObject": node_tracked})
-	not deny[node_msg] with input as {"request": req}
-}
+# ── any change is refused ───────────────────────────────────────────────────
 
-test_allow_an_unchanged_update if {
-	not deny[node_msg] with input as {"request": node_update(node_old, "miner")}
-}
-
-# ── anything else is refused ────────────────────────────────────────────────
-
-test_deny_changing_another_label if {
-	every labels in [{"chutes/tee": "false"}, {"chutes/external-ip": "198.51.100.1"}, {"nvidia.com/gpu.present": "true"}] {
-		deny[node_msg] with input as {"request": node_update(node_with_labels(labels), "miner")}
+# Includes the labels older chutes-miner releases set on the node they track.
+test_deny_changing_a_label if {
+	every labels in [
+		{"chutes/validator": "5Fvalidator"}, {"chutes/worker": "true"}, {"gpu-short-ref": "h200"},
+		{"chutes/tee": "false"}, {"chutes/external-ip": "198.51.100.1"}, {"nvidia.com/gpu.present": "true"},
+	] {
+		every user in ["miner", "validator"] {
+			deny[node_msg] with input as {"request": node_update(node_with_labels(labels), user)}
+		}
 	}
 }
 
@@ -70,12 +62,12 @@ test_deny_changing_spec if {
 		{"op": "add", "path": "/spec/taints", "value": [{"key": "x", "effect": "NoSchedule"}]},
 		{"op": "add", "path": "/spec/unschedulable", "value": true},
 	] {
-		deny[node_msg] with input as {"request": node_update(json.patch(node_tracked, [patch]), "miner")}
+		deny[node_msg] with input as {"request": node_update(json.patch(node_old, [patch]), "miner")}
 	}
 }
 
 test_deny_changing_annotations if {
-	new := json.patch(node_tracked, [{"op": "add", "path": "/metadata/annotations/x", "value": "y"}])
+	new := json.patch(node_old, [{"op": "add", "path": "/metadata/annotations/x", "value": "y"}])
 	deny[node_msg] with input as {"request": node_update(new, "miner")}
 }
 
