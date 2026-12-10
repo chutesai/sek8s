@@ -63,6 +63,10 @@
         apt clean
         apt update
       changed_when: true
+      register: apt_cache_update
+      until: apt_cache_update is succeeded
+      retries: 5
+      delay: 60
 
     - name: Gather package facts
       ansible.builtin.package_facts:
@@ -109,6 +113,10 @@
       ansible.builtin.package:
         name: "{{ system_packages }}"
         state: present
+      register: system_packages_install
+      until: system_packages_install is succeeded
+      retries: 5
+      delay: 60
 
     - name: Log Ubuntu-specific package installation
       ansible.builtin.debug:
@@ -140,6 +148,10 @@
           - iputils-ping
           - systemd-timesyncd
         update_cache: true
+      register: ubuntu_packages_install
+      until: ubuntu_packages_install is succeeded
+      retries: 5
+      delay: 60
 
     - name: Set vim as default editor
       community.general.alternatives:
@@ -165,6 +177,10 @@
         state: present
         update_cache: false
       when: ubuntu_major | int <= 24
+      register: hwe_kernel_install
+      until: hwe_kernel_install is succeeded
+      retries: 5
+      delay: 60
 
 - name: Check Lambda packages
   block:

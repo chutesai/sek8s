@@ -234,6 +234,9 @@
   `/etc/udev/rules.d`, `/etc/tmpfiles.d` and `/usr/libexec`.
 - Base image 2026.09.0 → 2026.12.0: Ubuntu cloud image release-20261017, archive snapshot
   20261205T000000Z, guest HWE kernel 7.0.0-31.31~24.04.1 → 7.0.0-44.44~24.04.1.
+- Image builds configure apt in `/etc/apt/apt.conf.d/80-build-fetch`: up to 10 retries per
+  download, and no translation or command-not-found indexes. The package installs in
+  `prepare-image` and `common` are retried up to 5 times, 60 s apart.
 - The sandbox (pause) image is set by digest (`k3s_pause_image`), with
   `--pause-image` and in the containerd config template. The build exports it to
   `/etc/chutes/containerd/images/mirrored-pause.tar` (measured), so it is not pulled at

@@ -70,6 +70,7 @@
       ansible.builtin.command: >
         virt-customize -a "{{ base_img_path }}"
         --run-command 'echo "Acquire::http::Mirror \"http://{{ effective_apt_mirror }}\";" > /etc/apt/apt.conf.d/99mirror'
+        --run-command 'printf "%s\\n" "Acquire::Retries \"10\";" "Acquire::Languages \"none\";" "Acquire::IndexTargets::deb::CNF::DefaultEnabled \"false\";" > /etc/apt/apt.conf.d/80-build-fetch'
         --install linux-image-generic,shim-signed,grub-efi-amd64-signed,grub-efi-amd64-bin
         --run-command 'systemctl mask grub-initrd-fallback.service'
         --run-command 'rm -f /etc/apt/apt.conf.d/99mirror'
@@ -80,9 +81,14 @@
       ansible.builtin.command: >
         virt-customize -a "{{ base_img_path }}"
         --run-command 'sed -i "s|^URIs:.*|URIs: {{ apt_snapshot_base_url }}/{{ apt_snapshot }}|" /etc/apt/sources.list.d/ubuntu.sources'
+        --run-command 'printf "%s\\n" "Acquire::Retries \"10\";" "Acquire::Languages \"none\";" "Acquire::IndexTargets::deb::CNF::DefaultEnabled \"false\";" > /etc/apt/apt.conf.d/80-build-fetch'
         --install linux-image-generic,shim-signed,grub-efi-amd64-signed,grub-efi-amd64-bin
         --run-command 'systemctl mask grub-initrd-fallback.service'
       changed_when: true
+      register: snapshot_install
+      until: snapshot_install is succeeded
+      retries: 5
+      delay: 60
       when: apt_snapshot | default('') | length > 0
 
     - name: Ensure the checkpoint directory exists
