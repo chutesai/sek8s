@@ -23,7 +23,6 @@ import uuid
 from typing import List, Optional
 
 import aiohttp
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
@@ -209,7 +208,9 @@ def _verified_claims(token: str, public_key_pem: str) -> Optional[dict]:
             f"{header_part}.{payload_part}".encode(),
             ec.ECDSA(hashes.SHA256()),
         )
-    except (ValueError, TypeError, InvalidSignature):
+    # Any failure is a token that does not verify: malformed JSON can raise past ValueError
+    # (RecursionError), and a key on an unsupported curve raises UnsupportedAlgorithm.
+    except Exception:  # noqa: BLE001
         return None
     return claims if claims.get("iss") == "chutes" else None
 

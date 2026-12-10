@@ -219,8 +219,9 @@
   address, or whose address is not the one the initramfs range-checked at boot, which the
   initramfs records in `/run/chutes/guest-address`. Other netplan sections, any `dhcp4` or
   `dhcp6` key, a `routing-policy`, and any route but a default route with a `via` are refused,
-  and so is a file with anything but printable ASCII and newlines, a repeated YAML key, an
-  explicit YAML tag, or a top-level key other than `network`.
+  and so is a file with anything but printable ASCII and newlines (in the file and in every
+  decoded value), a repeated YAML key, an explicit YAML tag, or a top-level key other than
+  `network`.
 - IPv6 is disabled on the kernel command line (`ipv6.disable=1`); the cluster is IPv4-only. The
   `ipv6_enabled` build variable and its sysctl task are gone.
 - On an RTMR3 mismatch, `rootfs-verify` writes the per-file hashes to

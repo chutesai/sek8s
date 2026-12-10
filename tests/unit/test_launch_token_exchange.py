@@ -253,6 +253,18 @@ async def test_a_token_not_bound_to_this_pod_is_not_exchanged(exchanger, req):
 
 
 @pytest.mark.asyncio
+async def test_a_token_that_breaks_the_json_parser_is_not_exchanged(exchanger):
+    """Deeply nested JSON raises RecursionError, not ValueError; it still only fails to verify."""
+    header = _b64(json.dumps({"alg": "ES256"}).encode())
+    nested = _b64(b"[" * 100_000 + b"]" * 100_000)
+
+    req = _with_token(f"{header}.{nested}.{_b64(b'x' * 64)}")
+
+    assert await exchanger.build_patches(req, []) == []
+    exchanger._exchange.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_an_unreadable_public_key_is_no_key(exchanger, config):
     config.launch_token_public_key_path.write_bytes(b"\xff\xfe not a pem")
 
