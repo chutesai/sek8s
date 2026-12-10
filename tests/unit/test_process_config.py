@@ -413,6 +413,13 @@ _ROUTES = "      routes:\n        - to: default\n          via: 10.10.0.1\n"
             id="routing-policy",
         ),
         pytest.param(NETWORK + "extra: true\n", id="top-level-key-netplan-rejects"),
+        pytest.param(
+            NETWORK.replace(
+                "          - 1.1.1.1\n",
+                '          - 1.1.1.1\n        search: ["x\\nAddress=8.8.8.8/24\\n[Route]"]\n',
+            ),
+            id="escaped-newline-in-a-value",
+        ),
     ],
 )
 def test_routes_and_dhcp_beyond_the_default_route_are_refused(pc, config):

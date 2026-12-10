@@ -177,6 +177,23 @@ _UniqueKeyLoader.add_constructor(
 )
 
 
+def _printable(text):
+    return all(" " <= ch <= "~" for ch in text)
+
+
+def _strings(value):
+    """Every key and string value in a decoded YAML document."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _strings(key)
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
 def _default_route(route):
     """A route netplan can only use as the interface's default route."""
     return (
@@ -203,6 +220,10 @@ def validate_network_config(network_config):
     except yaml.YAMLError as e:
         return False, f"Invalid YAML: {e}"
 
+    # Escapes in double-quoted scalars decode to characters the raw-file check never sees, which an
+    # older netplan would write into the networkd files unescaped.
+    if not all(_printable(text) for text in _strings(content)):
+        return False, "Network config values may contain only printable ASCII"
     if not isinstance(content, dict) or set(content) != {'network'}:
         return False, "Network config must hold only a 'network' section"
     if not isinstance(content['network'], dict):
