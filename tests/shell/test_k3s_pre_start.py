@@ -16,6 +16,7 @@ IP_STUB = 'echo "    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0"\n'
 PATHS = {
     "/etc/admission-controller/authorization-config.yaml": "authorization-config.yaml",
     "/run/chutes/k3s-encryption-config.yaml": "k3s-encryption-config.yaml",
+    "/run/chutes/guest-address": "guest-address",
     "/run/rancher/k3s/registries.yaml": "registries.yaml",
     "/var/log/k3s-pre-start.log": "pre-start.log",
     "/etc/rancher/k3s": "k3s",
@@ -78,3 +79,21 @@ def test_k3s_is_not_configured_without_the_required_file(pre_start, missing):
     assert result.returncode != 0
     assert "kube-apiserver-arg" not in config
     assert "authorization" not in config
+
+
+def test_the_node_address_is_the_one_the_initramfs_checked(pre_start):
+    """Not the first global address on an interface, which netplan could have added."""
+    (pre_start.tmp / "guest-address").write_text("10.10.0.9/24\n")
+
+    result, config = pre_start()
+
+    assert result.returncode == 0, result.stderr
+    assert "10.10.0.9" in config
+    assert "10.0.0.5" not in config
+
+
+def test_without_a_record_the_node_address_is_detected(pre_start):
+    result, config = pre_start()
+
+    assert result.returncode == 0, result.stderr
+    assert "10.0.0.5" in config

@@ -62,7 +62,15 @@ log "Starting k3s configuration generation..."
 
 # Get current hostname and local IP
 HOSTNAME=$(hostname)
-NODE_IP=$(ip -4 addr show scope global | grep -E "inet .* (eth|ens|enp)" | head -1 | awk '{print $2}' | cut -d'/' -f1)
+# The address the initramfs range-checked and netplan was required to apply; detected otherwise
+# (only where the initramfs did not run, as in the image build).
+NODE_IP=""
+if [ -s /run/chutes/guest-address ]; then
+    NODE_IP=$(cut -d'/' -f1 < /run/chutes/guest-address)
+fi
+if [ -z "$NODE_IP" ]; then
+    NODE_IP=$(ip -4 addr show scope global | grep -E "inet .* (eth|ens|enp)" | head -1 | awk '{print $2}' | cut -d'/' -f1)
+fi
 if [ -z "$NODE_IP" ]; then
     NODE_IP=$(ip -4 addr show scope global | grep inet | awk '{print $2}' | cut -d'/' -f1 | head -n 1)
 fi

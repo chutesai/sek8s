@@ -208,9 +208,13 @@
   the image's seccomp profiles.
 - `setup-storage-bind-mounts.sh` exits before touching the storage volume if any directory it
   uses there, or a parent of one, is not a real directory, or if `registries.yaml` or a sync
-  marker under `.sync-markers` there is a link. Before handing `chutes-agent` to uid 1000 it
-  removes everything there but directories and single-link regular files. The admission
+  marker under `.sync-markers` there is a link or anything but a regular file. Before handing
+  `chutes-agent` to uid 1000 it removes everything there but directories and single-link regular
+  files. The admission
   controller's `openssl.cnf` is refreshed from the image by content, not size and time.
+- `k3s-pre-start` gives k3s the node address the initramfs range-checked
+  (`/run/chutes/guest-address`), not the first global address on an interface; it detects the
+  address only where no record exists.
 - `config-manager` refuses a network config that is not one ethernet interface with one static
   address, or whose address is not the one the initramfs range-checked at boot, which the
   initramfs records in `/run/chutes/guest-address`. Other netplan sections, any `dhcp4` or

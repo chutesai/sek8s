@@ -170,3 +170,20 @@ def test_an_altered_openssl_cnf_is_replaced_even_with_the_same_size_and_time(sto
     assert result.returncode == 0, result.stdout + result.stderr
     assert stored.read_text() == image.read_text()
 
+
+@pytest.mark.parametrize("which", ["registries-fifo", "marker-directory"])
+def test_a_marker_or_registries_file_that_is_not_a_regular_file_stops_the_script(
+    storage, which
+):
+    """A FIFO would block the boot; a directory as a marker would re-sync k3s on every boot."""
+    if which == "registries-fifo":
+        (storage.base / "rancher-config").mkdir()
+        os.mkfifo(storage.base / "rancher-config/registries.yaml")
+    else:
+        (storage.base / ".sync-markers/k3s.done").mkdir(parents=True)
+
+    result, calls = storage()
+
+    assert result.returncode != 0
+    assert "not a regular file" in result.stdout
+    assert calls == []

@@ -177,16 +177,20 @@ for entry in "${ALWAYS_SYNC_DIRS[@]}"; do
 done
 require_real_dirs ".sync-markers"
 require_real_dirs "k3s/init-markers"
-# A marker that is a link would be followed by its test and by touch (creating the target).
+# A marker or registries.yaml that is anything but a regular file would be followed (a link),
+# block the boot (a FIFO), or make every boot re-sync (a directory as a marker).
+not_a_regular_file() {
+    [[ -L "$1" ]] || { [[ -e "$1" ]] && [[ ! -f "$1" ]]; }
+}
 for entry in "${SYNC_MOUNTS[@]}"; do
     read -r storage_subdir _ <<< "$entry"
-    if [[ -L "${MARKER_DIR}/${storage_subdir}.done" ]]; then
-        log "ERROR: ${MARKER_DIR}/${storage_subdir}.done is a link; refusing to use the storage volume"
+    if not_a_regular_file "${MARKER_DIR}/${storage_subdir}.done"; then
+        log "ERROR: ${MARKER_DIR}/${storage_subdir}.done is a link or not a regular file; refusing to use the storage volume"
         exit 1
     fi
 done
-if [[ -L "${STORAGE_BASE}/rancher-config/registries.yaml" ]]; then
-    log "ERROR: ${STORAGE_BASE}/rancher-config/registries.yaml is a link; refusing to use the storage volume"
+if not_a_regular_file "${STORAGE_BASE}/rancher-config/registries.yaml"; then
+    log "ERROR: ${STORAGE_BASE}/rancher-config/registries.yaml is a link or not a regular file; refusing to use the storage volume"
     exit 1
 fi
 
