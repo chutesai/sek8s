@@ -143,10 +143,9 @@
 - Connections to Chutes hosts trust the Chutes root certificates
   (`/etc/chutes/tls/chutes-roots.crt`) and nothing else: the boot calls in the initramfs
   (boot attestation, provisioning, key and signing key fetches), the log shipper, the system
-  manager's validator calls, and cosign runs where the image and its signatures are both on
-  `registry.chutes.ai`. The initramfs carries that file in place of the system certificate
-  bundle. Other connections, including containerd's image pulls and model downloads, keep
-  the system store.
+  manager's validator calls. The initramfs carries that file in place of the system
+  certificate bundle. Other connections, including cosign (which also fetches Sigstore's TUF
+  metadata), containerd's image pulls and model downloads, keep the system store.
 - The cache tree is accessible to its owner and group only. `setup-cache.sh` sets the cache
   root to mode 2770 and, on every boot, gives owner and group read and write (and search on
   directories) across the tree and removes access for other users; a file is executable only

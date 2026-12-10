@@ -14,10 +14,9 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from sek8s_common.constants import CHUTES_TLS_ROOTS, MTLS_CLIENT_CERT, MTLS_CLIENT_KEY
+from sek8s_common.constants import MTLS_CLIENT_CERT, MTLS_CLIENT_KEY
 
 from sek8s.config import CosignVerificationConfig
-from sek8s.image_utils import extract_registry
 
 logger = logging.getLogger(__name__)
 
@@ -35,45 +34,15 @@ _MTLS_CLIENT_CERT = Path(os.environ.get("SEK8S_MTLS_CLIENT_CERT", MTLS_CLIENT_CE
 _MTLS_CLIENT_KEY = Path(os.environ.get("SEK8S_MTLS_CLIENT_KEY", MTLS_CLIENT_KEY))
 
 
-# The Chutes root certificates.
-_CHUTES_TLS_ROOTS = Path(os.environ.get("CHUTES_TLS_ROOTS", CHUTES_TLS_ROOTS))
-# The registry Chutes serves chute images and signatures from.
-_CHUTES_REGISTRY = "registry.chutes.ai"
+def _cosign_env(config: CosignVerificationConfig) -> dict[str, str]:
+    """Environment for one cosign run: names the signature repository when configured.
 
-
-def _registry_host(reference: str) -> str:
-    """The registry host of a reference, compared case-insensitively and without :443."""
-    host = extract_registry(reference).lower()
-    return host[: -len(":443")] if host.endswith(":443") else host
-
-
-def _chutes_only(image: str, config: CosignVerificationConfig) -> bool:
-    """Whether a cosign run for this image talks to the Chutes registry and nothing else."""
-    registries = {_registry_host(image)}
-    if config.signature_repository:
-        registries.add(_registry_host(config.signature_repository))
-    return registries == {_CHUTES_REGISTRY}
-
-
-def _cosign_env(image: str, config: CosignVerificationConfig) -> dict[str, str]:
-    """Environment for one cosign run.
-
-    Names the signature repository when configured. A run that only talks to the Chutes
-    registry gets the Chutes root certificates as its trust store: Go reads both a file and a
-    directory, so both are set, to the roots file and the directory that holds only it. They are
-    set even when the file is missing, so such a run then trusts nothing rather than the system
-    store.
+    cosign keeps the system trust store, including for registry.chutes.ai: it also fetches
+    Sigstore's TUF metadata for the Rekor key, which the Chutes roots do not cover.
     """
-    env = _COSIGN_ENV
     if config.signature_repository:
-        env = {**env, "COSIGN_REPOSITORY": config.signature_repository}
-    if _chutes_only(image, config):
-        env = {
-            **env,
-            "SSL_CERT_FILE": str(_CHUTES_TLS_ROOTS),
-            "SSL_CERT_DIR": str(_CHUTES_TLS_ROOTS.parent),
-        }
-    return env
+        return {**_COSIGN_ENV, "COSIGN_REPOSITORY": config.signature_repository}
+    return _COSIGN_ENV
 
 
 def _registry_mtls_args() -> list[str]:
@@ -187,7 +156,7 @@ class CosignClient:
         cmd.append(image)
 
         success, stdout, stderr = await self._run_cosign(
-            cmd, timeout=timeout, env=_cosign_env(image, config)
+            cmd, timeout=timeout, env=_cosign_env(config)
         )
         if not success:
             logger.warning("Cosign verify failed for %s: %s", image, stderr)
@@ -224,7 +193,7 @@ class CosignClient:
         cmd.extend(_registry_mtls_args())
 
         success, stdout, stderr = await self._run_cosign(
-            cmd, timeout=timeout, env=_cosign_env(image, config)
+            cmd, timeout=timeout, env=_cosign_env(config)
         )
         self._record(image, None if success else stderr)
         if success:
