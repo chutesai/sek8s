@@ -375,6 +375,9 @@
   no rule covers, in every namespace.
 - The boot chart install waits 35s between attempts (was 5s) and has a 600s limit (other boot
   steps keep 300s), so a short registry or signature-check outage does not power off the VM.
+- The first boot step no longer re-encrypts and purges the k3s datastore, which is new every
+  boot. It checks that every secret and configmap row is encrypted, including old revisions and
+  deleted entries, and powers off the VM if one is not.
 
 ### Fixed
 - A cosign run that times out is treated as a temporary failure, not an invalid signature, so

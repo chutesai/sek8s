@@ -48,7 +48,7 @@ fail_terminal() {
 # loud boot failure, never a silent grant — without a profile the staged file is denied, and
 # without a map entry nothing is staged at all.
 declare -A INIT_SCRIPT_STAGED_FILES=(
-    ["00-reencrypt-secrets.sh"]="/run/chutes/k3s-encryption-config.yaml"
+    ["00-verify-secrets-encrypted.sh"]="/run/chutes/k3s-encryption-config.yaml"
     ["02-chart-values.sh"]="/run/chutes/miner-credentials.json"
     ["02-helm-chart-install.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
     ["03-k3s-miner-credentials.sh"]="/run/chutes/miner-credentials.json"
@@ -92,8 +92,7 @@ stage_script_files() {
     # so root-only modes still satisfy both layers. A wider mode buys the mechanism nothing,
     # because AppArmor mediates paths and not modes, and costs a real widening: the sources are
     # 0600 root in a 0700 /run/chutes, and 0444 exposed them to everything else on the guest for
-    # the life of the step -- long enough to matter, since 00-reencrypt-secrets rewrites every
-    # secret and configmap through the apiserver.
+    # the life of the step.
     chmod 0700 "$STAGE_ROOT" "$dir"
 
     local f
@@ -133,7 +132,7 @@ export MARKER_DIR  # Scripts may use this for run-once behavior
 # Failure of these scripts leaves the cluster in an unsafe state (e.g.
 # admin credentials on disk, plaintext secrets in the DB, or the validator
 # unable to authenticate to this VM).
-SECURITY_CRITICAL_SCRIPTS="00-reencrypt-secrets.sh 03-k3s-validator-auth.sh 99-purge-kubeconfig.sh"
+SECURITY_CRITICAL_SCRIPTS="00-verify-secrets-encrypted.sh 03-k3s-validator-auth.sh 99-purge-kubeconfig.sh"
 
 is_security_critical() {
     local name="$1"
