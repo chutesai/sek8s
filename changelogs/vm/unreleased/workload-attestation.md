@@ -373,6 +373,8 @@
   has the wrong shape or an invalid entry, or has no rule for registries it does not list
   (`registry: "*"`, which also rules out an empty rule set). The cosign validator refuses an image
   no rule covers, in every namespace.
+- The boot chart install waits 35s between attempts (was 5s) and has a 600s limit (other boot
+  steps keep 300s), so a short registry or signature-check outage does not power off the VM.
 
 ### Fixed
 - A cosign run that times out is treated as a temporary failure, not an invalid signature, so

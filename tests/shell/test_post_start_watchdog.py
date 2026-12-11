@@ -91,6 +91,19 @@ def test_step_timeout_still_detected(shell):
     assert "timed out after 2s" in result.stdout, result.stdout
 
 
+def test_per_script_timeout_replaces_the_default(shell):
+    """The chart install's retries outlast the default limit, so it gets its own."""
+    env, _ = _prepare(shell, "sleep 3\nexit 0\n", step_name="02-helm-chart-install.sh")
+    env["MAX_SCRIPT_TIMEOUT"] = "1"
+    env["STAGE_ROOT"] = str(shell.tmp / "stage")
+
+    result = shell.run(SCRIPT, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "timeout: 600s" in result.stdout, result.stdout
+    assert "timed out" not in result.stdout, result.stdout
+
+
 def test_unit_watchdog_exceeds_script_timeout():
     """WatchdogSec must stay above the per-step timeout the wrapper allows."""
     unit = UNIT.read_text()

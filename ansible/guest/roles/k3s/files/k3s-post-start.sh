@@ -119,6 +119,11 @@ unstage_script_files() {
 }
 LOG_FILE="${LOG_FILE:-/var/log/k3s-post-start.log}"
 MAX_SCRIPT_TIMEOUT="${MAX_SCRIPT_TIMEOUT:-300}"  # 5 minutes per script
+# Per-script limits that replace MAX_SCRIPT_TIMEOUT. The chart install retries each chart with a
+# 35s delay, so it needs more room than the default.
+declare -A INIT_SCRIPT_TIMEOUTS=(
+    ["02-helm-chart-install.sh"]=600
+)
 # How often to feed the systemd watchdog while a step script is running. Must stay
 # well under WatchdogSec in k3s-post-start.service.
 WATCHDOG_PING_INTERVAL="${WATCHDOG_PING_INTERVAL:-30}"
@@ -189,7 +194,8 @@ run_script() {
     local exit_code=0
     local start_time=$(date +%s)
     
-    log "Executing: $script_path (timeout: ${MAX_SCRIPT_TIMEOUT}s)"
+    local step_timeout="${INIT_SCRIPT_TIMEOUTS[$script_name]:-$MAX_SCRIPT_TIMEOUT}"
+    log "Executing: $script_path (timeout: ${step_timeout}s)"
     
     # Run the step in the background and keep feeding the watchdog while it runs.
     # Blocking here without pings means the quiet window equals the script's runtime,
@@ -206,7 +212,7 @@ run_script() {
     # profile — no change for them.
     stage_script_files "$script_name"
 
-    local -a runner=(timeout "$MAX_SCRIPT_TIMEOUT")
+    local -a runner=(timeout "$step_timeout")
     if [ -n "${INIT_SCRIPT_STAGED_FILES[$script_name]:-}" ]; then
         local profile="sek8s.k3s-init.${script_name%.sh}"
         if command -v aa-exec >/dev/null 2>&1 && aa_profile_loaded "$profile"; then
@@ -261,7 +267,7 @@ run_script() {
         local duration=$((end_time - start_time))
         
         if [ $exit_code -eq 124 ]; then
-            log "ERROR: Script $script_name timed out after ${MAX_SCRIPT_TIMEOUT}s"
+            log "ERROR: Script $script_name timed out after ${step_timeout}s"
         else
             log "ERROR: Script $script_name failed with exit code $exit_code after ${duration}s"
         fi

@@ -24,7 +24,9 @@
 set -uo pipefail
 
 INSTALL_ATTEMPTS="${INSTALL_ATTEMPTS:-3}"
-INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-5}"
+# Longer than the admission controller caches a cosign "unavailable" result (30s), so a retry
+# verifies again instead of reading the cached refusal.
+INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-35}"
 LOG_FILE="${LOG_FILE:-/var/log/helm-chart-install.log}"
 CHARTS_DIR="${CHARTS_DIR:-/etc/chutes/charts}"
 MARKER_DIR="${MARKER_DIR:-/var/lib/rancher/k3s/init-markers}"
