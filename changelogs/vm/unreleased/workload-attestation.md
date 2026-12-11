@@ -373,6 +373,9 @@
 - The first boot step no longer re-encrypts and purges the k3s datastore, which is new every
   boot. It checks that every secret and configmap row is encrypted, including old revisions and
   deleted entries, and powers off the VM if one is not.
+- `03-k3s-validator-auth.sh` only creates the `validator-auth` Secret; it no longer restarts the
+  attestation proxy, whose pod waits for the Secret on the new cluster and starts with it.
+  `02-k3s-label.sh` labels the node every boot without a run-once marker.
 
 ### Fixed
 - A cosign run that times out is treated as a temporary failure, not an invalid signature, so

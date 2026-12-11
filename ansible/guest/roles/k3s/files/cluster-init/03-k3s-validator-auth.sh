@@ -1,10 +1,10 @@
 #!/bin/bash
-# 03-k3s-validator-auth.sh: Create or update the validator-auth K8s Secret
-# and restart the attestation proxy to pick up the new per-VM ephemeral auth key.
+# 03-k3s-validator-auth.sh: Create the validator-auth K8s Secret from this boot's per-VM
+# ephemeral auth key.
 #
-# Runs every boot (NO .completed marker) because the ephemeral validator auth key
-# rotates on each boot attestation.  The kine/etcd database persists across reboots,
-# so the Secret from a previous boot must be replaced with the current ephemeral SS58.
+# The cluster starts empty every boot, so the Secret never exists before this runs. The
+# attestation proxy reads it through a required secretKeyRef, so its pod waits until the
+# Secret exists and starts with this boot's value; no restart is needed.
 #
 # The per-VM ephemeral SS58 is written to /run/chutes/validator-ss58 (tmpfs) by the
 # initramfs write-validator-auth script, which reads it from the boot attestation API
@@ -67,20 +67,8 @@ if [ -z "$VALIDATOR_SS58" ]; then
     exit 1
 fi
 
-log "Creating/updating validator-auth Secret with ephemeral SS58 (${VALIDATOR_SS58:0:12}...)"
+log "Creating validator-auth Secret with ephemeral SS58 (${VALIDATOR_SS58:0:12}...)"
 
-# Use apply (not create) to handle both first boot (Secret absent) and subsequent boots
-# (Secret exists with previous boot's SS58).  kubectl create --dry-run=client -o yaml
-# generates the manifest; kubectl apply -f - creates or patches it in place.
 retry_kubectl apply_validator_secret
 
-log "validator-auth Secret updated"
-
-# Secrets consumed via secretKeyRef (env vars) are injected once at pod creation.
-# Updating the Secret does NOT cause k3s to restart pods automatically.
-# We must explicitly restart the attestation-proxy DaemonSet so it picks up the
-# new ALLOWED_VALIDATORS value from the updated Secret.
-log "Restarting attestation-proxy DaemonSet to apply new validator auth key..."
-retry_kubectl kubectl rollout restart daemonset/attestation-proxy -n attestation-system
-
-log "attestation-proxy rollout restart triggered"
+log "validator-auth Secret created"

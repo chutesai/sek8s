@@ -12,7 +12,9 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPT = REPO / "ansible/guest/roles/k3s/files/cluster-init/00-verify-secrets-encrypted.sh"
+SCRIPT = (
+    REPO / "ansible/guest/roles/k3s/files/cluster-init/00-verify-secrets-encrypted.sh"
+)
 
 SEALED = b"k8s:enc:secretbox:v1:key1:" + b"\x00\x10ciphertext"
 PLAIN = b'{"apiVersion":"v1","kind":"Secret"}'
