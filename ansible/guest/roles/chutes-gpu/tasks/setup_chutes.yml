@@ -67,7 +67,7 @@
     chart_repo_url: "{{ chutes_helm_repo_url }}"
     chart_keyring: /tmp/build-helm-pubkey.gpg
 
-# Kept in the image (measured) so the install at boot and the reconcile use the same values.
+# Kept in the image (measured) so the build and the install at boot use the same values.
 - name: Create chart values directory
   ansible.builtin.file:
     path: /etc/chutes/charts/values
@@ -124,8 +124,8 @@
     mode: '0755'
   when: miner_deployment.rc == 0
 
-# Single source of truth for the Chutes miner chart, reconciled at boot by
-# 04-helm-chart-upgrade.sh and measured into RTMR3. Replaces the old
+# Single source of truth for the Chutes miner chart, installed at boot by
+# 02-helm-chart-install.sh and measured into RTMR3. Replaces the old
 # chart-versions marker + chart-configs entry. VERSION comes from the
 # chutes_chart_version var (pinned), not the live install, so the spec is
 # reproducible and a bump is a deliberate var change.

@@ -53,7 +53,6 @@ declare -A INIT_SCRIPT_STAGED_FILES=(
     ["02-helm-chart-install.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
     ["03-k3s-miner-credentials.sh"]="/run/chutes/miner-credentials.json"
     ["03-k3s-validator-auth.sh"]="/run/chutes/validator-ss58"
-    ["04-helm-chart-upgrade.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
 )
 
 # True if the named AppArmor profile is loaded in the kernel.

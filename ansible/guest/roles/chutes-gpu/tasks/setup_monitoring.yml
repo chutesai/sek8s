@@ -35,7 +35,7 @@
         mode: '0644'
 
     # Build-time install uses the same chart archive and values file as the
-    # boot-time reconcile.
+    # boot-time install.
     - name: Install Prometheus
       shell: |
         helm upgrade --install prometheus \
@@ -45,10 +45,8 @@
           --values /etc/chutes/charts/values/20-prometheus.yaml \
           --kubeconfig=/etc/rancher/k3s/k3s.yaml
 
-    # Single source of truth for Prometheus, reconciled at boot by
-    # 04-helm-chart-upgrade.sh and measured into RTMR3. This is what reconciles the
-    # NodePort onto nodes whose persisted k3s storage predates it (the build-time
-    # install above never re-runs on a persisted node).
+    # Single source of truth for Prometheus, installed at boot by
+    # 02-helm-chart-install.sh and measured into RTMR3.
     - name: Ensure chart specs directory exists
       ansible.builtin.file:
         path: /etc/chutes/charts

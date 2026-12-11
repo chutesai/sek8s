@@ -167,19 +167,19 @@
   Updates and deletes of both stay as they were.
 - New cluster-init step `02-helm-chart-install.sh` installs the measured charts from their
   baked archives when there is no `charts-installed` marker for this boot, in spec file-name
-  order (`10-gpu-operator`, `20-prometheus`, `30-chutes-miner-gpu`; the reconcile follows the
-  same order), with the same archive-only, pinned-version, `VERIFY` and fail-closed rules
-  as the reconcile. New `02-chart-values.sh` runs first and
+  order (`10-gpu-operator`, `20-prometheus`, `30-chutes-miner-gpu`). Charts come only from the
+  baked archives, at pinned versions, with `VERIFY` honoured, and a failed chart powers the VM
+  off. New `02-chart-values.sh` runs first and
   generates the values that only exist at boot: a chart ships a generator in
   `/etc/chutes/charts/values.d/<spec name>.sh` (measured) and the install passes its output
   with `-f`. The Chutes chart's generator supplies the miner credentials from the config
-  volume. `04-helm-chart-upgrade.sh` is unchanged.
-- On a debug build, a chart that fails to install (`02-helm-chart-install.sh`) or reconcile
-  (`04-helm-chart-upgrade.sh`) ends that step with an error instead of powering the VM off, so
+  volume.
+- On a debug build, a chart that fails to install (`02-helm-chart-install.sh`) ends that step
+  with an error instead of powering the VM off, so
   `k3s-post-start` keeps the VM up for diagnosis (`K3S_POST_START_DEBUG`). Production builds
   power off as before.
 - `chutes_gpu_values` is written to `/etc/chutes/charts/values/30-chutes-miner-gpu.yaml`
-  (measured) so the install at boot and the reconcile use the same values.
+  (measured) so the build and the install at boot use the same values.
 - Clear initramfs-only boot state before switching to the real root: the provision nonce file
   is removed once the `/provision` call returns, and by the storage and VM TLS exit handlers.
 - Images from `docker.io`, `gcr.io`, `nvcr.io`, `quay.io` and `registry.k8s.io` require a
@@ -250,8 +250,6 @@
   by checksum, replaces copies that differ and removes anything else in the archive directory,
   including k3s's import cache, so k3s imports this image's archives on every boot and a volume
   first used with an earlier VM image picks them up on its first boot with this image.
-- New cluster-init step `97-prune-sandbox-images.sh` removes sandbox images other than the
-  configured one from the runtime's image store.
 - The mutating admission webhook's `timeoutSeconds` is `admission_webhook_timeout_seconds`
   (30) instead of 5, since it now runs cosign to pin pod images to their verified digest.
 - Admission policy refuses image volumes (`volumes[].image`) on pods and pod templates in every
@@ -259,12 +257,9 @@
   and pins.
 - The image build pulls the Chutes, GPU Operator and Prometheus chart archives once into
   `/etc/chutes/charts/archives/` (measured) and installs from them; the boot-time chart
-  reconcile installs from the same archives. The Chutes chart is pulled with a signature check
-  and keeps its `.prov` file, which the reconcile checks again. The GPU Operator and Prometheus
+  install uses the same archives. The Chutes chart is pulled with a signature check
+  and keeps its `.prov` file, which the install checks again. The GPU Operator and Prometheus
   archives are checked against `gpu_operator_chart_sha256` / `prometheus_chart_sha256`.
-- `04-helm-chart-upgrade.sh` requires `CHART` to be an absolute chart archive path, includes the
-  archive's digest in the change trigger, and makes no Helm repo call. `REPO_NAME` / `REPO_URL`
-  are no longer read.
 - The image no longer registers any Helm repo (`chutes`, `nvidia`, `prometheus-community`,
   `metrics-server`) or carries their cached indexes.
 - Admission policy (new `chute_identity.rego`) in the `chutes` namespace:
@@ -386,6 +381,10 @@
   power off the VM at boot.
 
 ### Removed
+- Cluster-init steps `01-k3s-node-cleanup.sh`, `04-helm-chart-upgrade.sh` and
+  `98-clear-terminal-pods.sh`, with the `sek8s.k3s-init.04-helm-chart-upgrade` AppArmor
+  profile. The k3s datastore is new every boot, so there are no old nodes, stale pods or
+  installed charts to clean up or reconcile; `02-helm-chart-install.sh` installs the charts.
 - `setup-storage-bind-mounts.sh` no longer deletes the admission webhooks and k3s addon
   records from the k3s datastore at boot; `k3s-cluster-reset.sh` removes the datastore before
   k3s starts.

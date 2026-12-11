@@ -2,7 +2,7 @@
 
 Driven with stub helm/curl/poweroff. With no install marker every chart spec is installed
 from its archive in file-name order and the marker is written; with the marker nothing runs.
-Every chart is fatal, and an installed chart is left alone by the reconciler on the same boot.
+Every chart is fatal.
 """
 
 import json
@@ -11,11 +11,9 @@ from pathlib import Path
 import pytest
 
 INSTALL = "ansible/guest/roles/k3s/files/cluster-init/02-helm-chart-install.sh"
-RECONCILE = "ansible/guest/roles/k3s/files/cluster-init/04-helm-chart-upgrade.sh"
 
 STUB_HELM = """
 case "$1" in
-  list) echo "[{\\"name\\":\\"alpha\\",\\"status\\":\\"deployed\\"}]"; exit 0 ;;
   upgrade)
     echo "$*" >> "$HELM_RECORD"
     for a in "$@"; do
@@ -90,12 +88,10 @@ def _setup(shell):
     env = {
         "CHARTS_DIR": str(charts),
         "MARKER_DIR": str(markers),
-        "MARKERS_DIR": str(markers / "charts"),
         "GENERATED_VALUES_DIR": str(generated),
         "LOG_FILE": str(shell.tmp / "log.txt"),
         "INSTALL_RETRY_DELAY": "0",
         "INSTALL_ATTEMPTS": "2",
-        "RECONCILE_RETRY_DELAY": "0",
         "HELM_RECORD": str(shell.tmp / "helm.txt"),
         "POWEROFF_RECORD": str(shell.tmp / "poweroff.txt"),
         "WEBHOOK_DIR": str(webhooks),
@@ -285,20 +281,6 @@ def test_repo_chart_reference_powers_off(shell):
     assert result.returncode == 1
     assert _calls(shell) == []
     assert _powered_off(shell)
-
-
-def test_reconciler_skips_a_chart_installed_on_the_same_boot(shell):
-    charts, _, _, env = _setup(shell)
-    _conf(charts, "10-alpha")
-    (charts / "values" / "10-alpha.yaml").write_text("a: 1\n")
-    assert shell.run(INSTALL, env=env, require=REQUIRE).returncode == 0
-    (shell.tmp / "helm.txt").write_text("")
-
-    result = shell.run(RECONCILE, env=env, require=REQUIRE)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "spec unchanged" in result.stdout
-    assert _calls(shell) == []
 
 
 @pytest.mark.parametrize(

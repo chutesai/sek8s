@@ -1,12 +1,12 @@
 monitoring_namespace: monitoring
 
 # The build pulls each chart archive once into chart_archive_dir (measured) and
-# installs from it; the boot-time reconcile (04-helm-chart-upgrade.sh) installs from
+# installs from it; the boot-time install (02-helm-chart-install.sh) uses
 # the same archive and fetches nothing. See tasks/pull_chart_archive.yml.
 chart_archive_dir: /etc/chutes/charts/archives
 
 # Chutes chart (chutes-miner-gpu). Signed: the build pulls it with a signature check
-# and keeps the .prov file, and the boot-time reconcile checks it again. Bump the
+# and keeps the .prov file, and the boot-time install checks it again. Bump the
 # version only.
 chutes_chart_version: "0.5.0"
 chutes_helm_repo_url: "https://chutesai.github.io/chutes-miner"

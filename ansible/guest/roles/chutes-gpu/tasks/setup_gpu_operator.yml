@@ -36,7 +36,7 @@
     mode: '0644'
 
 # Build-time install uses the same chart archive and values file as the boot-time
-# reconcile (single source of truth). --disable-openapi-validation is NOT needed here (fresh install,
+# install (single source of truth). --disable-openapi-validation is NOT needed here (fresh install,
 # no CRD migration) — it only applies to cross-version upgrades on persisted nodes.
 - name: Install GPU Operator
   ansible.builtin.command: >
@@ -62,10 +62,10 @@
     mode: '0755'
   when: helm_result.rc == 0
 
-# Single source of truth for the GPU operator, reconciled at boot by
-# 04-helm-chart-upgrade.sh and measured into RTMR3. Replaces the old
+# Single source of truth for the GPU operator, installed at boot by
+# 02-helm-chart-install.sh and measured into RTMR3. Replaces the old
 # chart-versions marker + chart-configs entry + chart-upgrade-overrides script.
-# Chart specs are installed and reconciled in file-name order, so the numeric prefix is the
+# Chart specs are installed in file-name order, so the numeric prefix is the
 # order: this chart and Prometheus create the namespaces the Chutes chart uses.
 - name: Install GPU operator chart spec
   ansible.builtin.template:

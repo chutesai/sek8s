@@ -6,20 +6,17 @@
 # chart releases. When the install marker is absent, every chart spec in /etc/chutes/charts is
 # installed from its baked archive, in file-name order (the specs carry a numeric prefix: a
 # chart comes after the charts whose namespaces it uses), and the marker is written once all of
-# them are in. A later run in the same boot finds the marker and leaves the releases to
-# 04-helm-chart-upgrade.sh, which treats a missing release as fatal.
+# them are in. A later run in the same boot (a k3s-post-start restart) finds the marker and
+# leaves the releases alone.
 #
-# Same rules as the reconciler: CHART is an absolute archive path in the image, VERSION is
-# pinned, VERIFY is honoured, no Helm repo call is made, and every chart is fatal — a node
-# either installs the measured charts or powers off.
+# CHART is an absolute archive path in the image, VERSION is pinned, VERIFY is honoured, no Helm
+# repo call is made, and every chart is fatal — a node either installs the measured charts or
+# powers off.
 #
 # Values that only exist at boot are generated beforehand by 02-chart-values.sh, one optional
 # file per chart spec name; a chart with a generated file gets it passed with -f. A chart that
 # ships a generator but has no generated file is not installed. The generated directory is
 # removed when this script exits.
-#
-# Each installed chart gets the reconciler's spec marker, so the reconciler sees an unchanged
-# spec on the same boot and does not upgrade what was just installed.
 
 set -uo pipefail
 
@@ -30,7 +27,6 @@ INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-35}"
 LOG_FILE="${LOG_FILE:-/var/log/helm-chart-install.log}"
 CHARTS_DIR="${CHARTS_DIR:-/etc/chutes/charts}"
 MARKER_DIR="${MARKER_DIR:-/var/lib/rancher/k3s/init-markers}"
-MARKERS_DIR="${MARKERS_DIR:-$MARKER_DIR/charts}"
 INSTALL_MARKER="$MARKER_DIR/charts-installed"
 # k3s-post-start stages the keyring into this script's own directory (STAGED_DIR).
 KEYRING_FILE="${STAGED_DIR:+$STAGED_DIR/helm-pubkey.gpg}"
@@ -85,7 +81,7 @@ wait_for_admission_webhook() {
     log "Admission webhook configurations are registered"
 }
 
-# install_chart <conf>: 0 = installed and spec marker written, 1 = FAILED.
+# install_chart <conf>: 0 = installed, 1 = FAILED.
 install_chart() {
     local conf="$1"
     local name
@@ -140,14 +136,7 @@ install_chart() {
         return 1
     fi
 
-    # The reconciler's change trigger for this spec (keep in step with 04-helm-chart-upgrade.sh).
-    local spec_hash
-    spec_hash="$( { cat "$conf"; [ -f "$values_file" ] && cat "$values_file"; \
-        sha256sum < "$CHART"; } 2>/dev/null \
-        | sha256sum | awk '{print $1}')"
-    mkdir -p "$MARKERS_DIR"
-    printf '%s\n' "$spec_hash" > "$MARKERS_DIR/$name"
-    log "[$name] installed; spec marker written"
+    log "[$name] installed"
     return 0
 }
 

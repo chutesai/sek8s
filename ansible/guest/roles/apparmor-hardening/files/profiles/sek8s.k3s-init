@@ -70,13 +70,3 @@ profile sek8s.k3s-init.03-k3s-validator-auth flags=(enforce) {
   /run/k3s-init/03-k3s-validator-auth.sh/ r,
   /run/k3s-init/03-k3s-validator-auth.sh/** r,
 }
-
-# Staged: helm-pubkey.gpg — a public key; helm opens it itself and inherits this profile via ix.
-profile sek8s.k3s-init.04-helm-chart-upgrade flags=(enforce) {
-  include <abstractions/sek8s-shell-base>
-  include <abstractions/sek8s-cache-deny>
-  include <abstractions/sek8s-secrets-deny>
-
-  /run/k3s-init/04-helm-chart-upgrade.sh/ r,
-  /run/k3s-init/04-helm-chart-upgrade.sh/** r,
-}
