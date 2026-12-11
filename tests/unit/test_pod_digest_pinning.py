@@ -561,7 +561,9 @@ async def test_cosign_process_is_stopped_when_it_times_out(monkeypatch):
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
 
-    result = await CosignClient()._run_cosign(["cosign", "verify", "x"], timeout=0.01)
+    # Unavailable, not invalid: an invalid verdict is cached for minutes, so one slow
+    # registry call would refuse every retry of the image.
+    with pytest.raises(CosignVerificationUnavailableError, match="timed out"):
+        await CosignClient()._run_cosign(["cosign", "verify", "x"], timeout=0.01)
 
-    assert result == (False, "", "cosign timed out after 0s")
     assert process.killed

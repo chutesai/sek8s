@@ -374,6 +374,12 @@
   (`registry: "*"`, which also rules out an empty rule set). The cosign validator refuses an image
   no rule covers, in every namespace.
 
+### Fixed
+- A cosign run that times out is treated as a temporary failure, not an invalid signature, so
+  the next admission retry verifies the image again. Before, the timeout was cached as a refusal
+  for minutes, so one slow registry call could make the chart install fail every retry and
+  power off the VM at boot.
+
 ### Removed
 - `setup-storage-bind-mounts.sh` no longer deletes the admission webhooks and k3s addon
   records from the k3s datastore at boot; `k3s-cluster-reset.sh` removes the datastore before

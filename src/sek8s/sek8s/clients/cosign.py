@@ -230,7 +230,7 @@ class CosignClient:
     ) -> tuple[bool, str, str]:
         """Run cosign command. Returns (success, stdout, stderr).
         Raises CosignRateLimitError or CosignVerificationUnavailableError when a failed run's
-        errors show one.
+        errors show one, and CosignVerificationUnavailableError when the run times out.
         """
         try:
             process = await asyncio.create_subprocess_exec(
@@ -278,7 +278,10 @@ class CosignClient:
             logger.error("Cosign timeout after %.0fs", timeout)
             process.kill()
             await process.wait()
-            return (False, "", f"cosign timed out after {timeout:.0f}s")
+            # An unfinished run says nothing about the signature: retryable, not invalid.
+            raise CosignVerificationUnavailableError(
+                f"cosign timed out after {timeout:.0f}s"
+            )
         except FileNotFoundError:
             logger.error("Cosign binary not found")
             return (False, "", "cosign not found")
