@@ -31,8 +31,7 @@ profile sek8s.system-manager flags=(enforce, attach_disconnected) {
 
   # Environment files
   /etc/system-manager/** r,
-  # The Chutes root certificates: the trust store for validator calls, and for cosign runs
-  # against the Chutes registry (which read the directory as well as the file).
+  # The Chutes root certificates: the trust store for validator calls.
   /etc/chutes/tls/ r,
   /etc/chutes/tls/chutes-roots.crt r,
 

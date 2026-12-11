@@ -36,7 +36,7 @@ Additionally, Chutes supports **end-to-end client-side encryption (E2E)**, where
 
 **Measurement** -- The values a VM image produces when it boots on a given host class: MRTD and RTMR0-3 on TDX, the launch digest on SEV-SNP. Chutes publishes the measurements of every image it accepts (see [Published Reference Values](#published-reference-values)); a quote whose values match one proves the VM runs that image.
 
-**report_data** -- 64 bytes the guest places in the quote, signed by the hardware along with everything else. The first 32 bytes (64 hex characters) bind the caller's nonce and the instance's encryption key to the hardware attestation, and on VM image 1.6.0 or later the instance's image as well. The layout is the same on both platforms:
+**report_data** -- 64 bytes the guest places in the quote, signed by the hardware along with everything else. The first 32 bytes (64 hex characters) bind the caller's nonce and the instance's encryption key to the hardware attestation, and on VM image 1.6.0 or later the instance's image as well. The second 32 bytes are the SHA-256 of the public key (DER `SubjectPublicKeyInfo`) of the `certificate` the evidence came with, which [Step 7](#step-7-verify-key-possession-x-signature) proves the responder holds. The layout is the same on both platforms:
 
 | Evidence entry | First 32 bytes of `report_data` |
 | --- | --- |
@@ -45,7 +45,7 @@ Additionally, Chutes supports **end-to-end client-side encryption (E2E)**, where
 
 `n` is the SHA-256 of two strings joined as text: the nonce (64 hex characters) followed by the E2E public key (base64). The second step is over raw bytes: the 32 bytes of `n`, the 32 bytes of the digest (the hex after `sha256:` in `workload.image_digest`), then `g` and `s`, the 32-byte SHA-256 of the `gpu_evidence_raw` and `nvswitch_evidence_raw` strings exactly as the evidence entry gives them (UTF-8), 128 bytes in all. Hash the strings as given: re-serialising `gpu_evidence` does not reproduce them.
 
-**Image Digest** -- The registry digest (`sha256:...`) of the container image a chute's instances run. On VM image 1.6.0 or later the VM reads it from its container runtime for the instance that requested the quote and binds it into `report_data`, so the quote attests which image is running. Chutes publishes the digest it expects for each chute (see [Chute Image Digests](#chute-image-digests)); it changes when the chute's image is rebuilt or updated. The quote proves which image runs, and the VM code that reads and binds the digest is open source and covered by the published measurements. That the image is the one built from the chute's code rests on Chutes' published digest: chute images are not built reproducibly, so a third party cannot rebuild an image and arrive at the same digest.
+**Image Digest** -- The registry digest (`sha256:...`) of the container image a chute's instances run. On VM image 1.6.0 or later the VM reads it from its container runtime for the instance that requested the quote and binds it into `report_data`, so the quote attests which image is running. Chutes publishes the digest it expects for each chute (see [Chute Image Digests](#chute-image-digests)); it changes when the chute's image is rebuilt or updated. The quote proves which image runs, and the VM code that reads and binds the digest is open source and covered by the published measurements. The digest identifies the image, not the chute's source code: chute images are not built reproducibly, so a third party cannot rebuild an image from the chute's code and arrive at the same digest. That the image was built from the chute's code is Chutes' statement, made by publishing the digest.
 
 **GPU Evidence** -- Per-GPU NVIDIA attestation evidence proving the GPUs are genuine NVIDIA hardware isolated from the host. Verified via the NVIDIA Remote Attestation SDK. There is one entry per GPU, so the count must match the measurement's `gpu_count`.
 
@@ -502,6 +502,8 @@ The TDX quote proves the workload is running inside a genuine Intel TDX enclave.
 import base64
 import hashlib
 import json
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dcap_qvl import INTEL_PCS_URL, get_collateral_and_verify
 
 instance_evidence = data["evidence"][0]  # or data for the single-instance endpoint
@@ -570,12 +572,23 @@ def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]
     return hashlib.sha256(bytes.fromhex(n) + digest + gpu + switch).hexdigest(), n
 
 
+def cert_public_key_hash(entry: dict) -> str:
+    """What the second half of report_data must be: SHA256 of the certificate's public key."""
+    cert = x509.load_der_x509_certificate(base64.b64decode(entry["certificate"]))
+    public_key = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(public_key).hexdigest()
+
+
 e2e_pubkey = pubkeys[instance_evidence["instance_id"]]
 expected_report_data, expected_gpu_nonce = expected_values(nonce, e2e_pubkey, instance_evidence)
 
-assert td_report["report_data"].lower()[:64] == expected_report_data, (
+report_data = td_report["report_data"].lower()
+assert report_data[:64] == expected_report_data, (
     "report_data mismatch -- the nonce, E2E public key, image digest or evidence does not "
     "match the attestation"
+)
+assert report_data[64:128] == cert_public_key_hash(instance_evidence), (
+    "report_data mismatch -- the quote is not bound to this certificate"
 )
 ```
 
@@ -747,9 +760,13 @@ instance_evidence = data["evidence"][0]
 snp = verify_snp_report(base64.b64decode(instance_evidence["quote"]), product_lines)
 
 e2e_pubkey = pubkeys[instance_evidence["instance_id"]]
-# expected_values is defined in Step 4a; the layout is the same on both platforms
+# expected_values and cert_public_key_hash are defined in Step 4a; the layout is the same on
+# both platforms
 expected_report_data, expected_gpu_nonce = expected_values(nonce, e2e_pubkey, instance_evidence)
 assert snp["report_data"][:64] == expected_report_data, "report_data mismatch"
+assert snp["report_data"][64:128] == cert_public_key_hash(instance_evidence), (
+    "report_data mismatch -- the quote is not bound to this certificate"
+)
 ```
 
 AMD's KDS may rate-limit requests (HTTP 429 with `Retry-After`). If you verify at volume, cache its responses: a VCEK never changes for a given chip and TCB, and the chain changes only when AMD reissues it. Re-fetch the CRL at least hourly; it carries its own `nextUpdate`.
@@ -792,11 +809,11 @@ entry = match_measurement(
         "rtmr2": td_report["rt_mr2"],
         "rtmr3": td_report["rt_mr3"],
     },
-    instance_evidence["gpu_evidence"],
+    json.loads(instance_evidence["gpu_evidence_raw"]),
 )
 # SEV-SNP: the launch digest from Step 4b
 entry = match_measurement(
-    "snp", {"measurement": snp["measurement"]}, instance_evidence["gpu_evidence"]
+    "snp", {"measurement": snp["measurement"]}, json.loads(instance_evidence["gpu_evidence_raw"])
 )
 print(f"Running VM image {entry['version']} ({entry['name']})")
 ```
@@ -827,7 +844,7 @@ class PublishedDigests:
 
     def __init__(self, api_key: str | None = None):
         self.api_key = api_key
-        self.public: dict[str, str] = {}  # GET /chutes/image_digests, by chute ID and name
+        self.public: dict[str, str] = {}  # GET /chutes/image_digests, by chute ID
         self.private: dict[str, str] = {}  # private chutes, which that list leaves out
         self.fetched_at: float | None = None
 
@@ -836,7 +853,7 @@ class PublishedDigests:
         while True:
             body = requests.get(f"{API_BASE}/chutes/image_digests", params={"page": page}).json()
             for item in body["items"]:
-                public[item["chute_id"]] = public[item["name"]] = item["image_digest"]
+                public[item["chute_id"]] = item["image_digest"]
             page += 1
             if page * body["limit"] >= body["total"]:
                 break
@@ -968,7 +985,7 @@ else:
     print("Signature fields absent (attestation proxy < 0.2.0); key possession check skipped")
 ```
 
-This step proves that whoever sent the response is in possession of the private key that was attested to in the quote — providing a direct cryptographic link between the hardware attestation and the HTTP response.
+Together with the certificate check in Step 4a or 4b, which ties this certificate's public key to the quote, this step proves that whoever sent the response is in possession of the private key that was attested to in the quote — providing a direct cryptographic link between the hardware attestation and the HTTP response. Without that check the signature proves only that the response matches some certificate.
 
 ## End-to-End Encryption (E2E)
 
@@ -1022,6 +1039,7 @@ from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dcap_qvl import INTEL_PCS_URL, get_collateral_and_verify
 from nv_attestation_sdk.attestation import Attestation, Devices, Environment
 
@@ -1098,6 +1116,13 @@ def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]
     return hashlib.sha256(bytes.fromhex(n) + digest + gpu + switch).hexdigest(), n
 
 
+def cert_public_key_hash(entry: dict) -> str:
+    """What the second half of report_data must be: SHA256 of the certificate's public key."""
+    cert = x509.load_der_x509_certificate(base64.b64decode(entry["certificate"]))
+    public_key = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(public_key).hexdigest()
+
+
 def vm_version(entry: dict) -> tuple[int, ...]:
     """The X.Y.Z of a published measurement's VM image version, ignoring any suffix."""
     return tuple(int(part) for part in entry["version"].split("-")[0].split(".")[:3])
@@ -1114,7 +1139,7 @@ class PublishedDigests:
 
     def __init__(self, api_key: str | None = None):
         self.api_key = api_key
-        self.public: dict[str, str] = {}  # GET /chutes/image_digests, by chute ID and name
+        self.public: dict[str, str] = {}  # GET /chutes/image_digests, by chute ID
         self.private: dict[str, str] = {}  # private chutes, which that list leaves out
         self.fetched_at: float | None = None
 
@@ -1123,7 +1148,7 @@ class PublishedDigests:
         while True:
             body = requests.get(f"{API_BASE}/chutes/image_digests", params={"page": page}).json()
             for item in body["items"]:
-                public[item["chute_id"]] = public[item["name"]] = item["image_digest"]
+                public[item["chute_id"]] = item["image_digest"]
             page += 1
             if page * body["limit"] >= body["total"]:
                 break
@@ -1253,7 +1278,7 @@ def main():
         )
 
         # Verify the platform quote, and the binding in its report_data: the nonce and public
-        # key, and the image digest when the entry carries workload
+        # key, the image digest and evidence when the entry carries workload, and the certificate
         try:
             verified = verify_quote(tee_type, instance_evidence["quote"], product_lines)
             if verified["report_data"][:64] != expected_report_data:
@@ -1261,6 +1286,8 @@ def main():
                     "report_data mismatch: nonce, E2E public key, image digest or evidence "
                     "does not match attestation"
                 )
+            if verified["report_data"][64:128] != cert_public_key_hash(instance_evidence):
+                raise ValueError("report_data mismatch: the quote is not bound to this certificate")
             print(f"  Quote: PASSED")
         except Exception as e:
             print(f"  Quote: FAILED ({e})")
@@ -1270,7 +1297,9 @@ def main():
         # Compare the measurements with the published VM images
         try:
             entry = match_measurement(
-                published[tee_type], verified["measurements"], instance_evidence["gpu_evidence"]
+                published[tee_type],
+                verified["measurements"],
+                json.loads(instance_evidence["gpu_evidence_raw"]),
             )
             print(f"  Measurements: PASSED (VM image {entry['version']}, {entry['name']})")
         except ValueError as e:
@@ -1353,7 +1382,8 @@ Chutes instances are ephemeral -- they scale up and down based on demand. This h
 | SEV-SNP chain not revoked                     | AMD has not revoked the signing key (ASK) the chip's key chains through.                                                               |
 | SEV-SNP TCB, platform and mitigation bits     | The chip's firmware meets the minimums AMD's security bulletins set, and the mitigations they require are active.                     |
 | `SHA256(nonce + e2e_pubkey)` bound in `report_data` | The attestation is fresh (nonce) and the E2E public key was generated inside the attested TEE (not substituted by a man-in-the-middle). |
-| Image digest bound in `report_data` and equal to the published one (VM image 1.6.0 or later) | The instance runs the container image Chutes built and published for the chute. |
+| Image digest bound in `report_data` and equal to the published one (VM image 1.6.0 or later) | The instance runs exactly the container image whose digest Chutes publishes for the chute. |
+| Certificate public key bound in `report_data` | The certificate the evidence came with belongs to the attested VM; with the signature check, the response came from it. |
 | GPU and NVSwitch evidence bound in `report_data` (VM image 1.6.0 or later) | The GPU and NVSwitch evidence returned is exactly what this instance's VM produced, covering the GPUs the instance holds, not evidence taken from another machine. |
 | Debug mode disabled (TDX attributes, SEV-SNP policy) | The guest is running in production mode, not a debug configuration that would let the host inspect its memory.                  |
 | SEV-SNP migration disabled                    | The guest cannot be moved to another host, where the attestation would no longer describe where it runs.                               |
