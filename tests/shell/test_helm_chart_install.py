@@ -283,6 +283,19 @@ def test_repo_chart_reference_powers_off(shell):
     assert _powered_off(shell)
 
 
+def test_chart_without_a_pinned_version_powers_off(shell):
+    charts, _, _, env = _setup(shell)
+    _conf(charts, "10-alpha")
+    conf = charts / "10-alpha.conf"
+    conf.write_text(conf.read_text().replace('VERSION="1.0.0"', 'VERSION=""'))
+
+    result = shell.run(INSTALL, env=env, require=REQUIRE)
+
+    assert result.returncode == 1
+    assert _calls(shell) == []
+    assert _powered_off(shell)
+
+
 @pytest.mark.parametrize(
     "kind, config",
     [

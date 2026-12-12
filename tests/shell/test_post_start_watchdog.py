@@ -8,6 +8,7 @@ never written and the restart replayed the same kill forever. These tests pin th
 fix — pings continue *while* a step runs — and the exit-code plumbing around it.
 """
 
+import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -126,6 +127,37 @@ def test_unit_watchdog_exceeds_script_timeout():
         f"WatchdogSec={watchdog} <= MAX_SCRIPT_TIMEOUT={max_timeout}: a slow step "
         "would be killed mid-run and the unit would restart-loop"
     )
+
+
+def test_unit_start_timeout_covers_every_step_at_its_limit():
+    """The unit stays activating until every step has run, so its start timeout must
+    exceed the sum of the per-step limits, overrides included."""
+    unit = UNIT.read_text()
+    start_timeout = int(re.search(r"^TimeoutStartSec=(\d+)$", unit, re.M).group(1))
+    wrapper = (REPO / SCRIPT).read_text()
+    default = int(
+        re.search(
+            r'^MAX_SCRIPT_TIMEOUT="\$\{MAX_SCRIPT_TIMEOUT:-(\d+)\}"', wrapper, re.M
+        ).group(1)
+    )
+    table = re.search(
+        r"^declare -A INIT_SCRIPT_TIMEOUTS=\((.*?)^\)", wrapper, re.M | re.S
+    ).group(1)
+    overrides = {
+        name: int(limit) for name, limit in re.findall(r'\["([^"]+)"\]=(\d+)', table)
+    }
+    steps = [
+        p.name
+        for p in (REPO / "ansible/guest/roles/k3s/files/cluster-init").glob("*.sh")
+    ]
+    assert set(overrides) <= set(
+        steps
+    ), f"timeout set for a step that does not exist: {overrides}"
+
+    worst_case = sum(overrides.get(step, default) for step in steps)
+    assert (
+        start_timeout > worst_case
+    ), f"TimeoutStartSec={start_timeout} <= {worst_case}s, the sum of the step limits"
 
 
 def test_unit_start_limits_are_in_unit_section():

@@ -25,10 +25,10 @@ RestartSec=30
 
 # Timeout settings
 # The unit stays in `activating` until every step script has run, so the start
-# timeout has to cover the worst case the wrapper itself allows: 9 steps bounded
-# at MAX_SCRIPT_TIMEOUT=300s each, plus slack. A genuinely wedged wrapper is
-# caught far sooner by WatchdogSec below, so this is a ceiling, not the detector.
-TimeoutStartSec=3000
+# timeout has to cover the worst case the wrapper itself allows: every step at its
+# limit (MAX_SCRIPT_TIMEOUT, or its INIT_SCRIPT_TIMEOUTS entry), plus slack. A wedged
+# wrapper is caught far sooner by WatchdogSec below, so this is a ceiling, not the detector.
+TimeoutStartSec=3600
 TimeoutStopSec=60
 
 # Watchdog settings - the wrapper sends keepalives every WATCHDOG_PING_INTERVAL

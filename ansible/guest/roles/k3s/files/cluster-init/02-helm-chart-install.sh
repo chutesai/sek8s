@@ -87,8 +87,7 @@ install_chart() {
     local name
     name="$(basename "$conf" .conf)"
 
-    RELEASE="" NAMESPACE="" CHART="" VERSION="" HELM_SET="" EXTRA_FLAGS=""
-    REUSE_VALUES="" VERIFY=""
+    RELEASE="" NAMESPACE="" CHART="" VERSION="" HELM_SET="" EXTRA_FLAGS="" VERIFY=""
     # shellcheck source=/dev/null
     source "$conf"
 
