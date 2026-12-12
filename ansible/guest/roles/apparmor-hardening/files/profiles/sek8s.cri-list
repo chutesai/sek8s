@@ -1,7 +1,8 @@
 # AppArmor profile for cri-list-helper
 # Applied via systemd AppArmorProfile= directive (not auto-attached).
-# Confines the helper to running `k3s crictl {inspectp,ps}` against the CRI socket and
-# writing the result to the connection it was started for.
+# Confines the helper to running `k3s crictl {inspectp,ps,images}` against the CRI socket,
+# reading the device fields of each container's OCI bundle with jq, and writing the result to the
+# connection it was started for.
 
 abi <abi/4.0>,
 
@@ -26,6 +27,13 @@ profile sek8s.cri-list flags=(enforce, attach_disconnected) {
   # The k3s multi-call binary shells out to the iptables backend on invocation, even for
   # `crictl`.
   /usr/sbin/xtables-nft-multi mrix,
+
+  # Each container's OCI bundle, read with jq. The directories are root-only; the unit grants
+  # CAP_DAC_READ_SEARCH, which the file rules here still bound. (A jq child profile holding the
+  # capability alone is refused under NoNewPrivileges.)
+  capability dac_read_search,
+  /usr/bin/jq mrix,
+  /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/*/config.json r,
 
   # The CRI socket, and the config that tells crictl where to find it.
   /run/k3s/containerd/containerd.sock rw,

@@ -33,6 +33,8 @@ LockPersonality=true
 RestrictRealtime=true
 RestrictSUIDSGID=true
 RemoveIPC=true
-CapabilityBoundingSet=
+# For the root-only container bundle directories; the AppArmor profile bounds what it reads.
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 TasksMax=64
 MemoryMax=256M

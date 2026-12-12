@@ -55,12 +55,24 @@ def _container(sandbox_id, name="chute", digest=DIGEST_A):
     }
 
 
+def _gpu_record(container_id):
+    """A container holding /dev/nvidia3."""
+    return {
+        "id": container_id,
+        "devices": [{"path": "/dev/nvidia3", "type": "c", "major": 195, "minor": 3}],
+        "cgroup": [
+            {"allow": False, "access": "rwm"},
+            {"allow": True, "type": "c", "major": 195, "minor": 3, "access": "rwm"},
+        ],
+    }
+
+
 def _state(pods, containers, container_devices=None):
     return {
         "pods": pods,
         "containers": {"containers": containers},
         "container_devices": (
-            [{"id": c["id"], "devices": None, "cdi": None} for c in containers]
+            [_gpu_record(c["id"]) for c in containers]
             if container_devices is None
             else container_devices
         ),
@@ -196,27 +208,19 @@ async def test_caller_digest_is_the_chute_digest_of_the_pod_at_the_address(
 ):
     path = runtime_socket["path"]
 
-    assert await caller_workload("10.42.0.20", path, 5.0) == (DIGEST_A, [])
-    assert await caller_workload("10.42.0.21", path, 5.0) == (DIGEST_B, [])
+    assert await caller_workload("10.42.0.20", path, 5.0) == (DIGEST_A, [GPU_UUID])
+    assert await caller_workload("10.42.0.21", path, 5.0) == (DIGEST_B, [GPU_UUID])
 
 
 @pytest.mark.asyncio
-async def test_caller_gpus_are_the_ones_its_chute_container_was_given(runtime_socket):
+async def test_caller_whose_chute_container_holds_no_gpus_is_refused(runtime_socket):
     container = _container(POD_A)
-    gpus = [
-        {
-            "id": container["id"],
-            "devices": [{"path": "/dev/nvidia3", "major": 195, "minor": 3}],
-            "cdi": [{"name": f"k8s.device-plugin.nvidia.com/gpu={GPU_UUID}"}],
-        }
-    ]
-    state = _state([_pod(POD_A, "10.42.0.20")], [container], gpus)
+    record = {"id": container["id"], "devices": [], "cgroup": []}
+    state = _state([_pod(POD_A, "10.42.0.20")], [container], [record])
     runtime_socket["payload"] = json.dumps(state).encode()
 
-    assert await caller_workload("10.42.0.20", runtime_socket["path"], 5.0) == (
-        DIGEST_A,
-        [GPU_UUID],
-    )
+    with pytest.raises(WorkloadDigestError, match="holds no GPUs"):
+        await caller_workload("10.42.0.20", runtime_socket["path"], 5.0)
 
 
 @pytest.mark.asyncio

@@ -28,9 +28,12 @@
     pinned to, used only when the container runtime holds it for the image ID the container
     runs. A pod with no running `chute` container gets no quote.
   - Such a pod's GPU evidence covers exactly the GPUs its `chute` container holds; `gpu_ids`
-    is ignored. They are the container's `/dev/nvidiaN` nodes from its runtime spec, mapped to
-    GPU UUIDs through the driver (`/proc/driver/nvidia/gpus/*/information`), and must equal
-    the GPUs the device plugin allocated it (its CDI devices) or the pod gets no quote.
+    is ignored. They are the GPUs the container's device cgroup lets it read or write, from the
+    OCI bundle runc created it from (so GPUs given through `NVIDIA_VISIBLE_DEVICES` count as
+    well as a device-plugin allocation), mapped to GPU UUIDs through the driver
+    (`/proc/driver/nvidia/gpus/*/information`). They must be exactly the container's
+    `/dev/nvidiaN` nodes; a container with no GPUs, or whose device cgroup allows every GPU,
+    gets no quote.
   - Other callers (server registration, validators) have no `digest` and get the GPUs they ask
     for, every GPU by default.
 - `/attest` returns NVSwitch evidence for every switch the guest has as `nvswitch_evidence`
@@ -39,9 +42,10 @@
 - `cri-list.socket` (`/run/cri-list/list.sock`, readable by the
   attestation service) answers each connection with the container runtime's ready pod
   sandboxes of the `chutes` namespace, running containers and images, and for each running
-  `chutes` container its device nodes and CDI devices (only those fields of `crictl inspect`),
-  from `cri-list-helper`. The helper takes no input and runs as the new
-  `cri-list` account (uid 10154) under the `sek8s.cri-list` AppArmor profile;
+  `chutes` container its device nodes and device cgroup rules (only those fields of its OCI
+  bundle's `config.json`), from `cri-list-helper`. The helper takes no input and runs as the new
+  `cri-list` account (uid 10154) with `CAP_DAC_READ_SEARCH` under the `sek8s.cri-list` AppArmor
+  profile;
   the profile and `/etc/cri-list` are measured. At most 8 helpers run at once and the socket has
   no trigger rate limit (`TriggerLimitIntervalSec=0`).
 - The mutating admission webhook sets `allowPrivilegeEscalation: false` and drops all

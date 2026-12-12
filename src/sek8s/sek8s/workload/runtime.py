@@ -4,8 +4,8 @@ The runtime is read through the cri-list socket: each connection is answered wit
 JSON document and takes no request, so this service asks the runtime nothing of its own. The
 document holds the ready pod sandboxes of the chutes namespace (`crictl inspectp`, which
 carries each pod's IP), the running containers (`crictl ps`), the images
-(`crictl images`) and each running chutes container's device nodes and CDI devices
-(`container_devices`).
+(`crictl images`) and each running chutes container's device nodes and device cgroup rules
+from its OCI bundle (`container_devices`).
 
 A pod is found by the IP its request arrived from, and must carry the chute workload label.
 """

@@ -1,5 +1,5 @@
-"""A chute container's GPUs: its device nodes, mapped through the driver, must equal the GPUs the
-device plugin allocated it (its CDI devices)."""
+"""A chute container's GPUs: the GPUs its device cgroup lets it read or write, mapped through the
+driver, which must be exactly its GPU device nodes; none, or a wildcard rule, is refused."""
 
 import pytest
 
@@ -9,11 +9,12 @@ from sek8s.workload.gpus import container_gpu_uuids, gpu_uuids_by_device_number
 GPU_A = "GPU-9a05b8d3-735d-0957-5901-058b7f743a6b"
 GPU_B = "GPU-4485b1a7-5a1c-60f1-ecbe-b3e13e51a3e8"
 CONTROL = [
-    {"path": "/dev/nvidiactl", "major": 195, "minor": 255},
-    {"path": "/dev/nvidia-modeset", "major": 195, "minor": 254},
-    {"path": "/dev/nvidia-uvm", "major": 240, "minor": 0},
-    {"path": "/dev/dri/card3", "major": 226, "minor": 3},
+    {"path": "/dev/nvidiactl", "type": "c", "major": 195, "minor": 255},
+    {"path": "/dev/nvidia-modeset", "type": "c", "major": 195, "minor": 254},
+    {"path": "/dev/nvidia-uvm", "type": "c", "major": 240, "minor": 0},
+    {"path": "/dev/dri/card3", "type": "c", "major": 226, "minor": 3},
 ]
+DENY_ALL = {"allow": False, "access": "rwm"}
 
 
 @pytest.fixture(autouse=True)
@@ -30,47 +31,97 @@ def driver(tmp_path, monkeypatch):
 
 
 def _node(minor):
-    return {"path": f"/dev/nvidia{minor}", "major": 195, "minor": minor}
+    return {"path": f"/dev/nvidia{minor}", "type": "c", "major": 195, "minor": minor}
 
 
-def _cdi(uuid):
-    return {"name": f"k8s.device-plugin.nvidia.com/gpu={uuid}"}
+def _allow(minor, major=195, kind="c", access="rwm"):
+    return {
+        "allow": True,
+        "type": kind,
+        "major": major,
+        "minor": minor,
+        "access": access,
+    }
 
 
-def _record(devices, cdi, container_id="ctr"):
-    return {"id": container_id, "devices": devices, "cdi": cdi}
+def _record(devices, cgroup, container_id="ctr"):
+    return {"id": container_id, "devices": devices, "cgroup": cgroup}
 
 
-def test_gpus_are_the_nodes_the_container_holds_when_they_match_its_allocation():
-    record = _record(CONTROL + [_node(4), _node(3)], [_cdi(GPU_B), _cdi(GPU_A)])
+# The runtime's control-device and default mknod rules, which grant no GPU.
+CONTROL_RULES = [
+    DENY_ALL,
+    _allow(255),
+    _allow(254),
+    _allow(0, major=240),
+    _allow(None, major=None, access="m"),
+    _allow(None, major=None, kind="b", access="m"),
+]
+
+
+def test_gpus_are_the_ones_the_cgroup_allows_and_the_container_has_nodes_for():
+    record = _record(
+        CONTROL + [_node(4), _node(3)],
+        CONTROL_RULES + [_allow(4), _allow(3, access="rw")],
+    )
 
     assert container_gpu_uuids("ctr", [record]) == sorted([GPU_A, GPU_B])
 
 
-def test_a_container_without_gpus_has_none():
-    assert container_gpu_uuids("ctr", [_record(None, None)]) == []
-    assert container_gpu_uuids("ctr", [_record(CONTROL, [])]) == []
+@pytest.mark.parametrize(
+    "devices, cgroup",
+    [(None, None), (CONTROL, CONTROL_RULES)],
+    ids=["no-record-fields", "control-devices-only"],
+)
+def test_a_container_without_gpus_is_refused(devices, cgroup):
+    with pytest.raises(WorkloadDigestError, match="holds no GPUs"):
+        container_gpu_uuids("ctr", [_record(devices, cgroup)])
 
 
 @pytest.mark.parametrize(
-    "devices, cdi",
+    "devices, cgroup",
     [
-        ([_node(3), _node(4)], [_cdi(GPU_A)]),  # a node it was not allocated
-        ([_node(3)], [_cdi(GPU_A), _cdi(GPU_B)]),  # an allocation it does not hold
-        ([_node(3)], [_cdi(GPU_B)]),  # a different GPU
-        ([_node(3)], [{"name": "k8s.device-plugin.nvidia.com/gpu=all"}]),
-        ([], [_cdi(GPU_A)]),
+        ([_node(3), _node(4)], [_allow(3)]),  # a node the cgroup does not allow
+        ([_node(3)], [_allow(3), _allow(4)]),  # an allowed GPU it could mknod
+        ([_node(3)], [_allow(4)]),  # a different GPU
+        ([_node(3)], [_allow(3, access="m")]),  # mknod only
+        ([_node(3)], [{**_allow(3), "allow": False}]),
+        ([], [_allow(3)]),
     ],
-    ids=["extra-node", "missing-node", "other-gpu", "all", "no-nodes"],
+    ids=["extra-node", "extra-rule", "other-gpu", "mknod-only", "denied", "no-nodes"],
 )
-def test_nodes_that_disagree_with_the_allocation_are_refused(devices, cdi):
-    with pytest.raises(WorkloadDigestError, match="do not match its allocation"):
-        container_gpu_uuids("ctr", [_record(devices, cdi)])
+def test_nodes_that_disagree_with_the_cgroup_are_refused(devices, cgroup):
+    with pytest.raises(WorkloadDigestError, match="do not match its device cgroup"):
+        container_gpu_uuids("ctr", [_record(devices, cgroup)])
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"allow": True, "access": "rwm"},  # privileged: no type, every device
+        _allow(None, major=None, kind="a"),
+        _allow(None, major=None),
+        _allow(None, major=-1),
+        _allow(None),
+        _allow(-1),
+    ],
+    ids=[
+        "privileged",
+        "type-a",
+        "any-char",
+        "major-minus-1",
+        "any-minor",
+        "minor-minus-1",
+    ],
+)
+def test_a_cgroup_rule_that_allows_every_gpu_is_refused(rule):
+    with pytest.raises(WorkloadDigestError, match="allows every GPU"):
+        container_gpu_uuids("ctr", [_record([_node(3)], [_allow(3), rule])])
 
 
 def test_a_node_the_driver_does_not_know_is_refused():
     with pytest.raises(WorkloadDigestError, match="unknown to the driver"):
-        container_gpu_uuids("ctr", [_record([_node(9)], [_cdi(GPU_A)])])
+        container_gpu_uuids("ctr", [_record([_node(9)], [_allow(9)])])
 
 
 @pytest.mark.parametrize("records", [[], [_record(None, None, "other")]])
