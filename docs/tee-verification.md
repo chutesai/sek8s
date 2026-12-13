@@ -1,14 +1,107 @@
 # TEE Evidence Verification
 
-## Overview
+Chutes runs workloads inside confidential VMs (Intel TDX and AMD SEV-SNP) with NVIDIA GPUs attached. For any instance you can request a fresh hardware quote, bound to a nonce you choose, and verify it yourself against Intel, AMD and NVIDIA, without trusting Chutes. Then compare its measurements with the values Chutes publishes for the VM images it has released.
 
-Chutes runs workloads inside confidential VMs on two platforms: **Intel TDX** (Trust Domain Extensions) and **AMD SEV-SNP** (Secure Encrypted Virtualization with Secure Nested Paging). NVIDIA GPUs are attached via passthrough with hardware-enforced memory isolation, ensuring the host cannot access either VM or GPU memory. GPU attestation is integrated into the overall TEE verification process. Chutes verifies all servers and chute instances on its network as part of normal operations. The evidence endpoints documented here exist so that **third parties can independently verify TEE integrity without having to trust Chutes.**
+- **To check a chute now,** follow the [Quick start](#quick-start).
+- **To build your own verifier,** the [Verification Guide](#verification-guide) explains each check.
+- **To rebuild the VM image and reproduce the published measurements yourself,** see [Reproducing the Guest Image Measurements](reproducing-measurements.md).
 
-A caller supplies a cryptographic nonce and receives attestation evidence proving that a specific instance is running on genuine TEE hardware. This evidence can be verified directly against Intel, AMD and NVIDIA verification infrastructure, and compared with the measurements Chutes publishes for the software it accepts.
+## Contents
 
-Additionally, Chutes supports **end-to-end client-side encryption (E2E)**, where each instance generates an ML-KEM 768 (post-quantum) keypair at startup inside the TEE. The instance's E2E public key is cryptographically bound to the attestation evidence, allowing callers to verify that the key they are encrypting to was generated inside a genuine TEE -- not by a man-in-the-middle.
+- [Quick start](#quick-start)
+  - [What the script checks](#what-the-script-checks)
+- [How It Works](#how-it-works)
+- [Key Concepts](#key-concepts)
+- [Verification Guide](#verification-guide)
+  - [Step 1: Generate a Nonce](#step-1-generate-a-nonce)
+  - [Step 2: Get Instance Public Keys](#step-2-get-instance-public-keys)
+  - [Step 3: Request Evidence](#step-3-request-evidence)
+  - [Step 4a: Verify an Intel TDX Quote](#step-4a-verify-an-intel-tdx-quote)
+  - [Step 4b: Verify an AMD SEV-SNP Report](#step-4b-verify-an-amd-sev-snp-report)
+  - [Step 5: Compare the Measurements](#step-5-compare-the-measurements)
+  - [Step 5b: Verify the Image Digest](#step-5b-verify-the-image-digest)
+  - [Step 6: Verify NVIDIA GPU Evidence](#step-6-verify-nvidia-gpu-evidence)
+  - [Step 7: Verify Key Possession (X-Signature)](#step-7-verify-key-possession-x-signature)
+- [Best Practices](#best-practices)
+  - [Verify each instance once](#verify-each-instance-once)
+- [Published Reference Values](#published-reference-values)
+- [API Reference](#api-reference)
+- [End-to-End Encryption (E2E)](#end-to-end-encryption-e2e)
+- [Dependencies](#dependencies)
 
-### How It Works
+## Quick start
+
+You need a Chutes API key and the ID (or name) of a chute that runs in a TEE.
+
+### 1. Get a quote
+
+```bash
+CHUTE=<chute-id-or-name>
+NONCE=$(openssl rand -hex 32)
+
+curl -s "https://api.chutes.ai/chutes/$CHUTE/evidence?nonce=$NONCE&include_amd=true" \
+  -H "Authorization: Bearer $CHUTES_API_KEY" | jq '.evidence[] | {instance_id, tee_type}'
+```
+
+Each entry in `evidence` is one running instance: its quote (`tee_type` says Intel `tdx` or AMD `snp`), its GPU evidence and, on VM image 1.6.0 or later, the digest of the container image it runs. Public chutes need no API key for this request. Each caller may fetch a given chute's evidence once a minute.
+
+### 2. Verify it
+
+[`tools/tee-verify/verify_chute.py`](../tools/tee-verify/verify_chute.py) verifies every instance of a chute: the quote's signature, its binding to your nonce, its measurements against the published VM images, the image digest, the GPU evidence and the responder's key. Download it with its requirements, install them in a virtual environment, and run it:
+
+```bash
+mkdir chutes-verify && cd chutes-verify
+curl -fsSLO https://raw.githubusercontent.com/chutesai/sek8s/main/tools/tee-verify/verify_chute.py
+curl -fsSLO https://raw.githubusercontent.com/chutesai/sek8s/main/tools/tee-verify/requirements.txt
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+export CHUTES_API_KEY=<your-api-key>
+python verify_chute.py --chute-id <chute-id>
+```
+
+It prints one block per instance and exits non-zero if any check fails:
+
+```
+Generated nonce: <64 hex characters>
+Found 1 E2E-capable instance(s)
+Received evidence for 1 instance(s)
+
+Verifying instance: <instance-id> (tdx)
+  Quote: PASSED
+  Measurements: PASSED (VM image 1.6.0, 8xh200)
+  Image digest: PASSED (sha256:<64 hex characters>)
+  GPU attestation: PASSED (4 NVSwitch(es))
+  Key possession (X-Signature): PASSED
+```
+
+The script is also a template: each step of the [Verification Guide](#verification-guide) names the function in it that makes that check, so you can lift what you need into your own verifier.
+
+### What the script checks
+
+| Check                                         | What It Proves                                                                                                                          |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Intel TDX quote signature (DCAP)              | The workload is running inside a genuine Intel TDX enclave on real hardware.                                                            |
+| TDX status `UpToDate` with no advisories      | The platform's firmware and TDX module are current, and no Intel security advisory applies to them.                                    |
+| SEV-SNP report signature, chained to the pinned ARK | The workload is running inside a genuine AMD SEV-SNP guest, on the chip named in the report.                                     |
+| SEV-SNP chain not revoked                     | AMD has not revoked the signing key (ASK) the chip's key chains through.                                                               |
+| SEV-SNP TCB, platform and mitigation bits     | The chip's firmware meets the minimums AMD's security bulletins set, and the mitigations they require are active.                     |
+| `SHA256(nonce + e2e_pubkey)` bound in `report_data` | The attestation is fresh (nonce) and the E2E public key was generated inside the attested TEE (not substituted by a man-in-the-middle). |
+| Image digest bound in `report_data` and equal to the published one (VM image 1.6.0 or later) | The instance runs exactly the container image whose digest Chutes publishes for the chute (other chutes may run the same image; see [Image Digest](#key-concepts)). |
+| Certificate public key bound in `report_data` | The certificate the evidence came with belongs to the attested VM; with the signature check, the response came from it. |
+| GPU and NVSwitch evidence bound in `report_data` (VM image 1.6.0 or later) | The GPU and NVSwitch evidence returned is exactly what this instance's VM produced, covering the GPUs the instance holds, not evidence taken from another machine. |
+| Debug mode disabled (TDX attributes, SEV-SNP policy) | The guest is running in production mode, not a debug configuration that would let the host inspect its memory.                  |
+| SEV-SNP migration disabled                    | The guest cannot be moved to another host, where the attestation would no longer describe where it runs.                               |
+| Measurements match a published VM image       | The VM is running software Chutes has released, not merely some software on genuine hardware.                                         |
+| GPU evidence count matches the measurement    | Every GPU the VM image expects is present and attested.                                                                                 |
+| NVIDIA GPU attestation                        | The GPUs are genuine NVIDIA hardware, isolated from the host (the host cannot access GPU memory).                                       |
+| RSA signature over `attested_body`            | The entity that returned the response holds the TLS private key corresponding to the attested certificate (key-possession proof). Present on attestation proxy >= 0.2.0. |
+
+
+Matching a published measurement proves the VM runs an image Chutes has released. That the published values come from the public source is a separate question, which [Reproducing the Guest Image Measurements](reproducing-measurements.md) lets you check yourself.
+
+## How It Works
 
 1. The caller generates a random nonce (32 bytes, hex-encoded).
 2. The caller requests evidence from the Chutes API, passing the nonce.
@@ -45,7 +138,7 @@ Additionally, Chutes supports **end-to-end client-side encryption (E2E)**, where
 
 `n` is the SHA-256 of two strings joined as text: the nonce (64 hex characters) followed by the E2E public key (base64). The second step is over raw bytes: the 32 bytes of `n`, the 32 bytes of the digest (the hex after `sha256:` in `workload.image_digest`), then `g` and `s`, the 32-byte SHA-256 of the `gpu_evidence_raw` and `nvswitch_evidence_raw` strings exactly as the evidence entry gives them (UTF-8), 128 bytes in all. Hash the strings as given: re-serialising `gpu_evidence` does not reproduce them.
 
-**Image Digest** -- The registry digest (`sha256:...`) of the container image a chute's instances run. On VM image 1.6.0 or later the VM reads it from its container runtime for the instance that requested the quote and binds it into `report_data`, so the quote attests which image is running. Chutes publishes the digest it expects for each chute (see [Chute Image Digests](#chute-image-digests)); it changes when the chute's image is rebuilt or updated. The quote proves which image runs, and the VM code that reads and binds the digest is open source and covered by the published measurements. The digest identifies the image, not the chute's source code: chute images are not built reproducibly, so a third party cannot rebuild an image from the chute's code and arrive at the same digest. That the image was built from the chute's code is Chutes' statement, made by publishing the digest.
+**Image Digest** -- The registry digest (`sha256:...`) of the container image a chute's instances run. On VM image 1.6.0 or later the VM reads it from its container runtime for the instance that requested the quote and binds it into `report_data`, so the quote attests which image is running. Chutes publishes the digest it expects for each chute (see [Chute Image Digests](#chute-image-digests)); it changes when the chute's image is rebuilt or updated. The quote proves which image runs, and the VM code that reads and binds the digest is open source and covered by the published measurements. The digest identifies the image, not the chute: several chutes can run on the same image (an inference engine build, for example), and a chute's code is delivered to the instance when it starts, not built into the image. A matching digest therefore proves the instance runs the published image, not which of the chutes on that image it serves, or which code; that the instance serves the chute you asked about rests on the API returning that chute's instances. Chute images are also not built reproducibly, so a third party cannot rebuild one and arrive at the same digest.
 
 **GPU Evidence** -- Per-GPU NVIDIA attestation evidence proving the GPUs are genuine NVIDIA hardware isolated from the host. Verified via the NVIDIA Remote Attestation SDK. There is one entry per GPU, so the count must match the measurement's `gpu_count`.
 
@@ -57,7 +150,552 @@ Additionally, Chutes supports **end-to-end client-side encryption (E2E)**, where
 
 **Attested Body** -- The base64-encoded raw response bytes returned by the attestation proxy — the exact byte sequence that `signature` covers. Required for signature verification since the Chutes API re-serializes the data before returning it to clients. Present when `signature` is present.
 
-**Dynamic Instances** -- Chutes scales instances up and down based on demand. New instances can appear at any time and existing instances can be removed. It is the caller's responsibility to periodically re-verify and to check any new instance IDs they encounter. See [Dynamic Instances and Caller Responsibilities](#dynamic-instances-and-caller-responsibilities) for details.
+**Dynamic Instances** -- Chutes scales instances up and down based on demand, so new instances can appear at any time and existing ones can stop. Each instance needs verifying once, when you first see it; see [Verify each instance once](#verify-each-instance-once).
+
+## Verification Guide
+
+This section walks through each check the [Quick start](#2-verify-it) script makes, for building your own verifier. The snippets show the essentials; each step names the function in [`verify_chute.py`](../tools/tee-verify/verify_chute.py) that implements it in full. The endpoints are described in the [API Reference](#api-reference). Steps 4a and 4b are per platform: follow the one matching each entry's `tee_type`.
+
+### Step 1: Generate a Nonce
+
+Generate a cryptographically random 32-byte nonce, hex-encoded to 64 characters:
+
+```python
+import secrets
+
+nonce = secrets.token_hex(32)  # 64 hex characters
+```
+
+Or from the command line:
+
+```bash
+openssl rand -hex 32
+```
+
+### Step 2: Get Instance Public Keys
+
+Retrieve the E2E public keys for the chute's instances. You will need these to verify the attestation evidence.
+
+```python
+import requests
+
+API_KEY = "your-api-key"
+CHUTE_ID = "your-chute-id"
+
+e2e_response = requests.get(
+    f"https://api.chutes.ai/e2e/instances/{CHUTE_ID}",
+    headers={"Authorization": f"Bearer {API_KEY}"},
+)
+if not e2e_response.ok:
+    print(f"Error {e2e_response.status_code}: {e2e_response.text}")
+    raise SystemExit(1)
+e2e_data = e2e_response.json()
+
+# Build a map of instance_id -> e2e_pubkey
+pubkeys = {inst["instance_id"]: inst["e2e_pubkey"] for inst in e2e_data["instances"]}
+```
+
+### Step 3: Request Evidence
+
+**Using curl:**
+
+```bash
+NONCE=$(openssl rand -hex 32)
+
+curl "https://api.chutes.ai/chutes/{chute_id_or_name}/evidence?nonce=$NONCE&include_amd=true" \
+  -H "Authorization: Bearer $CHUTES_API_KEY"
+```
+
+**Using Python:**
+
+```python
+evidence_response = requests.get(
+    f"https://api.chutes.ai/chutes/{CHUTE_ID}/evidence",
+    params={"nonce": nonce, "include_amd": "true"},
+    headers={"Authorization": f"Bearer {API_KEY}"},
+)
+if not evidence_response.ok:
+    print(f"Error {evidence_response.status_code}: {evidence_response.text}")
+    raise SystemExit(1)
+data = evidence_response.json()
+```
+
+Each entry's `tee_type` says how to verify its `quote`: `tdx` with Step 4a, `snp` with Step 4b.
+
+### Step 4a: Verify an Intel TDX Quote
+
+In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `verify_tdx_quote`, `expected_values` and `cert_public_key_hash`.
+
+The TDX quote proves the workload is running inside a genuine Intel TDX enclave. Verification uses the `dcap-qvl` Python library, which validates the quote's cryptographic signature against Intel's DCAP collateral (certificate chain, TCB info, etc.).
+
+```python
+import base64
+import hashlib
+import json
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from dcap_qvl import INTEL_PCS_URL, get_collateral_and_verify
+
+instance_evidence = data["evidence"][0]  # or data for the single-instance endpoint
+quote_bytes = base64.b64decode(instance_evidence["quote"])
+
+# Verify the quote signature against Intel's DCAP collateral. This contacts Intel's
+# Provisioning Certification Service to fetch the collateral needed for verification.
+# Pass the URL explicitly: called with no URL, dcap-qvl defaults to a third-party PCCS
+# mirror rather than Intel itself. The collateral is Intel-signed and its signature is
+# checked here either way, so a mirror cannot forge a pass -- but going to the source
+# means one less party who can make your verification fail.
+verified_report = await get_collateral_and_verify(quote_bytes, INTEL_PCS_URL)
+report = json.loads(verified_report.to_json())
+
+# The TD report: "TD10" for a version 4 quote, "TD15" (with the TD10 fields under "base")
+# for a version 5 quote.
+td_report = report["report"].get("TD10") or report["report"]["TD15"]["base"]
+```
+
+Intel serves the collateral these calls need (TCB info, QE identity, PCK CRL) without a
+subscription key. If you verify at volume, cache the responses -- they are keyed only by
+platform FMSPC, not per host, so a handful of objects covers an entire fleet, and Intel
+answers with HTTP 429 when throttling.
+
+After verification, check the following:
+
+**1. The platform must be up to date, with no security advisories:**
+
+`status` must be `UpToDate` and `advisory_ids` must be empty. Intel reports a host affected by a security advisory with its advisory IDs even when its status is otherwise acceptable, and Chutes refuses any such host.
+
+```python
+status = report.get("status", "Unknown")
+assert status == "UpToDate", f"Quote verification status: {status}"
+assert not report.get("advisory_ids"), f"Intel advisories apply: {report['advisory_ids']}"
+```
+
+> **"No matching TCB level found."** On hosts running a newer TDX module generation, `dcap-qvl` may raise this error. It comes from how `dcap-qvl` matches TCB levels ([dcap-qvl issue #124](https://github.com/Phala-Network/dcap-qvl/issues/124)): it compares all 16 TEE TCB components against the platform levels, rather than resolving the two TDX-module components through Intel's TDX Module Identity algorithm. It is raised only after every signature has been checked, so it does not indicate a forged quote. Chutes resolves the status with the TDX Module Identity algorithm and applies the same `UpToDate`-with-no-advisories rule to the result. A verifier without that resolution will reject these hosts: a false negative, not a sign of tampering.
+
+**2. Debug mode must be disabled:**
+
+The TD must not be running in debug mode. Debug mode is indicated by bit 0 of `td_attributes`:
+
+```python
+# td_attributes is hex-encoded in little-endian (memory) byte order
+attr_value = int.from_bytes(bytes.fromhex(td_report["td_attributes"]), byteorder="little")
+assert not attr_value & 1, "TD is running in debug mode"
+```
+
+**3. Verify the nonce and E2E public key binding:**
+
+The instance computes `n = SHA256(nonce + e2e_pubkey)`. This binds both the caller's nonce (freshness) and the instance's E2E public key (identity) to the hardware attestation. On a VM image before 1.6.0, `n` is the first 64 hex characters of the quote's `report_data`. On VM image 1.6.0 or later the VM adds the digest of the image the instance runs and the hashes of the GPU and NVSwitch evidence it returned, and those characters are `SHA256(n ‖ d ‖ g ‖ s)` over raw bytes; the evidence entry then carries `workload`.
+
+```python
+def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]:
+    """What the quote's report_data and the GPU evidence must carry for this evidence entry."""
+    # n: SHA256 of the nonce and the E2E public key, joined as text
+    n = hashlib.sha256((nonce + e2e_pubkey).encode()).hexdigest().lower()
+    workload = entry.get("workload")
+    if not workload:
+        return n, n
+    # With workload: SHA256 over the 32 bytes of n, the 32 bytes of the image digest, and the
+    # SHA256 of each evidence string exactly as given
+    digest = bytes.fromhex(workload["image_digest"].removeprefix("sha256:"))
+    gpu = hashlib.sha256(entry["gpu_evidence_raw"].encode()).digest()
+    switch = hashlib.sha256(entry["nvswitch_evidence_raw"].encode()).digest()
+    return hashlib.sha256(bytes.fromhex(n) + digest + gpu + switch).hexdigest(), n
+
+
+def cert_public_key_hash(entry: dict) -> str:
+    """What the second half of report_data must be: SHA256 of the certificate's public key."""
+    cert = x509.load_der_x509_certificate(base64.b64decode(entry["certificate"]))
+    public_key = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(public_key).hexdigest()
+
+
+e2e_pubkey = pubkeys[instance_evidence["instance_id"]]
+expected_report_data, expected_gpu_nonce = expected_values(nonce, e2e_pubkey, instance_evidence)
+
+report_data = td_report["report_data"].lower()
+assert report_data[:64] == expected_report_data, (
+    "report_data mismatch -- the nonce, E2E public key, image digest or evidence does not "
+    "match the attestation"
+)
+assert report_data[64:128] == cert_public_key_hash(instance_evidence), (
+    "report_data mismatch -- the quote is not bound to this certificate"
+)
+```
+
+On VM image 1.6.0 or later, verify `gpu_evidence` and the NVSwitch evidence in Step 6 from the parsed strings this check covered (`json.loads(entry["gpu_evidence_raw"])`), so what you verify is what the quote binds.
+
+`workload.image_digest` is the VM's statement of which image is running; the comparison above proves the quote covers it. [Step 5b](#step-5b-verify-the-image-digest) checks that it is the image you expect, and that an instance on VM image 1.6.0 or later did not come without it.
+
+Read `report_data` from the verified report rather than at fixed byte offsets in the quote: a version 5 quote places the TD report 6 bytes later than a version 4 quote.
+
+This check is critical because it proves:
+
+- The attestation is fresh (your nonce is included in the hash).
+- The E2E public key was generated inside the attested TEE (the key is included in the hash that the TEE signed).
+- No one has substituted a different public key (any change to the key would change the hash).
+
+The registers to compare in Step 5 are `td_report["mr_td"]` and `td_report["rt_mr0"]` through `td_report["rt_mr3"]`.
+
+### Step 4b: Verify an AMD SEV-SNP Report
+
+An SEV-SNP report proves the workload is running inside a genuine SEV-SNP guest. There is no counterpart to `dcap-qvl` for SEV-SNP in Python, so the script uses `cryptography` directly. It follows the same checklist Chutes applies, in this order:
+
+1. **Report shape**: version 3 or 5, ECDSA P-384 signature, produced at VMPL 0.
+2. **Guest policy**: debugging and migration disabled, reserved bit 17 set.
+3. **Signing key**: the report must be signed by the chip's own VCEK. A VLEK is issued to a cloud provider rather than derived from the chip, so it binds nothing to the hardware.
+4. **Variant**: the report's CPUID family, model and stepping must match an accepted variant in `GET /servers/snp/product_lines`.
+5. **Key chain**: fetch the VCEK (for the report's chip and claimed TCB), the ASK/ARK chain, and the CRL from AMD's Key Distribution Service (KDS). The ARK must match the published `ark_fingerprint`, each certificate must be signed by the next, and all must be within their validity periods.
+6. **Revocation**: the CRL must be signed by the ARK, be within its `nextUpdate`, and not list the ASK.
+7. **Chip and TCB binding**: the VCEK's hardware ID must equal the report's `CHIP_ID`, and its SPL extensions must equal the report's `REPORTED_TCB`.
+8. **Signature**: the VCEK must have signed the report. AMD stores the signature's `r` and `s` as 72-byte little-endian fields.
+9. **Requirements**: the reported TCB must meet the variant's `min_tcb`, and the listed `PLATFORM_INFO` and mitigation-vector bits must be set.
+
+The full implementation is `verify_snp_report` in [`verify_chute.py`](../tools/tee-verify/verify_chute.py).
+
+Use it with the published product lines, then check the nonce and E2E public key binding exactly as on TDX:
+
+```python
+from verify_chute import verify_snp_report
+
+product_lines = requests.get("https://api.chutes.ai/servers/snp/product_lines").json()
+
+instance_evidence = data["evidence"][0]
+snp = verify_snp_report(base64.b64decode(instance_evidence["quote"]), product_lines)
+
+e2e_pubkey = pubkeys[instance_evidence["instance_id"]]
+# expected_values and cert_public_key_hash are defined in Step 4a; the layout is the same on
+# both platforms
+expected_report_data, expected_gpu_nonce = expected_values(nonce, e2e_pubkey, instance_evidence)
+assert snp["report_data"][:64] == expected_report_data, "report_data mismatch"
+assert snp["report_data"][64:128] == cert_public_key_hash(instance_evidence), (
+    "report_data mismatch -- the quote is not bound to this certificate"
+)
+```
+
+AMD's KDS may rate-limit requests (HTTP 429 with `Retry-After`). If you verify at volume, cache its responses: a VCEK never changes for a given chip and TCB, and the chain changes only when AMD reissues it. Re-fetch the CRL at least hourly; it carries its own `nextUpdate`.
+
+### Step 5: Compare the Measurements
+
+In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `match_measurement`.
+
+A valid signature proves the quote came from genuine hardware; it says nothing about what software is running. For that, the quote's measurements must match one Chutes has published for an image it accepts:
+
+```python
+PUBLISHED = {
+    "tdx": (
+        "https://api.chutes.ai/servers/tdx/measurements",
+        ("mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3"),
+    ),
+    "snp": ("https://api.chutes.ai/servers/snp/measurements", ("measurement",)),
+}
+
+
+def match_measurement(tee_type: str, observed: dict, gpu_evidence: list) -> dict:
+    """The published measurement the quote's values match. ``observed`` maps each field name
+    to the verified value: from Step 4a's td_report, or Step 4b's result."""
+    url, fields = PUBLISHED[tee_type]
+    for entry in requests.get(url).json():
+        if all(entry[f].upper() == observed[f].upper() for f in fields):
+            # One evidence entry per GPU: the host class must pass through as many as measured.
+            assert len(gpu_evidence) == entry["gpu_count"], (
+                f"{len(gpu_evidence)} GPUs attested, {entry['gpu_count']} expected"
+            )
+            return entry
+    raise ValueError("measurements match no published VM image")
+
+
+# TDX: the registers from Step 4a's verified report
+entry = match_measurement(
+    "tdx",
+    {
+        "mrtd": td_report["mr_td"],
+        "rtmr0": td_report["rt_mr0"],
+        "rtmr1": td_report["rt_mr1"],
+        "rtmr2": td_report["rt_mr2"],
+        "rtmr3": td_report["rt_mr3"],
+    },
+    json.loads(instance_evidence["gpu_evidence_raw"]),
+)
+# SEV-SNP: the launch digest from Step 4b
+entry = match_measurement(
+    "snp", {"measurement": snp["measurement"]}, json.loads(instance_evidence["gpu_evidence_raw"])
+)
+print(f"Running VM image {entry['version']} ({entry['name']})")
+```
+
+Use the verified values from Step 4a or 4b, never values read from the quote before its signature is checked. Each of the matched entry's `fingerprints` joins to `GET /servers/tdx/host_profiles` if you want to regenerate the measurement from the host class's inputs yourself.
+
+### Step 5b: Verify the Image Digest
+
+For an instance on VM image 1.6.0 or later, the quote covers the digest of the image the instance runs (Step 4a or 4b checked that). Three things remain: that an instance on such an image did come with `workload`, that an instance on an earlier image did not, and that the digest is the one Chutes publishes for the chute.
+
+Get the published digests from [`GET /chutes/image_digests`](#chute-image-digests): one request covers every public chute. Fetch it once and reuse it for every chute and instance you verify, not once per instance: the API caches it for a minute and rate limits each client IP, so per-instance requests gain nothing and soon get a 429. Refetch only when a digest does not match, in case the chute's image was just updated. Private chutes are not in the list; for one you can access, the digest is `image.digest` on `GET /chutes/{chute_id}`.
+
+```python
+def vm_version(entry: dict) -> tuple[int, ...]:
+    """The X.Y.Z of the matched measurement's VM image version, ignoring any suffix."""
+    return tuple(int(part) for part in entry["version"].split("-")[0].split(".")[:3])
+
+
+workload = instance_evidence.get("workload")
+
+# The VM image version comes from the measurements the quote matched in Step 5, so it is
+# attested. From 1.6.0 the VM always binds the image; an entry without workload is not valid.
+# Before 1.6.0 the VM binds no image, so a workload on such an entry was not computed by the
+# VM and is not valid either.
+if vm_version(entry) >= (1, 6, 0):
+    assert workload, "VM image 1.6.0 or later, but the evidence carries no workload"
+else:
+    assert not workload, "VM image before 1.6.0, which does not bind an image, but the evidence carries workload"
+
+# published: chute ID -> digest, from GET /chutes/image_digests, fetched once per run
+if workload:
+    assert published[chute_id] == workload["image_digest"], (
+        "the instance runs an image other than the one published for the chute"
+    )
+```
+
+`PublishedDigests` in [`verify_chute.py`](../tools/tee-verify/verify_chute.py) holds that list: it pages through `GET /chutes/image_digests`, falls back to `image.digest` on the chute for a private one, and refetches at most once a minute when a digest does not match.
+
+Take the VM image version from the matched measurement, not from the presence of `workload`: the measurement is what the hardware signed, in both directions. An instance can legitimately report the chute's previous digest for a short time after the chute's image is updated, until it is replaced.
+
+### Step 6: Verify NVIDIA GPU Evidence
+
+In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `nvidia_attest`.
+
+The GPU evidence proves the instance is using genuine NVIDIA GPUs that are isolated from the host. Verification uses the `nv-attestation-sdk` package, which validates the evidence against NVIDIA's Remote Attestation Service.
+
+The GPU evidence is bound to `n = SHA256(nonce + e2e_pubkey)` on both platforms, with or without `workload`. The image digest and the evidence hashes are added to the quote's `report_data` only, so on VM image 1.6.0 or later the GPU evidence nonce and the quote's `report_data` differ. Use the second value `expected_values` returned in Step 4a or 4b. The NVSwitch evidence (VM image 1.6.0 or later; `[]` on a host without NVSwitches) carries the same nonce and is verified the same way, as switch evidence:
+
+```python
+import json
+
+from nv_attestation_sdk.attestation import Attestation, Devices, Environment
+
+
+def nvidia_attest(device, evidence: list, nonce: str) -> bool:
+    client = Attestation()
+    client.add_verifier(device, Environment.REMOTE, "", "")
+    client.set_nonce(nonce)
+    return client.attest(evidence)
+
+
+gpu_evidence = json.loads(instance_evidence["gpu_evidence_raw"])
+assert nvidia_attest(Devices.GPU, gpu_evidence, expected_gpu_nonce), "GPU attestation failed"
+
+switch_evidence = json.loads(instance_evidence.get("nvswitch_evidence_raw") or "[]")
+if switch_evidence:
+    assert nvidia_attest(Devices.SWITCH, switch_evidence, expected_gpu_nonce), (
+        "NVSwitch attestation failed"
+    )
+```
+
+This verifies that:
+
+- The GPUs are genuine NVIDIA hardware, isolated from the host.
+- The evidence is bound to the same nonce + public key hash, ensuring consistency with the platform attestation.
+
+Together with the count check in Step 5, this proves every GPU the image expects is present and attested.
+
+On VM image 1.6.0 or later, also require the NVSwitch evidence to cover exactly the switches the matched measurement's host class passes through (`nvswitch_count` in the published measurement; 0 for hardware without NVSwitches, where the evidence is `[]`). An entry without `nvswitch_count` cannot be checked and should be refused:
+
+```python
+if vm_version(entry) >= (1, 6, 0):
+    assert entry.get("nvswitch_count") is not None, "measurement does not record its NVSwitches"
+    assert len(switch_evidence) == entry["nvswitch_count"], (
+        f"{len(switch_evidence)} NVSwitches attested, {entry['nvswitch_count']} expected"
+    )
+```
+
+### Step 7: Verify Key Possession (X-Signature)
+
+In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `verify_signature`.
+
+When `signature` and `attested_body` are present (attestation proxy >= 0.2.0), you can verify that the entity returning the attestation evidence holds the TLS private key corresponding to the certificate that is bound to the quote. This closes the identity loop: the quote binds to the certificate, and the signature proves possession of the private key.
+
+```python
+import base64
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives import hashes
+from cryptography.exceptions import InvalidSignature
+
+signature = instance_evidence.get("signature")
+attested_body = instance_evidence.get("attested_body")
+
+if signature and attested_body:
+    cert = x509.load_der_x509_certificate(base64.b64decode(instance_evidence["certificate"]))
+    pub_key = cert.public_key()
+    sig_bytes = base64.b64decode(signature)
+    body_bytes = base64.b64decode(attested_body)
+    try:
+        pub_key.verify(sig_bytes, body_bytes, padding.PKCS1v15(), hashes.SHA256())
+        print("Key possession verified: response was signed by the attested TLS private key")
+    except InvalidSignature:
+        raise ValueError(
+            "Signature verification failed: response may not have come from the attested instance"
+        )
+else:
+    print("Signature fields absent (attestation proxy < 0.2.0); key possession check skipped")
+```
+
+Together with the certificate check in Step 4a or 4b, which ties this certificate's public key to the quote, this step proves that whoever sent the response is in possession of the private key that was attested to in the quote — providing a direct cryptographic link between the hardware attestation and the HTTP response. Without that check the signature proves only that the response matches some certificate.
+
+## Best Practices
+
+### Verify each instance once
+
+An instance generates its E2E key pair inside the TEE when it starts and keeps it until it stops. The key cannot change for the life of the instance. Once you have verified an instance's evidence, you know its key was generated by that instance inside the attested VM, and everything you encrypt to that key reaches only that instance. One VM can run several instances, each with its own key. Fetching the same instance's evidence again proves nothing new, so there is no need to re-verify it, on a schedule or otherwise.
+
+What changes over time is which instances a chute runs: Chutes starts and stops them with demand. A verifier that serves traffic should:
+
+- **Keep what it has verified:** each instance ID with the E2E public key that its evidence bound.
+- **Verify only instances it has not seen.** `GET /e2e/instances/{chute_id}` lists a chute's current instances and their keys. Fetch evidence for a new instance ID with `GET /instances/{instance_id}/evidence`, not the whole chute's.
+- **Encrypt only to a key it verified.** An instance ID that comes back with a different key than the one you verified is not the instance you verified: do not use the key, and verify it again before you do.
+- **Forget instances that are gone.** An instance that leaves the list has stopped.
+- **Retry `failed_instance_ids` later.** These instances are running but their evidence could not be collected in time. Treat them as unverified until a later request succeeds.
+- **Pass `include_amd=true`.** `excluded_instance_ids` lists AMD SEV-SNP instances a request without it left out; they serve the chute like any other instance.
+- **Fetch the published reference values when you verify a new instance,** rather than pinning a copy. New VM images are published and old ones retired, and SEV-SNP minimums rise as AMD publishes security fixes.
+
+Do not poll the evidence endpoints for instances you have already verified. Every evidence request makes the instance's VM produce a fresh quote and fresh GPU evidence, and the chute evidence endpoint serves each caller a given chute's evidence at most once a minute.
+
+## Published Reference Values
+
+Chutes publishes what an attested VM must match, so a verifier needs nothing from Chutes beyond these public, unauthenticated endpoints. Release candidates are never listed.
+
+### Chute Image Digests
+
+The image digest Chutes expects each public chute's instances to run. No authentication.
+
+```
+GET /chutes/image_digests?page=0&limit=1000
+```
+
+```json
+{
+  "total": 1,
+  "page": 0,
+  "limit": 1000,
+  "items": [
+    { "chute_id": "<chute-id>", "name": "<chute name>", "image_digest": "sha256:<64 hex characters>" }
+  ]
+}
+```
+
+One request covers every public chute (up to `limit`, at most 5000; page through `total` beyond that). Fetch it once per verification run and look chutes up in your copy: the response is cached for a minute (`Cache-Control: public, max-age=60`) and each client IP is rate limited, so fetching it per chute or per instance returns nothing newer and soon gets a 429.
+
+Private chutes are never listed. For a chute you can access (your own, one shared with you, or a public one), the same digest is on the chute itself as `image.digest`:
+
+```
+GET /chutes/{chute_id_or_name}
+```
+
+A chute's digest changes when its image is rebuilt or its chutes library is updated. Instances still running the previous image report the previous digest until they are replaced.
+
+### TDX Measurements
+
+```
+GET /servers/tdx/measurements
+```
+
+One entry per accepted (VM image, measurement). `fingerprints` lists the host classes that measure that way; several when classes measure identically.
+
+```json
+[
+  {
+    "version": "1.5.0",
+    "name": "8xh200",
+    "expected_gpus": ["h200"],
+    "gpu_count": 8,
+    "fingerprints": ["<host class fingerprint>"],
+    "mrtd": "<96 hex>",
+    "rtmr0": "<96 hex>",
+    "rtmr1": "<96 hex>",
+    "rtmr2": "<96 hex>",
+    "rtmr3": "<96 hex>"
+  }
+]
+```
+
+`rtmr3` is the value a running VM reports; evidence quotes are always taken from running VMs. (While a VM boots, before it has measured its runtime stack, RTMR3 is all zeros.)
+
+### SEV-SNP Measurements
+
+```
+GET /servers/snp/measurements
+```
+
+The same fields, with the launch digest in place of the registers:
+
+```json
+[
+  {
+    "version": "1.6.0",
+    "name": "1xh100-genoa",
+    "expected_gpus": ["h100"],
+    "gpu_count": 1,
+    "fingerprints": ["<host class fingerprint>"],
+    "measurement": "<96 hex>"
+  }
+]
+```
+
+### SEV-SNP Product Lines
+
+```
+GET /servers/snp/product_lines
+```
+
+What an SEV-SNP report must satisfy beyond its measurement, per AMD product line. Intel's verification library builds in Intel's root key and Intel decides what firmware is current; for AMD, Chutes sets both, and publishes them here:
+
+```json
+[
+  {
+    "product": "Genoa",
+    "ark_fingerprint": "4C6598D19C18719C5DFD4A7D335F674E5BFE1D8F800CEA2CF270C10D103DB2F1",
+    "variants": [
+      {
+        "variant": "Genoa",
+        "cpuid_family": 25, "cpuid_model": 17, "cpuid_stepping": 1,
+        "min_tcb": {"bootloader": 0, "tee": 0, "snp": 27, "microcode": 86}
+      },
+      {
+        "variant": "Genoa-X",
+        "cpuid_family": 25, "cpuid_model": 17, "cpuid_stepping": 2,
+        "min_tcb": {"bootloader": 0, "tee": 0, "snp": 27, "microcode": 81}
+      }
+    ],
+    "platform_info_bits": [5],
+    "mitigation_vector_bits": [2]
+  }
+]
+```
+
+
+| Field                    | Description                                                                                                                                         |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ark_fingerprint`        | SHA-256 of the AMD Root Key certificate the report's key chain must end in. Pinned by Chutes, corroborated against sources other than AMD's KDS.    |
+| `variants`               | The accepted CPU variants, identified by the report's CPUID fields. A report from any other variant or stepping is refused.                        |
+| `variants[].min_tcb`     | The minimum firmware versions (TCB) accepted from that variant, following AMD's security bulletins.                                                 |
+| `platform_info_bits`     | Bits that must be set in the report's `PLATFORM_INFO`: mitigations the TCB alone does not prove active.                                             |
+| `mitigation_vector_bits` | Bits that must be set in both the report's launch and current mitigation vectors. Only version 5 reports carry these.                              |
+
+
+### Host Profiles
+
+```
+GET /servers/tdx/host_profiles
+```
+
+The platform inputs each host class's measurement is built from, for both platforms (the path predates AMD support). Each entry's `tee_type` says which measurements endpoint its `fingerprint` joins to, through those entries' `fingerprints`. Regenerating the measurement from these inputs and comparing it with the published one makes every published measurement independently reproducible.
+
+### Legacy TDX Measurements (deprecated)
+
+```
+GET /servers/tee/measurements
+```
+
+The TDX measurements in their original shape (`boot_rtmrs` / `runtime_rtmrs`). Deprecated in favour of `GET /servers/tdx/measurements`; once the date it changes format is announced, responses carry `Deprecation` and `Sunset` headers naming it.
 
 ## API Reference
 
@@ -284,709 +922,6 @@ API key required. You must own the chute, have it shared with you, or the chute 
 | 502    | Attestation service unavailable. The attestation proxy could not be reached.                    |
 
 
----
-
-## Published Reference Values
-
-Chutes publishes what an attested VM must match, so a verifier needs nothing from Chutes beyond these public, unauthenticated endpoints. Release candidates are never listed.
-
-### Chute Image Digests
-
-The image digest Chutes expects each public chute's instances to run. No authentication.
-
-```
-GET /chutes/image_digests?page=0&limit=1000
-```
-
-```json
-{
-  "total": 1,
-  "page": 0,
-  "limit": 1000,
-  "items": [
-    { "chute_id": "<chute-id>", "name": "<chute name>", "image_digest": "sha256:<64 hex characters>" }
-  ]
-}
-```
-
-One request covers every public chute (up to `limit`, at most 5000; page through `total` beyond that). Fetch it once per verification run and look chutes up in your copy: the response is cached for a minute (`Cache-Control: public, max-age=60`) and each client IP is rate limited, so fetching it per chute or per instance returns nothing newer and soon gets a 429.
-
-Private chutes are never listed. For a chute you can access (your own, one shared with you, or a public one), the same digest is on the chute itself as `image.digest`:
-
-```
-GET /chutes/{chute_id_or_name}
-```
-
-A chute's digest changes when its image is rebuilt or its chutes library is updated. Instances still running the previous image report the previous digest until they are replaced.
-
-### TDX Measurements
-
-```
-GET /servers/tdx/measurements
-```
-
-One entry per accepted (VM image, measurement). `fingerprints` lists the host classes that measure that way; several when classes measure identically.
-
-```json
-[
-  {
-    "version": "1.5.0",
-    "name": "8xh200",
-    "expected_gpus": ["h200"],
-    "gpu_count": 8,
-    "fingerprints": ["<host class fingerprint>"],
-    "mrtd": "<96 hex>",
-    "rtmr0": "<96 hex>",
-    "rtmr1": "<96 hex>",
-    "rtmr2": "<96 hex>",
-    "rtmr3": "<96 hex>"
-  }
-]
-```
-
-`rtmr3` is the value a running VM reports; evidence quotes are always taken from running VMs. (While a VM boots, before it has measured its runtime stack, RTMR3 is all zeros.)
-
-### SEV-SNP Measurements
-
-```
-GET /servers/snp/measurements
-```
-
-The same fields, with the launch digest in place of the registers:
-
-```json
-[
-  {
-    "version": "1.6.0",
-    "name": "1xh100-genoa",
-    "expected_gpus": ["h100"],
-    "gpu_count": 1,
-    "fingerprints": ["<host class fingerprint>"],
-    "measurement": "<96 hex>"
-  }
-]
-```
-
-### SEV-SNP Product Lines
-
-```
-GET /servers/snp/product_lines
-```
-
-What an SEV-SNP report must satisfy beyond its measurement, per AMD product line. Intel's verification library builds in Intel's root key and Intel decides what firmware is current; for AMD, Chutes sets both, and publishes them here:
-
-```json
-[
-  {
-    "product": "Genoa",
-    "ark_fingerprint": "4C6598D19C18719C5DFD4A7D335F674E5BFE1D8F800CEA2CF270C10D103DB2F1",
-    "variants": [
-      {
-        "variant": "Genoa",
-        "cpuid_family": 25, "cpuid_model": 17, "cpuid_stepping": 1,
-        "min_tcb": {"bootloader": 0, "tee": 0, "snp": 27, "microcode": 86}
-      },
-      {
-        "variant": "Genoa-X",
-        "cpuid_family": 25, "cpuid_model": 17, "cpuid_stepping": 2,
-        "min_tcb": {"bootloader": 0, "tee": 0, "snp": 27, "microcode": 81}
-      }
-    ],
-    "platform_info_bits": [5],
-    "mitigation_vector_bits": [2]
-  }
-]
-```
-
-
-| Field                    | Description                                                                                                                                         |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ark_fingerprint`        | SHA-256 of the AMD Root Key certificate the report's key chain must end in. Pinned by Chutes, corroborated against sources other than AMD's KDS.    |
-| `variants`               | The accepted CPU variants, identified by the report's CPUID fields. A report from any other variant or stepping is refused.                        |
-| `variants[].min_tcb`     | The minimum firmware versions (TCB) accepted from that variant, following AMD's security bulletins.                                                 |
-| `platform_info_bits`     | Bits that must be set in the report's `PLATFORM_INFO`: mitigations the TCB alone does not prove active.                                             |
-| `mitigation_vector_bits` | Bits that must be set in both the report's launch and current mitigation vectors. Only version 5 reports carry these.                              |
-
-
-### Host Profiles
-
-```
-GET /servers/tdx/host_profiles
-```
-
-The platform inputs each host class's measurement is built from, for both platforms (the path predates AMD support). Each entry's `tee_type` says which measurements endpoint its `fingerprint` joins to, through those entries' `fingerprints`. Regenerating the measurement from these inputs and comparing it with the published one makes every published measurement independently reproducible.
-
-### Legacy TDX Measurements (deprecated)
-
-```
-GET /servers/tee/measurements
-```
-
-The TDX measurements in their original shape (`boot_rtmrs` / `runtime_rtmrs`). Deprecated in favour of `GET /servers/tdx/measurements`; once the date it changes format is announced, responses carry `Deprecation` and `Sunset` headers naming it.
-
-## Verification Guide
-
-This section walks through how to independently verify the evidence returned by these endpoints. Steps 4a and 4b are per platform: follow the one matching each entry's `tee_type`.
-
-### Step 1: Generate a Nonce
-
-Generate a cryptographically random 32-byte nonce, hex-encoded to 64 characters:
-
-```python
-import secrets
-
-nonce = secrets.token_hex(32)  # 64 hex characters
-```
-
-Or from the command line:
-
-```bash
-openssl rand -hex 32
-```
-
-### Step 2: Get Instance Public Keys
-
-Retrieve the E2E public keys for the chute's instances. You will need these to verify the attestation evidence.
-
-```python
-import requests
-
-API_KEY = "your-api-key"
-CHUTE_ID = "your-chute-id"
-
-e2e_response = requests.get(
-    f"https://api.chutes.ai/e2e/instances/{CHUTE_ID}",
-    headers={"Authorization": f"Bearer {API_KEY}"},
-)
-if not e2e_response.ok:
-    print(f"Error {e2e_response.status_code}: {e2e_response.text}")
-    raise SystemExit(1)
-e2e_data = e2e_response.json()
-
-# Build a map of instance_id -> e2e_pubkey
-pubkeys = {inst["instance_id"]: inst["e2e_pubkey"] for inst in e2e_data["instances"]}
-```
-
-### Step 3: Request Evidence
-
-**Using curl:**
-
-```bash
-NONCE=$(openssl rand -hex 32)
-
-curl "https://api.chutes.ai/chutes/{chute_id_or_name}/evidence?nonce=$NONCE&include_amd=true" \
-  -H "Authorization: Bearer $CHUTES_API_KEY"
-```
-
-**Using Python:**
-
-```python
-evidence_response = requests.get(
-    f"https://api.chutes.ai/chutes/{CHUTE_ID}/evidence",
-    params={"nonce": nonce, "include_amd": "true"},
-    headers={"Authorization": f"Bearer {API_KEY}"},
-)
-if not evidence_response.ok:
-    print(f"Error {evidence_response.status_code}: {evidence_response.text}")
-    raise SystemExit(1)
-data = evidence_response.json()
-```
-
-Each entry's `tee_type` says how to verify its `quote`: `tdx` with Step 4a, `snp` with Step 4b.
-
-### Step 4a: Verify an Intel TDX Quote
-
-The TDX quote proves the workload is running inside a genuine Intel TDX enclave. Verification uses the `dcap-qvl` Python library, which validates the quote's cryptographic signature against Intel's DCAP collateral (certificate chain, TCB info, etc.).
-
-```python
-import base64
-import hashlib
-import json
-from cryptography import x509
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from dcap_qvl import INTEL_PCS_URL, get_collateral_and_verify
-
-instance_evidence = data["evidence"][0]  # or data for the single-instance endpoint
-quote_bytes = base64.b64decode(instance_evidence["quote"])
-
-# Verify the quote signature against Intel's DCAP collateral. This contacts Intel's
-# Provisioning Certification Service to fetch the collateral needed for verification.
-# Pass the URL explicitly: called with no URL, dcap-qvl defaults to a third-party PCCS
-# mirror rather than Intel itself. The collateral is Intel-signed and its signature is
-# checked here either way, so a mirror cannot forge a pass -- but going to the source
-# means one less party who can make your verification fail.
-verified_report = await get_collateral_and_verify(quote_bytes, INTEL_PCS_URL)
-report = json.loads(verified_report.to_json())
-
-# The TD report: "TD10" for a version 4 quote, "TD15" (with the TD10 fields under "base")
-# for a version 5 quote.
-td_report = report["report"].get("TD10") or report["report"]["TD15"]["base"]
-```
-
-Intel serves the collateral these calls need (TCB info, QE identity, PCK CRL) without a
-subscription key. If you verify at volume, cache the responses -- they are keyed only by
-platform FMSPC, not per host, so a handful of objects covers an entire fleet, and Intel
-answers with HTTP 429 when throttling.
-
-After verification, check the following:
-
-**1. The platform must be up to date, with no security advisories:**
-
-`status` must be `UpToDate` and `advisory_ids` must be empty. Intel reports a host affected by a security advisory with its advisory IDs even when its status is otherwise acceptable, and Chutes refuses any such host.
-
-```python
-status = report.get("status", "Unknown")
-assert status == "UpToDate", f"Quote verification status: {status}"
-assert not report.get("advisory_ids"), f"Intel advisories apply: {report['advisory_ids']}"
-```
-
-> **"No matching TCB level found."** On hosts running a newer TDX module generation, `dcap-qvl` may raise this error. It comes from how `dcap-qvl` matches TCB levels ([dcap-qvl issue #124](https://github.com/Phala-Network/dcap-qvl/issues/124)): it compares all 16 TEE TCB components against the platform levels, rather than resolving the two TDX-module components through Intel's TDX Module Identity algorithm. It is raised only after every signature has been checked, so it does not indicate a forged quote. Chutes resolves the status with the TDX Module Identity algorithm and applies the same `UpToDate`-with-no-advisories rule to the result. A verifier without that resolution will reject these hosts: a false negative, not a sign of tampering.
-
-**2. Debug mode must be disabled:**
-
-The TD must not be running in debug mode. Debug mode is indicated by bit 0 of `td_attributes`:
-
-```python
-# td_attributes is hex-encoded in little-endian (memory) byte order
-attr_value = int.from_bytes(bytes.fromhex(td_report["td_attributes"]), byteorder="little")
-assert not attr_value & 1, "TD is running in debug mode"
-```
-
-**3. Verify the nonce and E2E public key binding:**
-
-The instance computes `n = SHA256(nonce + e2e_pubkey)`. This binds both the caller's nonce (freshness) and the instance's E2E public key (identity) to the hardware attestation. On a VM image before 1.6.0, `n` is the first 64 hex characters of the quote's `report_data`. On VM image 1.6.0 or later the VM adds the digest of the image the instance runs and the hashes of the GPU and NVSwitch evidence it returned, and those characters are `SHA256(n ‖ d ‖ g ‖ s)` over raw bytes; the evidence entry then carries `workload`.
-
-```python
-def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]:
-    """What the quote's report_data and the GPU evidence must carry for this evidence entry."""
-    # n: SHA256 of the nonce and the E2E public key, joined as text
-    n = hashlib.sha256((nonce + e2e_pubkey).encode()).hexdigest().lower()
-    workload = entry.get("workload")
-    if not workload:
-        return n, n
-    # With workload: SHA256 over the 32 bytes of n, the 32 bytes of the image digest, and the
-    # SHA256 of each evidence string exactly as given
-    digest = bytes.fromhex(workload["image_digest"].removeprefix("sha256:"))
-    gpu = hashlib.sha256(entry["gpu_evidence_raw"].encode()).digest()
-    switch = hashlib.sha256(entry["nvswitch_evidence_raw"].encode()).digest()
-    return hashlib.sha256(bytes.fromhex(n) + digest + gpu + switch).hexdigest(), n
-
-
-def cert_public_key_hash(entry: dict) -> str:
-    """What the second half of report_data must be: SHA256 of the certificate's public key."""
-    cert = x509.load_der_x509_certificate(base64.b64decode(entry["certificate"]))
-    public_key = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-    return hashlib.sha256(public_key).hexdigest()
-
-
-e2e_pubkey = pubkeys[instance_evidence["instance_id"]]
-expected_report_data, expected_gpu_nonce = expected_values(nonce, e2e_pubkey, instance_evidence)
-
-report_data = td_report["report_data"].lower()
-assert report_data[:64] == expected_report_data, (
-    "report_data mismatch -- the nonce, E2E public key, image digest or evidence does not "
-    "match the attestation"
-)
-assert report_data[64:128] == cert_public_key_hash(instance_evidence), (
-    "report_data mismatch -- the quote is not bound to this certificate"
-)
-```
-
-On VM image 1.6.0 or later, verify `gpu_evidence` and the NVSwitch evidence in Step 6 from the parsed strings this check covered (`json.loads(entry["gpu_evidence_raw"])`), so what you verify is what the quote binds.
-
-`workload.image_digest` is the VM's statement of which image is running; the comparison above proves the quote covers it. [Step 5b](#step-5b-verify-the-image-digest) checks that it is the image you expect, and that an instance on VM image 1.6.0 or later did not come without it.
-
-Read `report_data` from the verified report rather than at fixed byte offsets in the quote: a version 5 quote places the TD report 6 bytes later than a version 4 quote.
-
-This check is critical because it proves:
-
-- The attestation is fresh (your nonce is included in the hash).
-- The E2E public key was generated inside the attested TEE (the key is included in the hash that the TEE signed).
-- No one has substituted a different public key (any change to the key would change the hash).
-
-The registers to compare in Step 5 are `td_report["mr_td"]` and `td_report["rt_mr0"]` through `td_report["rt_mr3"]`.
-
-### Step 4b: Verify an AMD SEV-SNP Report
-
-An SEV-SNP report proves the workload is running inside a genuine SEV-SNP guest. There is no counterpart to `dcap-qvl` for SEV-SNP in Python, so the check below uses `cryptography` directly. It follows the same checklist Chutes applies, in this order:
-
-1. **Report shape**: version 3 or 5, ECDSA P-384 signature, produced at VMPL 0.
-2. **Guest policy**: debugging and migration disabled, reserved bit 17 set.
-3. **Signing key**: the report must be signed by the chip's own VCEK. A VLEK is issued to a cloud provider rather than derived from the chip, so it binds nothing to the hardware.
-4. **Variant**: the report's CPUID family, model and stepping must match an accepted variant in `GET /servers/snp/product_lines`.
-5. **Key chain**: fetch the VCEK (for the report's chip and claimed TCB), the ASK/ARK chain, and the CRL from AMD's Key Distribution Service (KDS). The ARK must match the published `ark_fingerprint`, each certificate must be signed by the next, and all must be within their validity periods.
-6. **Revocation**: the CRL must be signed by the ARK, be within its `nextUpdate`, and not list the ASK.
-7. **Chip and TCB binding**: the VCEK's hardware ID must equal the report's `CHIP_ID`, and its SPL extensions must equal the report's `REPORTED_TCB`.
-8. **Signature**: the VCEK must have signed the report. AMD stores the signature's `r` and `s` as 72-byte little-endian fields.
-9. **Requirements**: the reported TCB must meet the variant's `min_tcb`, and the listed `PLATFORM_INFO` and mitigation-vector bits must be set.
-
-```python
-import struct
-from datetime import datetime, timezone
-
-import requests
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, padding
-from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
-
-KDS_URL = "https://kdsintf.amd.com/vcek/v1"
-AMD_OID = "1.3.6.1.4.1.3704.1"
-
-
-def kds_get(path: str) -> bytes:
-    response = requests.get(f"{KDS_URL}/{path}", timeout=30)
-    response.raise_for_status()
-    return response.content
-
-
-def _tcb(value: int) -> dict:
-    """Unpack a Milan/Genoa TCB_VERSION."""
-    raw = struct.pack("<Q", value)
-    return {"bootloader": raw[0], "tee": raw[1], "snp": raw[6], "microcode": raw[7]}
-
-
-def _signed_by(signature: bytes, data: bytes, hash_alg, issuer: x509.Certificate) -> None:
-    """AMD's ARK and ASK sign with RSA-PSS. Raises InvalidSignature on failure."""
-    pss = padding.PSS(mgf=padding.MGF1(hash_alg), salt_length=padding.PSS.DIGEST_LENGTH)
-    issuer.public_key().verify(signature, data, pss, hash_alg)
-
-
-def _extension(cert: x509.Certificate, oid: str) -> bytes:
-    return cert.extensions.get_extension_for_oid(x509.ObjectIdentifier(oid)).value.value
-
-
-def verify_snp_report(report: bytes, product_lines: list, fetch=kds_get) -> dict:
-    """Verify an SEV-SNP attestation report against AMD's key chain and the requirements
-    Chutes publishes at GET /servers/snp/product_lines. Returns the fields to check next."""
-    u32 = lambda off: struct.unpack_from("<I", report, off)[0]  # noqa: E731
-    u64 = lambda off: struct.unpack_from("<Q", report, off)[0]  # noqa: E731
-
-    version = u32(0x000)
-    assert version in (3, 5), f"unsupported report version {version}"
-    assert u32(0x034) == 1, "signature algorithm is not ECDSA P-384 / SHA-384"
-    assert u32(0x030) == 0, "report was not produced at VMPL 0"
-
-    # Guest policy: debugging and migration off; bit 17 is reserved and must be set.
-    policy = u64(0x008)
-    assert not policy & (1 << 19), "guest policy allows hypervisor debugging"
-    assert not policy & (1 << 18), "guest policy allows migration to another host"
-    assert policy & (1 << 17), "guest policy reserved bit 17 is clear"
-    # FLAGS bits 4:2 name the signing key; it must be the chip's own VCEK (0), not a VLEK.
-    assert (u32(0x048) >> 2) & 0b111 == 0, "report is not signed by a VCEK"
-
-    # Which accepted product line and CPU variant produced it, from its CPUID fields.
-    cpuid = (report[0x188], report[0x189], report[0x18A])
-    matches = [
-        (line, variant)
-        for line in product_lines
-        for variant in line["variants"]
-        if (variant["cpuid_family"], variant["cpuid_model"], variant["cpuid_stepping"]) == cpuid
-    ]
-    assert matches, f"CPU {cpuid} is not an accepted SEV-SNP variant"
-    line, variant = matches[0]
-    product = line["product"]
-
-    # Fetch the chip's VCEK at the TCB the report claims, and the product line's chain and CRL.
-    tcb = _tcb(u64(0x180))
-    chip_id = report[0x1A0:0x1E0]
-    vcek = x509.load_der_x509_certificate(
-        fetch(
-            f"{product}/{chip_id.hex()}?blSPL={tcb['bootloader']}&teeSPL={tcb['tee']}"
-            f"&snpSPL={tcb['snp']}&ucodeSPL={tcb['microcode']}"
-        )
-    )
-    ask, ark = x509.load_pem_x509_certificates(fetch(f"{product}/cert_chain"))
-    crl = x509.load_der_x509_crl(fetch(f"{product}/crl"))
-
-    # The chain: ARK pinned (never trust a root because KDS served it), ASK signed by it,
-    # VCEK signed by the ASK, all currently valid.
-    fingerprint = ark.fingerprint(hashes.SHA256()).hex().upper()
-    assert fingerprint == line["ark_fingerprint"].upper(), "ARK does not match the pinned key"
-    for child, issuer in ((ark, ark), (ask, ark), (vcek, ask)):
-        _signed_by(
-            child.signature, child.tbs_certificate_bytes, child.signature_hash_algorithm, issuer
-        )
-    now = datetime.now(timezone.utc)
-    for cert in (ark, ask, vcek):
-        assert cert.not_valid_before_utc <= now <= cert.not_valid_after_utc, "certificate expired"
-
-    # Revocation: the CRL must come from the ARK and be current, and must not list the ASK.
-    assert crl.issuer == ark.subject, "CRL is not issued by the ARK"
-    _signed_by(crl.signature, crl.tbs_certlist_bytes, crl.signature_hash_algorithm, ark)
-    assert crl.next_update_utc and crl.last_update_utc <= now <= crl.next_update_utc, "CRL stale"
-    assert crl.get_revoked_certificate_by_serial_number(ask.serial_number) is None, "ASK revoked"
-
-    # The VCEK must be this chip's, at this TCB.
-    hw_id = _extension(vcek, f"{AMD_OID}.4")
-    hw_id = hw_id[2:] if hw_id[:2] == b"\x04\x40" else hw_id  # may be OCTET STRING-wrapped
-    assert hw_id == chip_id, "VCEK is for another chip"
-    for name, oid in (("bootloader", "3.1"), ("tee", "3.2"), ("snp", "3.3"), ("microcode", "3.8")):
-        spl = _extension(vcek, f"{AMD_OID}.{oid}")  # a DER INTEGER
-        assert int.from_bytes(spl[2:], "big") == tcb[name], f"VCEK {name} SPL differs"
-
-    # The report's own signature: ECDSA P-384 over bytes 0x000-0x29F, with r and s stored as
-    # 72-byte little-endian fields.
-    r = int.from_bytes(report[0x2A0 : 0x2A0 + 48], "little")
-    s = int.from_bytes(report[0x2E8 : 0x2E8 + 48], "little")
-    vcek.public_key().verify(encode_dss_signature(r, s), report[:0x2A0], ec.ECDSA(hashes.SHA384()))
-
-    # Chutes' requirements for this variant: minimum TCB, and bits proving mitigations active.
-    minimum = variant["min_tcb"]
-    assert all(tcb[k] >= minimum[k] for k in minimum), f"TCB {tcb} below minimum {minimum}"
-    platform_info = u64(0x040)
-    for bit in line["platform_info_bits"]:
-        assert platform_info >> bit & 1, f"PLATFORM_INFO bit {bit} not set"
-    if line["mitigation_vector_bits"]:
-        assert version >= 5, "report carries no mitigation vector (version 5 required)"
-        for name, offset in (("launch", 0x1F8), ("current", 0x200)):
-            for bit in line["mitigation_vector_bits"]:
-                assert u64(offset) >> bit & 1, f"{name} mitigation vector bit {bit} not set"
-
-    return {
-        "product": product,
-        "variant": variant["variant"],
-        "measurement": report[0x090:0x0C0].hex().upper(),
-        "report_data": report[0x050:0x090].hex().lower(),
-    }
-```
-
-Use it with the published product lines, then check the nonce and E2E public key binding exactly as on TDX:
-
-```python
-product_lines = requests.get("https://api.chutes.ai/servers/snp/product_lines").json()
-
-instance_evidence = data["evidence"][0]
-snp = verify_snp_report(base64.b64decode(instance_evidence["quote"]), product_lines)
-
-e2e_pubkey = pubkeys[instance_evidence["instance_id"]]
-# expected_values and cert_public_key_hash are defined in Step 4a; the layout is the same on
-# both platforms
-expected_report_data, expected_gpu_nonce = expected_values(nonce, e2e_pubkey, instance_evidence)
-assert snp["report_data"][:64] == expected_report_data, "report_data mismatch"
-assert snp["report_data"][64:128] == cert_public_key_hash(instance_evidence), (
-    "report_data mismatch -- the quote is not bound to this certificate"
-)
-```
-
-AMD's KDS may rate-limit requests (HTTP 429 with `Retry-After`). If you verify at volume, cache its responses: a VCEK never changes for a given chip and TCB, and the chain changes only when AMD reissues it. Re-fetch the CRL at least hourly; it carries its own `nextUpdate`.
-
-### Step 5: Compare the Measurements
-
-A valid signature proves the quote came from genuine hardware; it says nothing about what software is running. For that, the quote's measurements must match one Chutes has published for an image it accepts:
-
-```python
-PUBLISHED = {
-    "tdx": (
-        "https://api.chutes.ai/servers/tdx/measurements",
-        ("mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3"),
-    ),
-    "snp": ("https://api.chutes.ai/servers/snp/measurements", ("measurement",)),
-}
-
-
-def match_measurement(tee_type: str, observed: dict, gpu_evidence: list) -> dict:
-    """The published measurement the quote's values match. ``observed`` maps each field name
-    to the verified value: from Step 4a's td_report, or Step 4b's result."""
-    url, fields = PUBLISHED[tee_type]
-    for entry in requests.get(url).json():
-        if all(entry[f].upper() == observed[f].upper() for f in fields):
-            # One evidence entry per GPU: the host class must pass through as many as measured.
-            assert len(gpu_evidence) == entry["gpu_count"], (
-                f"{len(gpu_evidence)} GPUs attested, {entry['gpu_count']} expected"
-            )
-            return entry
-    raise ValueError("measurements match no published VM image")
-
-
-# TDX: the registers from Step 4a's verified report
-entry = match_measurement(
-    "tdx",
-    {
-        "mrtd": td_report["mr_td"],
-        "rtmr0": td_report["rt_mr0"],
-        "rtmr1": td_report["rt_mr1"],
-        "rtmr2": td_report["rt_mr2"],
-        "rtmr3": td_report["rt_mr3"],
-    },
-    json.loads(instance_evidence["gpu_evidence_raw"]),
-)
-# SEV-SNP: the launch digest from Step 4b
-entry = match_measurement(
-    "snp", {"measurement": snp["measurement"]}, json.loads(instance_evidence["gpu_evidence_raw"])
-)
-print(f"Running VM image {entry['version']} ({entry['name']})")
-```
-
-Use the verified values from Step 4a or 4b, never values read from the quote before its signature is checked. Each of the matched entry's `fingerprints` joins to `GET /servers/tdx/host_profiles` if you want to regenerate the measurement from the host class's inputs yourself.
-
-### Step 5b: Verify the Image Digest
-
-For an instance on VM image 1.6.0 or later, the quote covers the digest of the image the instance runs (Step 4a or 4b checked that). Three things remain: that an instance on such an image did come with `workload`, that an instance on an earlier image did not, and that the digest is the one Chutes publishes for the chute.
-
-Get the published digests from [`GET /chutes/image_digests`](#chute-image-digests): one request covers every public chute. Fetch it once and reuse it for every chute and instance you verify, not once per instance: the API caches it for a minute and rate limits each client IP, so per-instance requests gain nothing and soon get a 429. Refetch only when a digest does not match, in case the chute's image was just updated. Private chutes are not in the list; for one you can access, the digest is `image.digest` on `GET /chutes/{chute_id}`.
-
-```python
-import time
-
-import requests
-
-API_BASE = "https://api.chutes.ai"
-
-# The API caches the digest list for a minute, so refetching it sooner gains nothing.
-DIGEST_REFRESH_SECONDS = 60
-
-
-class PublishedDigests:
-    """The image digest Chutes publishes for each chute, fetched once and reused for every chute
-    and instance you verify. Refetched only on a mismatch, at most once a minute: a chute whose
-    image was just updated may not be in the copy you hold yet."""
-
-    def __init__(self, api_key: str | None = None):
-        self.api_key = api_key
-        self.public: dict[str, str] = {}  # GET /chutes/image_digests, by chute ID
-        self.private: dict[str, str] = {}  # private chutes, which that list leaves out
-        self.fetched_at: float | None = None
-
-    def _fetch(self, chute_id: str) -> None:
-        public, page = {}, 0
-        while True:
-            body = requests.get(f"{API_BASE}/chutes/image_digests", params={"page": page}).json()
-            for item in body["items"]:
-                public[item["chute_id"]] = item["image_digest"]
-            page += 1
-            if page * body["limit"] >= body["total"]:
-                break
-        self.public = public
-        if chute_id not in public and self.api_key:
-            # A private chute you can access carries its digest as image.digest on the chute
-            chute = requests.get(
-                f"{API_BASE}/chutes/{chute_id}",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-            )
-            digest = (chute.json().get("image") or {}).get("digest") if chute.ok else None
-            if digest:
-                self.private[chute_id] = digest
-        self.fetched_at = time.monotonic()
-
-    def get(self, chute_id: str) -> str | None:
-        return self.public.get(chute_id) or self.private.get(chute_id)
-
-    def matches(self, chute_id: str, digest: str) -> bool:
-        stale = (
-            self.fetched_at is None
-            or time.monotonic() - self.fetched_at >= DIGEST_REFRESH_SECONDS
-        )
-        if self.get(chute_id) != digest and stale:
-            self._fetch(chute_id)
-        return self.get(chute_id) == digest
-
-
-def vm_version(entry: dict) -> tuple[int, ...]:
-    """The X.Y.Z of the matched measurement's VM image version, ignoring any suffix."""
-    return tuple(int(part) for part in entry["version"].split("-")[0].split(".")[:3])
-
-
-workload = instance_evidence.get("workload")
-
-# The VM image version comes from the measurements the quote matched in Step 5, so it is
-# attested. From 1.6.0 the VM always binds the image; an entry without workload is not valid.
-# Before 1.6.0 the VM binds no image, so a workload on such an entry was not computed by the
-# VM and is not valid either.
-if vm_version(entry) >= (1, 6, 0):
-    assert workload, "VM image 1.6.0 or later, but the evidence carries no workload"
-else:
-    assert not workload, "VM image before 1.6.0, which does not bind an image, but the evidence carries workload"
-
-# Create once per verification run, not per chute or instance
-digests = PublishedDigests(api_key)
-
-if workload:
-    assert digests.matches(chute_id, workload["image_digest"]), (
-        "the instance runs an image other than the one published for the chute"
-    )
-```
-
-Take the VM image version from the matched measurement, not from the presence of `workload`: the measurement is what the hardware signed, in both directions. An instance can legitimately report the chute's previous digest for a short time after the chute's image is updated, until it is replaced.
-
-### Step 6: Verify NVIDIA GPU Evidence
-
-The GPU evidence proves the instance is using genuine NVIDIA GPUs that are isolated from the host. Verification uses the `nv-attestation-sdk` package, which validates the evidence against NVIDIA's Remote Attestation Service.
-
-The GPU evidence is bound to `n = SHA256(nonce + e2e_pubkey)` on both platforms, with or without `workload`. The image digest and the evidence hashes are added to the quote's `report_data` only, so on VM image 1.6.0 or later the GPU evidence nonce and the quote's `report_data` differ. Use the second value `expected_values` returned in Step 4a or 4b. The NVSwitch evidence (VM image 1.6.0 or later; `[]` on a host without NVSwitches) carries the same nonce and is verified the same way, as switch evidence:
-
-```python
-import json
-
-from nv_attestation_sdk.attestation import Attestation, Devices, Environment
-
-
-def nvidia_attest(device, evidence: list, nonce: str) -> bool:
-    client = Attestation()
-    client.add_verifier(device, Environment.REMOTE, "", "")
-    client.set_nonce(nonce)
-    return client.attest(evidence)
-
-
-gpu_evidence = json.loads(instance_evidence["gpu_evidence_raw"])
-assert nvidia_attest(Devices.GPU, gpu_evidence, expected_gpu_nonce), "GPU attestation failed"
-
-switch_evidence = json.loads(instance_evidence.get("nvswitch_evidence_raw") or "[]")
-if switch_evidence:
-    assert nvidia_attest(Devices.SWITCH, switch_evidence, expected_gpu_nonce), (
-        "NVSwitch attestation failed"
-    )
-```
-
-This verifies that:
-
-- The GPUs are genuine NVIDIA hardware, isolated from the host.
-- The evidence is bound to the same nonce + public key hash, ensuring consistency with the platform attestation.
-
-Together with the count check in Step 5, this proves every GPU the image expects is present and attested.
-
-On VM image 1.6.0 or later, also require the NVSwitch evidence to cover exactly the switches the matched measurement's host class passes through (`nvswitch_count` in the published measurement; 0 for hardware without NVSwitches, where the evidence is `[]`). An entry without `nvswitch_count` cannot be checked and should be refused:
-
-```python
-if vm_version(entry) >= (1, 6, 0):
-    assert entry.get("nvswitch_count") is not None, "measurement does not record its NVSwitches"
-    assert len(switch_evidence) == entry["nvswitch_count"], (
-        f"{len(switch_evidence)} NVSwitches attested, {entry['nvswitch_count']} expected"
-    )
-```
-
-### Step 7: Verify Key Possession (X-Signature)
-
-When `signature` and `attested_body` are present (attestation proxy >= 0.2.0), you can verify that the entity returning the attestation evidence holds the TLS private key corresponding to the certificate that is bound to the quote. This closes the identity loop: the quote binds to the certificate, and the signature proves possession of the private key.
-
-```python
-import base64
-from cryptography import x509
-from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.primitives import hashes
-from cryptography.exceptions import InvalidSignature
-
-signature = instance_evidence.get("signature")
-attested_body = instance_evidence.get("attested_body")
-
-if signature and attested_body:
-    cert = x509.load_der_x509_certificate(base64.b64decode(instance_evidence["certificate"]))
-    pub_key = cert.public_key()
-    sig_bytes = base64.b64decode(signature)
-    body_bytes = base64.b64decode(attested_body)
-    try:
-        pub_key.verify(sig_bytes, body_bytes, padding.PKCS1v15(), hashes.SHA256())
-        print("Key possession verified: response was signed by the attested TLS private key")
-    except InvalidSignature:
-        raise ValueError(
-            "Signature verification failed: response may not have come from the attested instance"
-        )
-else:
-    print("Signature fields absent (attestation proxy < 0.2.0); key possession check skipped")
-```
-
-Together with the certificate check in Step 4a or 4b, which ties this certificate's public key to the quote, this step proves that whoever sent the response is in possession of the private key that was attested to in the quote — providing a direct cryptographic link between the hardware attestation and the HTTP response. Without that check the signature proves only that the response matches some certificate.
-
 ## End-to-End Encryption (E2E)
 
 Chutes supports end-to-end client-side encryption where prompts and responses are encrypted directly between the client and a specific GPU instance. No intermediary -- not the Chutes API, not the load balancers, not the miner -- can see the plaintext.
@@ -1012,390 +947,9 @@ Without attestation, a man-in-the-middle could substitute their own public key f
 The [chutes-e2ee-transport](https://github.com/chutesai/chutes-e2ee-transport) package provides an OpenAI-compatible client plugin. Drop it in and your existing code gains full E2E encryption with no changes beyond initialization. Alternatively, [e2ee-proxy](https://github.com/chutesai/e2ee-proxy) offers a simple proxy-based option for E2E encryption.
 
 
-## Complete Example
-
-A full end-to-end script that discovers instances, requests evidence (including AMD SEV-SNP instances), and verifies each instance's quote with its E2E public key binding, its measurements, its GPU attestation, and its key possession. Save the code from [Step 4b](#step-4b-verify-an-amd-sev-snp-report) as `snp_verify.py` next to it.
-
-**Usage:**
-
-```bash
-python verify_chute.py --api-key YOUR_API_KEY --chute-id YOUR_CHUTE_ID
-```
-
-**Script:**
-
-```python
-import argparse
-import asyncio
-import base64
-import hashlib
-import json
-import secrets
-import sys
-import time
-
-import requests
-from cryptography import x509
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from dcap_qvl import INTEL_PCS_URL, get_collateral_and_verify
-from nv_attestation_sdk.attestation import Attestation, Devices, Environment
-
-from snp_verify import verify_snp_report  # the code from Step 4b, saved as snp_verify.py
-
-API_BASE = "https://api.chutes.ai"
-
-
-def verify_tdx_quote(quote_bytes: bytes) -> dict:
-    """Verify a TDX quote; return its verified registers and report_data."""
-    # Collateral fetched straight from Intel -- dcap-qvl otherwise defaults to a third-party
-    # PCCS mirror
-    verified_report = asyncio.run(get_collateral_and_verify(quote_bytes, INTEL_PCS_URL))
-    report = json.loads(verified_report.to_json())
-
-    status = report.get("status", "Unknown")
-    if status != "UpToDate":
-        raise ValueError(f"TDX quote verification status: {status}")
-    if report.get("advisory_ids"):
-        raise ValueError(f"Intel advisories apply: {report['advisory_ids']}")
-
-    td_report = report["report"].get("TD10") or report["report"]["TD15"]["base"]
-    # td_attributes is hex-encoded in little-endian (memory) byte order
-    if int.from_bytes(bytes.fromhex(td_report["td_attributes"]), byteorder="little") & 1:
-        raise ValueError("TD is running in debug mode")
-
-    return {
-        "measurements": {
-            "mrtd": td_report["mr_td"],
-            "rtmr0": td_report["rt_mr0"],
-            "rtmr1": td_report["rt_mr1"],
-            "rtmr2": td_report["rt_mr2"],
-            "rtmr3": td_report["rt_mr3"],
-        },
-        "report_data": td_report["report_data"].lower(),
-    }
-
-
-def verify_quote(tee_type: str, quote_b64: str, product_lines: list) -> dict:
-    """Verify either platform's quote; return its verified measurements and report_data."""
-    quote_bytes = base64.b64decode(quote_b64)
-    if tee_type == "tdx":
-        return verify_tdx_quote(quote_bytes)
-    if tee_type == "snp":
-        snp = verify_snp_report(quote_bytes, product_lines)
-        return {
-            "measurements": {"measurement": snp["measurement"]},
-            "report_data": snp["report_data"],
-        }
-    raise ValueError(f"unknown tee_type {tee_type!r}")
-
-
-def match_measurement(published: list, observed: dict, gpu_evidence: list) -> dict:
-    """The published measurement the verified values match, with the GPU count checked."""
-    for entry in published:
-        if all(entry[field].upper() == value.upper() for field, value in observed.items()):
-            if len(gpu_evidence) != entry["gpu_count"]:
-                raise ValueError(
-                    f"{len(gpu_evidence)} GPUs attested, {entry['gpu_count']} expected"
-                )
-            return entry
-    raise ValueError("measurements match no published VM image")
-
-
-def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]:
-    """What the quote's report_data and the GPU evidence must carry for an evidence entry."""
-    n = hashlib.sha256((nonce + e2e_pubkey).encode()).hexdigest().lower()
-    workload = entry.get("workload")
-    if not workload:
-        return n, n
-    digest = bytes.fromhex(workload["image_digest"].removeprefix("sha256:"))
-    gpu = hashlib.sha256(entry["gpu_evidence_raw"].encode()).digest()
-    switch = hashlib.sha256(entry["nvswitch_evidence_raw"].encode()).digest()
-    return hashlib.sha256(bytes.fromhex(n) + digest + gpu + switch).hexdigest(), n
-
-
-def cert_public_key_hash(entry: dict) -> str:
-    """What the second half of report_data must be: SHA256 of the certificate's public key."""
-    cert = x509.load_der_x509_certificate(base64.b64decode(entry["certificate"]))
-    public_key = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-    return hashlib.sha256(public_key).hexdigest()
-
-
-def vm_version(entry: dict) -> tuple[int, ...]:
-    """The X.Y.Z of a published measurement's VM image version, ignoring any suffix."""
-    return tuple(int(part) for part in entry["version"].split("-")[0].split(".")[:3])
-
-
-# The API caches the digest list for a minute, so refetching it sooner gains nothing.
-DIGEST_REFRESH_SECONDS = 60
-
-
-class PublishedDigests:
-    """The image digest Chutes publishes for each chute, fetched once and reused for every chute
-    and instance you verify. Refetched only on a mismatch, at most once a minute: a chute whose
-    image was just updated may not be in the copy you hold yet."""
-
-    def __init__(self, api_key: str | None = None):
-        self.api_key = api_key
-        self.public: dict[str, str] = {}  # GET /chutes/image_digests, by chute ID
-        self.private: dict[str, str] = {}  # private chutes, which that list leaves out
-        self.fetched_at: float | None = None
-
-    def _fetch(self, chute_id: str) -> None:
-        public, page = {}, 0
-        while True:
-            body = requests.get(f"{API_BASE}/chutes/image_digests", params={"page": page}).json()
-            for item in body["items"]:
-                public[item["chute_id"]] = item["image_digest"]
-            page += 1
-            if page * body["limit"] >= body["total"]:
-                break
-        self.public = public
-        if chute_id not in public and self.api_key:
-            # A private chute you can access carries its digest as image.digest on the chute
-            chute = requests.get(
-                f"{API_BASE}/chutes/{chute_id}",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-            )
-            digest = (chute.json().get("image") or {}).get("digest") if chute.ok else None
-            if digest:
-                self.private[chute_id] = digest
-        self.fetched_at = time.monotonic()
-
-    def get(self, chute_id: str) -> str | None:
-        return self.public.get(chute_id) or self.private.get(chute_id)
-
-    def matches(self, chute_id: str, digest: str) -> bool:
-        stale = (
-            self.fetched_at is None
-            or time.monotonic() - self.fetched_at >= DIGEST_REFRESH_SECONDS
-        )
-        if self.get(chute_id) != digest and stale:
-            self._fetch(chute_id)
-        return self.get(chute_id) == digest
-
-
-def nvidia_attest(device, evidence: list, expected_gpu_nonce: str) -> bool:
-    """Verify NVIDIA GPU or NVSwitch attestation evidence."""
-    client = Attestation()
-    client.add_verifier(device, Environment.REMOTE, "", "")
-    client.set_nonce(expected_gpu_nonce)
-    return client.attest(evidence)
-
-
-def verify_signature(instance_evidence: dict) -> bool:
-    """Verify the X-Signature key-possession proof (attestation proxy >= 0.2.0).
-
-    Returns True if verified, False if signature fields are absent (older proxy).
-    Raises ValueError on a verification failure.
-    """
-    signature = instance_evidence.get("signature")
-    attested_body = instance_evidence.get("attested_body")
-    if not signature or not attested_body:
-        return False
-
-    cert = x509.load_der_x509_certificate(base64.b64decode(instance_evidence["certificate"]))
-    pub_key = cert.public_key()
-    sig_bytes = base64.b64decode(signature)
-    body_bytes = base64.b64decode(attested_body)
-    try:
-        pub_key.verify(sig_bytes, body_bytes, padding.PKCS1v15(), hashes.SHA256())
-    except InvalidSignature:
-        raise ValueError(
-            "X-Signature verification failed: response was not signed by the attested TLS private key"
-        )
-    return True
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Verify TEE attestation for a Chutes chute")
-    parser.add_argument("--api-key", required=True, help="Chutes API key")
-    parser.add_argument("--chute-id", required=True, help="Chute ID to verify")
-    args = parser.parse_args()
-
-    api_key = args.api_key
-    chute_id = args.chute_id
-
-    # 1. Generate a fresh nonce
-    nonce = secrets.token_hex(32)
-    print(f"Generated nonce: {nonce}")
-
-    # 2. Get E2E instance public keys, and the published reference values
-    e2e_response = requests.get(
-        f"{API_BASE}/e2e/instances/{chute_id}",
-        headers={"Authorization": f"Bearer {api_key}"},
-    )
-    if not e2e_response.ok:
-        print(f"Error fetching E2E instances: {e2e_response.status_code} {e2e_response.text}")
-        sys.exit(1)
-    pubkeys = {inst["instance_id"]: inst["e2e_pubkey"] for inst in e2e_response.json()["instances"]}
-    print(f"Found {len(pubkeys)} E2E-capable instance(s)")
-
-    published = {
-        "tdx": requests.get(f"{API_BASE}/servers/tdx/measurements").json(),
-        "snp": requests.get(f"{API_BASE}/servers/snp/measurements").json(),
-    }
-    product_lines = requests.get(f"{API_BASE}/servers/snp/product_lines").json()
-    # The published image digests (instances on VM image 1.6.0 or later bind theirs). One list
-    # for every chute: in a verifier that checks many chutes, create this once and share it.
-    digests = PublishedDigests(api_key)
-
-    # 3. Request evidence, including AMD SEV-SNP instances
-    evidence_response = requests.get(
-        f"{API_BASE}/chutes/{chute_id}/evidence",
-        params={"nonce": nonce, "include_amd": "true"},
-        headers={"Authorization": f"Bearer {api_key}"},
-    )
-    if not evidence_response.ok:
-        print(f"Error fetching evidence: {evidence_response.status_code} {evidence_response.text}")
-        sys.exit(1)
-    chute_evidence = evidence_response.json()
-
-    print(f"Received evidence for {len(chute_evidence['evidence'])} instance(s)")
-    if chute_evidence["failed_instance_ids"]:
-        print(
-            f"Warning: evidence retrieval failed for instances: "
-            f"{chute_evidence['failed_instance_ids']}"
-        )
-
-    # 4. Verify each instance
-    all_passed = True
-    for instance_evidence in chute_evidence["evidence"]:
-        instance_id = instance_evidence["instance_id"]
-        tee_type = instance_evidence["tee_type"]
-        print(f"\nVerifying instance: {instance_id} ({tee_type})")
-
-        e2e_pubkey = pubkeys.get(instance_id)
-        if not e2e_pubkey:
-            print(f"  Skipped: no E2E public key found for this instance")
-            all_passed = False
-            continue
-        workload = instance_evidence.get("workload")
-        expected_report_data, expected_gpu_nonce = expected_values(
-            nonce, e2e_pubkey, instance_evidence
-        )
-
-        # Verify the platform quote, and the binding in its report_data: the nonce and public
-        # key, the image digest and evidence when the entry carries workload, and the certificate
-        try:
-            verified = verify_quote(tee_type, instance_evidence["quote"], product_lines)
-            if verified["report_data"][:64] != expected_report_data:
-                raise ValueError(
-                    "report_data mismatch: nonce, E2E public key, image digest or evidence "
-                    "does not match attestation"
-                )
-            if verified["report_data"][64:128] != cert_public_key_hash(instance_evidence):
-                raise ValueError("report_data mismatch: the quote is not bound to this certificate")
-            print(f"  Quote: PASSED")
-        except Exception as e:
-            print(f"  Quote: FAILED ({e})")
-            all_passed = False
-            continue
-
-        # Compare the measurements with the published VM images
-        try:
-            entry = match_measurement(
-                published[tee_type],
-                verified["measurements"],
-                json.loads(instance_evidence["gpu_evidence_raw"]),
-            )
-            print(f"  Measurements: PASSED (VM image {entry['version']}, {entry['name']})")
-        except ValueError as e:
-            print(f"  Measurements: FAILED ({e})")
-            all_passed = False
-            continue
-
-        # Compare the image digest with the published one (VM image 1.6.0 or later)
-        if vm_version(entry) >= (1, 6, 0) and not workload:
-            print(f"  Image digest: FAILED (VM image {entry['version']} without workload)")
-            all_passed = False
-        elif vm_version(entry) < (1, 6, 0) and workload:
-            print(f"  Image digest: FAILED (VM image {entry['version']} does not bind an image)")
-            all_passed = False
-        elif workload and not digests.matches(chute_id, workload["image_digest"]):
-            print(f"  Image digest: FAILED ({workload['image_digest']} is not the published one)")
-            all_passed = False
-        elif workload:
-            print(f"  Image digest: PASSED ({workload['image_digest']})")
-
-        # Verify GPU and NVSwitch evidence, parsed from the strings the quote binds
-        try:
-            gpu_evidence = json.loads(instance_evidence["gpu_evidence_raw"])
-            switch_evidence = json.loads(instance_evidence.get("nvswitch_evidence_raw") or "[]")
-            gpu_ok = nvidia_attest(Devices.GPU, gpu_evidence, expected_gpu_nonce)
-            switch_ok = not switch_evidence or nvidia_attest(
-                Devices.SWITCH, switch_evidence, expected_gpu_nonce
-            )
-            # VM image 1.6.0 or later: exactly the switches the host class passes through
-            if vm_version(entry) >= (1, 6, 0):
-                switch_ok = switch_ok and len(switch_evidence) == entry.get("nvswitch_count")
-            if gpu_ok and switch_ok:
-                print(f"  GPU attestation: PASSED ({len(switch_evidence)} NVSwitch(es))")
-            else:
-                print(f"  GPU attestation: FAILED (GPU {gpu_ok}, NVSwitch {switch_ok})")
-                all_passed = False
-        except Exception as e:
-            print(f"  GPU attestation: FAILED ({e})")
-            all_passed = False
-
-        # Verify key possession via X-Signature (proxy >= 0.2.0)
-        try:
-            sig_verified = verify_signature(instance_evidence)
-            if sig_verified:
-                print(f"  Key possession (X-Signature): PASSED")
-            else:
-                print(f"  Key possession (X-Signature): SKIPPED (attestation proxy < 0.2.0)")
-        except ValueError as e:
-            print(f"  Key possession (X-Signature): FAILED ({e})")
-            all_passed = False
-
-    sys.exit(0 if all_passed else 1)
-
-
-if __name__ == "__main__":
-    main()
-```
-
-## Dynamic Instances and Caller Responsibilities
-
-Chutes instances are ephemeral -- they scale up and down based on demand. This has important implications for verification:
-
-- **The chute evidence endpoint returns evidence for all currently-running instances.** The set of instances can change between calls.
-- **New instances may appear at any time.** An instance that was not present in a previous evidence response may appear in the next one.
-- **Previously-verified instances may disappear.** An instance you verified earlier may have been scaled down and no longer exists.
-- **Callers should re-verify periodically.** Generate a fresh nonce and request new evidence on a schedule appropriate for your trust requirements.
-- **Verify any new instance IDs.** When the evidence response contains an `instance_id` you haven't seen before, verify its evidence before trusting it.
-- **Handle `failed_instance_ids` appropriately.** This field lists instances that exist but whose evidence could not be fetched due to a transient error (e.g., the attestation proxy was temporarily unreachable). These instances are still running but could not be verified in this request. Consider retrying or treating them as unverified depending on your requirements.
-- **Handle `excluded_instance_ids`.** These are AMD SEV-SNP instances left out because the request did not pass `include_amd=true`. They serve the chute like any other instance, so a verifier that omits them has not verified the whole chute.
-- **Re-fetch the published reference values.** New VM images are published and old ones retired, and SEV-SNP minimums rise as AMD publishes security fixes. Fetch the measurements and product lines when you verify rather than pinning a copy.
-
-## What You're Verifying
-
-
-| Check                                         | What It Proves                                                                                                                          |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Intel TDX quote signature (DCAP)              | The workload is running inside a genuine Intel TDX enclave on real hardware.                                                            |
-| TDX status `UpToDate` with no advisories      | The platform's firmware and TDX module are current, and no Intel security advisory applies to them.                                    |
-| SEV-SNP report signature, chained to the pinned ARK | The workload is running inside a genuine AMD SEV-SNP guest, on the chip named in the report.                                     |
-| SEV-SNP chain not revoked                     | AMD has not revoked the signing key (ASK) the chip's key chains through.                                                               |
-| SEV-SNP TCB, platform and mitigation bits     | The chip's firmware meets the minimums AMD's security bulletins set, and the mitigations they require are active.                     |
-| `SHA256(nonce + e2e_pubkey)` bound in `report_data` | The attestation is fresh (nonce) and the E2E public key was generated inside the attested TEE (not substituted by a man-in-the-middle). |
-| Image digest bound in `report_data` and equal to the published one (VM image 1.6.0 or later) | The instance runs exactly the container image whose digest Chutes publishes for the chute. |
-| Certificate public key bound in `report_data` | The certificate the evidence came with belongs to the attested VM; with the signature check, the response came from it. |
-| GPU and NVSwitch evidence bound in `report_data` (VM image 1.6.0 or later) | The GPU and NVSwitch evidence returned is exactly what this instance's VM produced, covering the GPUs the instance holds, not evidence taken from another machine. |
-| Debug mode disabled (TDX attributes, SEV-SNP policy) | The guest is running in production mode, not a debug configuration that would let the host inspect its memory.                  |
-| SEV-SNP migration disabled                    | The guest cannot be moved to another host, where the attestation would no longer describe where it runs.                               |
-| Measurements match a published VM image       | The VM is running software Chutes has released, not merely some software on genuine hardware.                                         |
-| GPU evidence count matches the measurement    | Every GPU the VM image expects is present and attested.                                                                                 |
-| NVIDIA GPU attestation                        | The GPUs are genuine NVIDIA hardware, isolated from the host (the host cannot access GPU memory).                                       |
-| RSA signature over `attested_body`            | The entity that returned the response holds the TLS private key corresponding to the attested certificate (key-possession proof). Present on attestation proxy >= 0.2.0. |
-
-
 ## Dependencies
 
-The following Python packages are needed for independent verification:
+The Python packages independent verification needs, listed in [`tools/tee-verify/requirements.txt`](../tools/tee-verify/requirements.txt):
 
 
 | Package              | Purpose                                                                                                           |
@@ -1406,8 +960,10 @@ The following Python packages are needed for independent verification:
 | `requests`           | Fetching evidence, published reference values, and AMD KDS certificates.                                         |
 
 
-Install them with:
+Install them in a virtual environment:
 
 ```bash
-pip install dcap-qvl nv-attestation-sdk cryptography requests
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```

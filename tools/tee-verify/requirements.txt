@@ -1,0 +1,4 @@
+cryptography
+dcap-qvl
+nv-attestation-sdk
+requests

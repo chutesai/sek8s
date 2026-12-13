@@ -48,6 +48,7 @@ The `config.yaml` defines your deployment: VM identity, miner credentials, netwo
 - `**[host-tools/README.md](host-tools/README.md)`** — Setting up the TDX host and launching VMs
 - `**[docs/specs/tdx-measurement-verification.md](docs/specs/tdx-measurement-verification.md)**` — How the guest image's TDX measurements are structured, reproduced, and independently verified (on-host capture in `guest-tools/measurement/`; offline replay/generation in `chutes_cvm.measurement`)
 - `**[docs/tee-verification.md](docs/tee-verification.md)**` — Verifying a running instance: requesting TDX/SEV-SNP and GPU evidence from the Chutes API and checking it against the published reference values
+- `**[docs/reproducing-measurements.md](docs/reproducing-measurements.md)**` — Rebuilding the guest image yourself and checking that it produces the measurements Chutes publishes
 - `**[docs/end-to-end-miner.md](docs/end-to-end-miner.md)**` — Complete integration workflow with chutes-miner
 - `**[docs/system-status.md](docs/system-status.md)**` — System status API for monitoring service health and GPU telemetry
 

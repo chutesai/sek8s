@@ -1,0 +1,551 @@
+"""Verify the TEE attestation of every running instance of a Chutes chute.
+
+For each instance: the Intel TDX quote or AMD SEV-SNP report and its binding to a fresh nonce,
+the measurements against the published VM images, the image digest, the NVIDIA GPU and NVSwitch
+evidence, and the responder's key. See docs/tee-verification.md for what each check proves.
+
+    pip install -r requirements.txt
+    python verify_chute.py --chute-id <chute-id>   # API key from --api-key or CHUTES_API_KEY
+"""
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import secrets
+import struct
+import sys
+import time
+from datetime import datetime, timezone
+
+import requests
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+API_BASE = "https://api.chutes.ai"
+
+
+# --- AMD SEV-SNP report verification (Step 4b) ---
+
+KDS_URL = "https://kdsintf.amd.com/vcek/v1"
+AMD_OID = "1.3.6.1.4.1.3704.1"
+
+
+def kds_get(path: str) -> bytes:
+    response = requests.get(f"{KDS_URL}/{path}", timeout=30)
+    response.raise_for_status()
+    return response.content
+
+
+def _tcb(value: int) -> dict:
+    """Unpack a Milan/Genoa TCB_VERSION."""
+    raw = struct.pack("<Q", value)
+    return {"bootloader": raw[0], "tee": raw[1], "snp": raw[6], "microcode": raw[7]}
+
+
+def _signed_by(
+    signature: bytes, data: bytes, hash_alg, issuer: x509.Certificate
+) -> None:
+    """AMD's ARK and ASK sign with RSA-PSS. Raises InvalidSignature on failure."""
+    pss = padding.PSS(mgf=padding.MGF1(hash_alg), salt_length=padding.PSS.DIGEST_LENGTH)
+    issuer.public_key().verify(signature, data, pss, hash_alg)
+
+
+def _extension(cert: x509.Certificate, oid: str) -> bytes:
+    return cert.extensions.get_extension_for_oid(x509.ObjectIdentifier(oid)).value.value
+
+
+def verify_snp_report(report: bytes, product_lines: list, fetch=kds_get) -> dict:
+    """Verify an SEV-SNP attestation report against AMD's key chain and the requirements
+    Chutes publishes at GET /servers/snp/product_lines. Returns the fields to check next.
+    """
+    u32 = lambda off: struct.unpack_from("<I", report, off)[0]  # noqa: E731
+    u64 = lambda off: struct.unpack_from("<Q", report, off)[0]  # noqa: E731
+
+    version = u32(0x000)
+    assert version in (3, 5), f"unsupported report version {version}"
+    assert u32(0x034) == 1, "signature algorithm is not ECDSA P-384 / SHA-384"
+    assert u32(0x030) == 0, "report was not produced at VMPL 0"
+
+    # Guest policy: debugging and migration off; bit 17 is reserved and must be set.
+    policy = u64(0x008)
+    assert not policy & (1 << 19), "guest policy allows hypervisor debugging"
+    assert not policy & (1 << 18), "guest policy allows migration to another host"
+    assert policy & (1 << 17), "guest policy reserved bit 17 is clear"
+    # FLAGS bits 4:2 name the signing key; it must be the chip's own VCEK (0), not a VLEK.
+    assert (u32(0x048) >> 2) & 0b111 == 0, "report is not signed by a VCEK"
+
+    # Which accepted product line and CPU variant produced it, from its CPUID fields.
+    cpuid = (report[0x188], report[0x189], report[0x18A])
+    matches = [
+        (line, variant)
+        for line in product_lines
+        for variant in line["variants"]
+        if (variant["cpuid_family"], variant["cpuid_model"], variant["cpuid_stepping"])
+        == cpuid
+    ]
+    assert matches, f"CPU {cpuid} is not an accepted SEV-SNP variant"
+    line, variant = matches[0]
+    product = line["product"]
+
+    # Fetch the chip's VCEK at the TCB the report claims, and the product line's chain and CRL.
+    tcb = _tcb(u64(0x180))
+    chip_id = report[0x1A0:0x1E0]
+    vcek = x509.load_der_x509_certificate(
+        fetch(
+            f"{product}/{chip_id.hex()}?blSPL={tcb['bootloader']}&teeSPL={tcb['tee']}"
+            f"&snpSPL={tcb['snp']}&ucodeSPL={tcb['microcode']}"
+        )
+    )
+    ask, ark = x509.load_pem_x509_certificates(fetch(f"{product}/cert_chain"))
+    crl = x509.load_der_x509_crl(fetch(f"{product}/crl"))
+
+    # The chain: ARK pinned (never trust a root because KDS served it), ASK signed by it,
+    # VCEK signed by the ASK, all currently valid.
+    fingerprint = ark.fingerprint(hashes.SHA256()).hex().upper()
+    assert (
+        fingerprint == line["ark_fingerprint"].upper()
+    ), "ARK does not match the pinned key"
+    for child, issuer in ((ark, ark), (ask, ark), (vcek, ask)):
+        _signed_by(
+            child.signature,
+            child.tbs_certificate_bytes,
+            child.signature_hash_algorithm,
+            issuer,
+        )
+    now = datetime.now(timezone.utc)
+    for cert in (ark, ask, vcek):
+        assert (
+            cert.not_valid_before_utc <= now <= cert.not_valid_after_utc
+        ), "certificate expired"
+
+    # Revocation: the CRL must come from the ARK and be current, and must not list the ASK.
+    assert crl.issuer == ark.subject, "CRL is not issued by the ARK"
+    _signed_by(crl.signature, crl.tbs_certlist_bytes, crl.signature_hash_algorithm, ark)
+    assert (
+        crl.next_update_utc and crl.last_update_utc <= now <= crl.next_update_utc
+    ), "CRL stale"
+    assert (
+        crl.get_revoked_certificate_by_serial_number(ask.serial_number) is None
+    ), "ASK revoked"
+
+    # The VCEK must be this chip's, at this TCB.
+    hw_id = _extension(vcek, f"{AMD_OID}.4")
+    hw_id = (
+        hw_id[2:] if hw_id[:2] == b"\x04\x40" else hw_id
+    )  # may be OCTET STRING-wrapped
+    assert hw_id == chip_id, "VCEK is for another chip"
+    for name, oid in (
+        ("bootloader", "3.1"),
+        ("tee", "3.2"),
+        ("snp", "3.3"),
+        ("microcode", "3.8"),
+    ):
+        spl = _extension(vcek, f"{AMD_OID}.{oid}")  # a DER INTEGER
+        assert int.from_bytes(spl[2:], "big") == tcb[name], f"VCEK {name} SPL differs"
+
+    # The report's own signature: ECDSA P-384 over bytes 0x000-0x29F, with r and s stored as
+    # 72-byte little-endian fields.
+    r = int.from_bytes(report[0x2A0:0x2D0], "little")
+    s = int.from_bytes(report[0x2E8:0x318], "little")
+    vcek.public_key().verify(
+        encode_dss_signature(r, s), report[:0x2A0], ec.ECDSA(hashes.SHA384())
+    )
+
+    # Chutes' requirements for this variant: minimum TCB, and bits proving mitigations active.
+    minimum = variant["min_tcb"]
+    assert all(
+        tcb[k] >= minimum[k] for k in minimum
+    ), f"TCB {tcb} below minimum {minimum}"
+    platform_info = u64(0x040)
+    for bit in line["platform_info_bits"]:
+        assert platform_info >> bit & 1, f"PLATFORM_INFO bit {bit} not set"
+    if line["mitigation_vector_bits"]:
+        assert version >= 5, "report carries no mitigation vector (version 5 required)"
+        for name, offset in (("launch", 0x1F8), ("current", 0x200)):
+            for bit in line["mitigation_vector_bits"]:
+                assert (
+                    u64(offset) >> bit & 1
+                ), f"{name} mitigation vector bit {bit} not set"
+
+    return {
+        "product": product,
+        "variant": variant["variant"],
+        "measurement": report[0x090:0x0C0].hex().upper(),
+        "report_data": report[0x050:0x090].hex().lower(),
+    }
+
+
+# --- Intel TDX, measurements, GPUs and key possession ---
+
+
+def verify_tdx_quote(quote_bytes: bytes) -> dict:
+    """Verify a TDX quote; return its verified registers and report_data."""
+    from dcap_qvl import INTEL_PCS_URL, get_collateral_and_verify
+
+    # Collateral fetched straight from Intel -- dcap-qvl otherwise defaults to a third-party
+    # PCCS mirror
+    verified_report = asyncio.run(get_collateral_and_verify(quote_bytes, INTEL_PCS_URL))
+    report = json.loads(verified_report.to_json())
+
+    status = report.get("status", "Unknown")
+    if status != "UpToDate":
+        raise ValueError(f"TDX quote verification status: {status}")
+    if report.get("advisory_ids"):
+        raise ValueError(f"Intel advisories apply: {report['advisory_ids']}")
+
+    td_report = report["report"].get("TD10") or report["report"]["TD15"]["base"]
+    # td_attributes is hex-encoded in little-endian (memory) byte order
+    if (
+        int.from_bytes(bytes.fromhex(td_report["td_attributes"]), byteorder="little")
+        & 1
+    ):
+        raise ValueError("TD is running in debug mode")
+
+    return {
+        "measurements": {
+            "mrtd": td_report["mr_td"],
+            "rtmr0": td_report["rt_mr0"],
+            "rtmr1": td_report["rt_mr1"],
+            "rtmr2": td_report["rt_mr2"],
+            "rtmr3": td_report["rt_mr3"],
+        },
+        "report_data": td_report["report_data"].lower(),
+    }
+
+
+def verify_quote(tee_type: str, quote_b64: str, product_lines: list) -> dict:
+    """Verify either platform's quote; return its verified measurements and report_data."""
+    quote_bytes = base64.b64decode(quote_b64)
+    if tee_type == "tdx":
+        return verify_tdx_quote(quote_bytes)
+    if tee_type == "snp":
+        snp = verify_snp_report(quote_bytes, product_lines)
+        return {
+            "measurements": {"measurement": snp["measurement"]},
+            "report_data": snp["report_data"],
+        }
+    raise ValueError(f"unknown tee_type {tee_type!r}")
+
+
+def match_measurement(published: list, observed: dict, gpu_evidence: list) -> dict:
+    """The published measurement the verified values match, with the GPU count checked."""
+    for entry in published:
+        if all(
+            entry[field].upper() == value.upper() for field, value in observed.items()
+        ):
+            if len(gpu_evidence) != entry["gpu_count"]:
+                raise ValueError(
+                    f"{len(gpu_evidence)} GPUs attested, {entry['gpu_count']} expected"
+                )
+            return entry
+    raise ValueError("measurements match no published VM image")
+
+
+def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]:
+    """What the quote's report_data and the GPU evidence must carry for an evidence entry."""
+    n = hashlib.sha256((nonce + e2e_pubkey).encode()).hexdigest().lower()
+    workload = entry.get("workload")
+    if not workload:
+        return n, n
+    digest = bytes.fromhex(workload["image_digest"].removeprefix("sha256:"))
+    gpu = hashlib.sha256(entry["gpu_evidence_raw"].encode()).digest()
+    switch = hashlib.sha256(entry["nvswitch_evidence_raw"].encode()).digest()
+    return hashlib.sha256(bytes.fromhex(n) + digest + gpu + switch).hexdigest(), n
+
+
+def cert_public_key_hash(entry: dict) -> str:
+    """What the second half of report_data must be: SHA256 of the certificate's public key."""
+    cert = x509.load_der_x509_certificate(base64.b64decode(entry["certificate"]))
+    public_key = cert.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    return hashlib.sha256(public_key).hexdigest()
+
+
+def vm_version(entry: dict) -> tuple[int, ...]:
+    """The X.Y.Z of a published measurement's VM image version, ignoring any suffix."""
+    return tuple(int(part) for part in entry["version"].split("-")[0].split(".")[:3])
+
+
+# The API caches the digest list for a minute, so refetching it sooner gains nothing.
+DIGEST_REFRESH_SECONDS = 60
+
+
+class PublishedDigests:
+    """The image digest Chutes publishes for each chute, fetched once and reused for every chute
+    and instance you verify. Refetched only on a mismatch, at most once a minute: a chute whose
+    image was just updated may not be in the copy you hold yet."""
+
+    def __init__(self, api_key: str | None = None):
+        self.api_key = api_key
+        self.public: dict[str, str] = {}  # GET /chutes/image_digests, by chute ID
+        self.private: dict[str, str] = {}  # private chutes, which that list leaves out
+        self.fetched_at: float | None = None
+
+    def _fetch(self, chute_id: str) -> None:
+        public, page = {}, 0
+        while True:
+            body = requests.get(
+                f"{API_BASE}/chutes/image_digests", params={"page": page}
+            ).json()
+            for item in body["items"]:
+                public[item["chute_id"]] = item["image_digest"]
+            page += 1
+            if page * body["limit"] >= body["total"]:
+                break
+        self.public = public
+        if chute_id not in public and self.api_key:
+            # A private chute you can access carries its digest as image.digest on the chute
+            chute = requests.get(
+                f"{API_BASE}/chutes/{chute_id}",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+            )
+            digest = (
+                (chute.json().get("image") or {}).get("digest") if chute.ok else None
+            )
+            if digest:
+                self.private[chute_id] = digest
+        self.fetched_at = time.monotonic()
+
+    def get(self, chute_id: str) -> str | None:
+        return self.public.get(chute_id) or self.private.get(chute_id)
+
+    def matches(self, chute_id: str, digest: str) -> bool:
+        stale = (
+            self.fetched_at is None
+            or time.monotonic() - self.fetched_at >= DIGEST_REFRESH_SECONDS
+        )
+        if self.get(chute_id) != digest and stale:
+            self._fetch(chute_id)
+        return self.get(chute_id) == digest
+
+
+def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> bool:
+    """Verify NVIDIA GPU (``"gpu"``) or NVSwitch (``"switch"``) attestation evidence."""
+    from nv_attestation_sdk.attestation import Attestation, Devices, Environment
+
+    client = Attestation()
+    client.add_verifier(
+        Devices.GPU if device == "gpu" else Devices.SWITCH, Environment.REMOTE, "", ""
+    )
+    client.set_nonce(expected_gpu_nonce)
+    return client.attest(evidence)
+
+
+def verify_signature(instance_evidence: dict) -> bool:
+    """Verify the X-Signature key-possession proof (attestation proxy >= 0.2.0).
+
+    Returns True if verified, False if signature fields are absent (older proxy).
+    Raises ValueError on a verification failure.
+    """
+    signature = instance_evidence.get("signature")
+    attested_body = instance_evidence.get("attested_body")
+    if not signature or not attested_body:
+        return False
+
+    cert = x509.load_der_x509_certificate(
+        base64.b64decode(instance_evidence["certificate"])
+    )
+    pub_key = cert.public_key()
+    if not isinstance(pub_key, rsa.RSAPublicKey):
+        raise ValueError("the attested certificate does not carry an RSA key")
+    sig_bytes = base64.b64decode(signature)
+    body_bytes = base64.b64decode(attested_body)
+    try:
+        pub_key.verify(sig_bytes, body_bytes, padding.PKCS1v15(), hashes.SHA256())
+    except InvalidSignature:
+        raise ValueError(
+            "X-Signature verification failed: response was not signed by the attested TLS private key"
+        )
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Verify TEE attestation for a Chutes chute"
+    )
+    parser.add_argument(
+        "--api-key",
+        default=os.environ.get("CHUTES_API_KEY"),
+        help="Chutes API key (default: the CHUTES_API_KEY environment variable)",
+    )
+    parser.add_argument("--chute-id", required=True, help="Chute ID to verify")
+    args = parser.parse_args()
+
+    api_key = args.api_key
+    if not api_key:
+        parser.error("an API key is required: pass --api-key or set CHUTES_API_KEY")
+    chute_id = args.chute_id
+
+    # 1. Generate a fresh nonce
+    nonce = secrets.token_hex(32)
+    print(f"Generated nonce: {nonce}")
+
+    # 2. Get E2E instance public keys, and the published reference values
+    e2e_response = requests.get(
+        f"{API_BASE}/e2e/instances/{chute_id}",
+        headers={"Authorization": f"Bearer {api_key}"},
+    )
+    if not e2e_response.ok:
+        print(
+            f"Error fetching E2E instances: {e2e_response.status_code} {e2e_response.text}"
+        )
+        sys.exit(1)
+    pubkeys = {
+        inst["instance_id"]: inst["e2e_pubkey"]
+        for inst in e2e_response.json()["instances"]
+    }
+    print(f"Found {len(pubkeys)} E2E-capable instance(s)")
+
+    published = {
+        "tdx": requests.get(f"{API_BASE}/servers/tdx/measurements").json(),
+        "snp": requests.get(f"{API_BASE}/servers/snp/measurements").json(),
+    }
+    product_lines = requests.get(f"{API_BASE}/servers/snp/product_lines").json()
+    # The published image digests (instances on VM image 1.6.0 or later bind theirs). One list
+    # for every chute: in a verifier that checks many chutes, create this once and share it.
+    digests = PublishedDigests(api_key)
+
+    # 3. Request evidence, including AMD SEV-SNP instances
+    evidence_response = requests.get(
+        f"{API_BASE}/chutes/{chute_id}/evidence",
+        params={"nonce": nonce, "include_amd": "true"},
+        headers={"Authorization": f"Bearer {api_key}"},
+    )
+    if not evidence_response.ok:
+        print(
+            f"Error fetching evidence: {evidence_response.status_code} {evidence_response.text}"
+        )
+        sys.exit(1)
+    chute_evidence = evidence_response.json()
+
+    print(f"Received evidence for {len(chute_evidence['evidence'])} instance(s)")
+    if chute_evidence["failed_instance_ids"]:
+        print(
+            f"Warning: evidence retrieval failed for instances: "
+            f"{chute_evidence['failed_instance_ids']}"
+        )
+
+    # 4. Verify each instance
+    all_passed = True
+    for instance_evidence in chute_evidence["evidence"]:
+        instance_id = instance_evidence["instance_id"]
+        tee_type = instance_evidence["tee_type"]
+        print(f"\nVerifying instance: {instance_id} ({tee_type})")
+
+        e2e_pubkey = pubkeys.get(instance_id)
+        if not e2e_pubkey:
+            print("  Skipped: no E2E public key found for this instance")
+            all_passed = False
+            continue
+        workload = instance_evidence.get("workload")
+        expected_report_data, expected_gpu_nonce = expected_values(
+            nonce, e2e_pubkey, instance_evidence
+        )
+
+        # Verify the platform quote, and the binding in its report_data: the nonce and public
+        # key, the image digest and evidence when the entry carries workload, and the certificate
+        try:
+            verified = verify_quote(tee_type, instance_evidence["quote"], product_lines)
+            if verified["report_data"][:64] != expected_report_data:
+                raise ValueError(
+                    "report_data mismatch: nonce, E2E public key, image digest or evidence "
+                    "does not match attestation"
+                )
+            if verified["report_data"][64:128] != cert_public_key_hash(
+                instance_evidence
+            ):
+                raise ValueError(
+                    "report_data mismatch: the quote is not bound to this certificate"
+                )
+            print("  Quote: PASSED")
+        except Exception as e:
+            print(f"  Quote: FAILED ({e})")
+            all_passed = False
+            continue
+
+        # Compare the measurements with the published VM images
+        try:
+            entry = match_measurement(
+                published[tee_type],
+                verified["measurements"],
+                json.loads(instance_evidence["gpu_evidence_raw"]),
+            )
+            print(
+                f"  Measurements: PASSED (VM image {entry['version']}, {entry['name']})"
+            )
+        except ValueError as e:
+            print(f"  Measurements: FAILED ({e})")
+            all_passed = False
+            continue
+
+        # Compare the image digest with the published one (VM image 1.6.0 or later)
+        if vm_version(entry) >= (1, 6, 0) and not workload:
+            print(
+                f"  Image digest: FAILED (VM image {entry['version']} without workload)"
+            )
+            all_passed = False
+        elif vm_version(entry) < (1, 6, 0) and workload:
+            print(
+                f"  Image digest: FAILED (VM image {entry['version']} does not bind an image)"
+            )
+            all_passed = False
+        elif workload and not digests.matches(chute_id, workload["image_digest"]):
+            print(
+                f"  Image digest: FAILED ({workload['image_digest']} is not the published one)"
+            )
+            all_passed = False
+        elif workload:
+            print(f"  Image digest: PASSED ({workload['image_digest']})")
+
+        # Verify GPU and NVSwitch evidence, parsed from the strings the quote binds
+        try:
+            gpu_evidence = json.loads(instance_evidence["gpu_evidence_raw"])
+            switch_evidence = json.loads(
+                instance_evidence.get("nvswitch_evidence_raw") or "[]"
+            )
+            gpu_ok = nvidia_attest("gpu", gpu_evidence, expected_gpu_nonce)
+            switch_ok = not switch_evidence or nvidia_attest(
+                "switch", switch_evidence, expected_gpu_nonce
+            )
+            # VM image 1.6.0 or later: exactly the switches the host class passes through
+            if vm_version(entry) >= (1, 6, 0):
+                switch_ok = switch_ok and len(switch_evidence) == entry.get(
+                    "nvswitch_count"
+                )
+            if gpu_ok and switch_ok:
+                print(
+                    f"  GPU attestation: PASSED ({len(switch_evidence)} NVSwitch(es))"
+                )
+            else:
+                print(f"  GPU attestation: FAILED (GPU {gpu_ok}, NVSwitch {switch_ok})")
+                all_passed = False
+        except Exception as e:
+            print(f"  GPU attestation: FAILED ({e})")
+            all_passed = False
+
+        # Verify key possession via X-Signature (proxy >= 0.2.0)
+        try:
+            sig_verified = verify_signature(instance_evidence)
+            if sig_verified:
+                print("  Key possession (X-Signature): PASSED")
+            else:
+                print(
+                    "  Key possession (X-Signature): SKIPPED (attestation proxy < 0.2.0)"
+                )
+        except ValueError as e:
+            print(f"  Key possession (X-Signature): FAILED ({e})")
+            all_passed = False
+
+    sys.exit(0 if all_passed else 1)
+
+
+if __name__ == "__main__":
+    main()
