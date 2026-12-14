@@ -1,12 +1,13 @@
 """Verify the TEE attestation of the running instances of a Chutes chute.
 
 For each instance: the Intel TDX quote or AMD SEV-SNP report and its binding to a fresh nonce,
-the measurements against the published VM images, the image digest, the NVIDIA GPU and NVSwitch
-evidence, and the responder's key. See docs/tee-verification.md for what each check proves.
+the measurements against the published VM images, the workload (image digest, chute and launch
+config), the NVIDIA GPU and NVSwitch evidence, and the responder's key. See
+docs/tee-verification.md for what each check proves.
 
 The API returns E2E keys for at most five instances per request, chosen at random, so a run
 covers those instances only. It exits 0 only if every one of them is image-verified; pass
---allow-platform-only to also accept instances on a VM image before 1.6.0, which binds no image.
+--allow-platform-only to also accept instances on a VM image before 1.6.0, which binds no workload.
 
     pip install -r requirements.txt
     python verify_chute.py --chute-id <chute-id>   # API key from --api-key or CHUTES_API_KEY
@@ -268,9 +269,28 @@ def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]
     if not workload:
         return n, n
     digest = bytes.fromhex(workload["image_digest"].removeprefix("sha256:"))
+    chute = hashlib.sha256(workload["chute_id"].encode()).digest()
+    config = hashlib.sha256(workload["config_id"].encode()).digest()
     gpu = hashlib.sha256(entry["gpu_evidence_raw"].encode()).digest()
     switch = hashlib.sha256(entry["nvswitch_evidence_raw"].encode()).digest()
-    return hashlib.sha256(bytes.fromhex(n) + digest + gpu + switch).hexdigest(), n
+    bound = bytes.fromhex(n) + digest + chute + config + gpu + switch
+    return hashlib.sha256(bound).hexdigest(), n
+
+
+def check_workload_ids(workload: dict, chute_id: str, config_id: str | None) -> None:
+    """The quote was issued to a pod of the chute you asked about, started with the launch config
+    the API lists for this instance."""
+    if workload["chute_id"] != chute_id:
+        raise ValueError(
+            f"the quote is for chute {workload['chute_id']}, not {chute_id}"
+        )
+    if not config_id:
+        raise ValueError("GET /e2e/instances returned no config_id for this instance")
+    if workload["config_id"] != config_id:
+        raise ValueError(
+            f"the quote is for launch config {workload['config_id']}, "
+            f"the API lists {config_id}"
+        )
 
 
 def cert_public_key_hash(entry: dict) -> str:
@@ -386,11 +406,9 @@ def verify_signature(instance_evidence: dict) -> bool:
 
 
 # The outcome for each instance a run covers.
-IMAGE_VERIFIED = (
-    "image-verified"  # every check passed, including the bound image digest
-)
+IMAGE_VERIFIED = "image-verified"  # every check passed, including the bound workload
 PLATFORM_ONLY = (
-    "platform-only"  # VM image before 1.6.0: every check passed, no image bound
+    "platform-only"  # VM image before 1.6.0: every check passed, no workload bound
 )
 FAILED = "FAILED"
 UNAVAILABLE = "unavailable"  # no evidence returned for this instance
@@ -400,6 +418,7 @@ def verify_instance(
     instance_evidence: dict,
     nonce: str,
     e2e_pubkey: str,
+    config_id: str | None,
     chute_id: str,
     chute_gpus: int,
     published: dict,
@@ -415,12 +434,12 @@ def verify_instance(
     passed = True
 
     # Verify the platform quote, and the binding in its report_data: the nonce and public key,
-    # the image digest and evidence when the entry carries workload, and the certificate
+    # the workload and evidence when the entry carries workload, and the certificate
     try:
         verified = verify_quote(tee_type, instance_evidence["quote"], product_lines)
         if verified["report_data"][:64] != expected_report_data:
             raise ValueError(
-                "report_data mismatch: nonce, E2E public key, image digest or evidence "
+                "report_data mismatch: nonce, E2E public key, workload or evidence "
                 "does not match attestation"
             )
         if verified["report_data"][64:128] != cert_public_key_hash(instance_evidence):
@@ -445,27 +464,33 @@ def verify_instance(
         print(f"  Measurements: FAILED ({e})")
         return FAILED
 
-    # Compare the image digest with the published one (VM image 1.6.0 or later)
+    # Compare the workload with the chute, its launch config and its published image digest
+    # (VM image 1.6.0 or later)
     binds_image = vm_version(entry) >= (1, 6, 0)
     if binds_image and not workload:
-        print(f"  Image digest: FAILED (VM image {entry['version']} without workload)")
+        print(f"  Workload: FAILED (VM image {entry['version']} without workload)")
         passed = False
     elif not binds_image and workload:
         print(
-            f"  Image digest: FAILED (VM image {entry['version']} does not bind an image)"
+            f"  Workload: FAILED (VM image {entry['version']} does not bind a workload)"
         )
         passed = False
     elif not binds_image:
-        print(
-            f"  Image digest: NOT BOUND (VM image {entry['version']} is before 1.6.0)"
-        )
-    elif not digests.matches(chute_id, workload["image_digest"]):
-        print(
-            f"  Image digest: FAILED ({workload['image_digest']} is not the published one)"
-        )
-        passed = False
+        print(f"  Workload: NOT BOUND (VM image {entry['version']} is before 1.6.0)")
     else:
-        print(f"  Image digest: PASSED ({workload['image_digest']})")
+        try:
+            check_workload_ids(workload, chute_id, config_id)
+            if not digests.matches(chute_id, workload["image_digest"]):
+                raise ValueError(
+                    f"image {workload['image_digest']} is not the published one"
+                )
+            print(
+                f"  Workload: PASSED (image {workload['image_digest']}, "
+                f"launch config {workload['config_id']})"
+            )
+        except ValueError as e:
+            print(f"  Workload: FAILED ({e})")
+            passed = False
 
     # Verify GPU and NVSwitch evidence, parsed from the strings the quote binds
     try:
@@ -525,7 +550,7 @@ def main():
     parser.add_argument(
         "--allow-platform-only",
         action="store_true",
-        help="accept instances on a VM image before 1.6.0, which binds no image digest",
+        help="accept instances on a VM image before 1.6.0, which binds no workload",
     )
     args = parser.parse_args()
 
@@ -539,19 +564,16 @@ def main():
     nonce = secrets.token_hex(32)
     print(f"Generated nonce: {nonce}")
 
-    # 2. Get E2E instance public keys (a random sample of at most five instances), the chute's
-    # GPU count, and the published reference values
+    # 2. Get E2E instance public keys and launch configs (a random sample of at most five
+    # instances), the chute's GPU count, and the published reference values
     e2e_response = requests.get(f"{API_BASE}/e2e/instances/{chute_id}", headers=auth)
     if not e2e_response.ok:
         print(
             f"Error fetching E2E instances: {e2e_response.status_code} {e2e_response.text}"
         )
         sys.exit(1)
-    pubkeys = {
-        inst["instance_id"]: inst["e2e_pubkey"]
-        for inst in e2e_response.json()["instances"]
-    }
-    print(f"Found keys for {len(pubkeys)} instance(s)")
+    instances = {inst["instance_id"]: inst for inst in e2e_response.json()["instances"]}
+    print(f"Found keys for {len(instances)} instance(s)")
 
     chute_response = requests.get(f"{API_BASE}/chutes/{chute_id}", headers=auth)
     chute_response.raise_for_status()
@@ -586,7 +608,7 @@ def main():
 
     # 4. Verify each instance there is a key for
     outcomes = {}
-    for instance_id, e2e_pubkey in pubkeys.items():
+    for instance_id, instance in instances.items():
         instance_evidence = evidence.get(instance_id)
         if instance_evidence is None:
             print(f"\nInstance {instance_id}: no evidence returned")
@@ -596,7 +618,8 @@ def main():
         outcomes[instance_id] = verify_instance(
             instance_evidence,
             nonce,
-            e2e_pubkey,
+            instance["e2e_pubkey"],
+            instance.get("config_id"),
             chute_id,
             chute_gpus,
             published,
@@ -607,7 +630,7 @@ def main():
     print("\nSummary:")
     for instance_id, outcome in outcomes.items():
         print(f"  {instance_id}: {outcome}")
-    uncovered = len(set(evidence) - set(pubkeys))
+    uncovered = len(set(evidence) - set(instances))
     if uncovered:
         print(
             f"  {uncovered} other instance(s) returned evidence but were not in this run's key "

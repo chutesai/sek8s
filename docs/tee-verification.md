@@ -19,7 +19,7 @@ Chutes runs workloads inside confidential VMs (Intel TDX and AMD SEV-SNP) with N
   - [Step 4a: Verify an Intel TDX Quote](#step-4a-verify-an-intel-tdx-quote)
   - [Step 4b: Verify an AMD SEV-SNP Report](#step-4b-verify-an-amd-sev-snp-report)
   - [Step 5: Compare the Measurements](#step-5-compare-the-measurements)
-  - [Step 5b: Verify the Image Digest](#step-5b-verify-the-image-digest)
+  - [Step 5b: Verify the Workload](#step-5b-verify-the-workload)
   - [Step 6: Verify NVIDIA GPU Evidence](#step-6-verify-nvidia-gpu-evidence)
   - [Step 7: Verify Key Possession (X-Signature)](#step-7-verify-key-possession-x-signature)
 - [Best Practices](#best-practices)
@@ -43,11 +43,11 @@ curl -s "https://api.chutes.ai/chutes/$CHUTE/evidence?nonce=$NONCE&include_amd=t
   -H "Authorization: Bearer $CHUTES_API_KEY" | jq '.evidence[] | {instance_id, tee_type}'
 ```
 
-Each entry in `evidence` is one running instance: its quote (`tee_type` says Intel `tdx` or AMD `snp`), its GPU evidence and, on VM image 1.6.0 or later, the digest of the container image it runs. Public chutes need no API key for this request. Each caller may fetch a given chute's evidence once a minute.
+Each entry in `evidence` is one running instance: its quote (`tee_type` says Intel `tdx` or AMD `snp`), its GPU evidence and, on VM image 1.6.0 or later, the workload it runs: the digest of its container image, its chute and its launch config. Public chutes need no API key for this request. Each caller may fetch a given chute's evidence once a minute.
 
 ### 2. Verify it
 
-[`tools/tee-verify/verify_chute.py`](../tools/tee-verify/verify_chute.py) verifies the instances of a chute that the API returns keys for (up to five per run): the quote's signature, its binding to your nonce, its measurements against the published VM images, the image digest, the GPU evidence and the responder's key. Download it with its requirements, install them in a virtual environment, and run it:
+[`tools/tee-verify/verify_chute.py`](../tools/tee-verify/verify_chute.py) verifies the instances of a chute that the API returns keys for (up to five per run): the quote's signature, its binding to your nonce, its measurements against the published VM images, the workload (image digest, chute and launch config), the GPU evidence and the responder's key. Download it with its requirements, install them in a virtual environment, and run it:
 
 ```bash
 mkdir chutes-verify && cd chutes-verify
@@ -71,7 +71,7 @@ Received evidence for 1 instance(s)
 Verifying instance: <instance-id> (tdx)
   Quote: PASSED
   Measurements: PASSED (VM image 1.6.0, 8xh200, 1 GPU(s))
-  Image digest: PASSED (sha256:<64 hex characters>)
+  Workload: PASSED (image sha256:<64 hex characters>, launch config <config-id>)
   GPU attestation: PASSED (4 NVSwitch(es))
   Key possession (X-Signature): PASSED
 
@@ -79,9 +79,9 @@ Summary:
   <instance-id>: image-verified
 ```
 
-Each instance it covers ends as `image-verified` (every check passed, including the image), `platform-only` (every check passed on a VM image before 1.6.0, which binds no image), `unavailable` (no evidence returned) or `FAILED`. The script exits 0 only if every covered instance is `image-verified`; pass `--allow-platform-only` to accept `platform-only` too.
+Each instance it covers ends as `image-verified` (every check passed, including the workload), `platform-only` (every check passed on a VM image before 1.6.0, which binds no workload), `unavailable` (no evidence returned) or `FAILED`. The script exits 0 only if every covered instance is `image-verified`; pass `--allow-platform-only` to accept `platform-only` too.
 
-The script covers the instances whose keys the API returned: [`GET /e2e/instances/{chute_id}`](#get-e2e-instances) returns at most five, chosen at random. For a chute with more instances, a run verifies a sample of them, and the summary counts the others.
+The script covers the instances whose keys the API returned: [`GET /e2e/instances/{chute_id}`](#get-e2e-instances) returns at most five, chosen at random (every instance for an account with the `e2e_all_instances` role). For a chute with more instances, a run verifies a sample of them, and the summary counts the others.
 
 The script is also a template: each step of the [Verification Guide](#verification-guide) names the function in it that makes that check, so you can lift what you need into your own verifier.
 
@@ -95,7 +95,8 @@ The script is also a template: each step of the [Verification Guide](#verificati
 | SEV-SNP chain not revoked                     | AMD has not revoked the signing key (ASK) the chip's key chains through.                                                               |
 | SEV-SNP TCB, platform and mitigation bits     | The chip's firmware meets the minimums AMD's security bulletins set, and the mitigations they require are active.                     |
 | `SHA256(nonce + e2e_pubkey)` bound in `report_data` | The attestation is fresh (nonce) and the E2E public key was generated inside the attested TEE (not substituted by a man-in-the-middle). |
-| Image digest bound in `report_data` and equal to the published one (VM image 1.6.0 or later) | The instance runs exactly the container image whose digest Chutes publishes for the chute (other chutes may run the same image; see [Image Digest](#key-concepts)). |
+| Image digest bound in `report_data` and equal to the published one (VM image 1.6.0 or later) | The instance runs exactly the container image whose digest Chutes publishes for the chute. |
+| Chute ID and launch config ID bound in `report_data` and equal to the expected ones (VM image 1.6.0 or later) | The quote came from a pod of the chute you asked about, started with the launch config the API lists for this instance (see [Chute and Launch Config](#key-concepts)). |
 | Certificate public key bound in `report_data` | The certificate the evidence came with belongs to the attested VM; with the signature check, the response came from it. |
 | GPU and NVSwitch evidence bound in `report_data` (VM image 1.6.0 or later) | The GPU and NVSwitch evidence returned is exactly what this instance's VM produced, covering the GPUs the instance holds, not evidence taken from another machine. |
 | Debug mode disabled (TDX attributes, SEV-SNP policy) | The guest is running in production mode, not a debug configuration that would let the host inspect its memory.                  |
@@ -117,10 +118,10 @@ Matching a published measurement proves the VM runs an image Chutes has released
   - **The platform quote** -- an Intel TDX quote, verified via Intel's DCAP (Data Center Attestation Primitives) infrastructure, or an AMD SEV-SNP attestation report, verified against AMD's key chain. Either proves the workload runs in a genuine confidential VM.
   - **The measurements** -- compared with the values Chutes publishes, proving the VM is running software Chutes has released.
   - **NVIDIA GPU evidence** -- verified via the NVIDIA Attestation SDK, proving the GPUs are genuine NVIDIA hardware isolated from the host.
-5. The caller verifies that the quote's `report_data` is bound to `SHA256(nonce + e2e_pubkey)`, which proves both freshness (nonce) and that the E2E public key was generated inside the attested TEE. On VM image 1.6.0 or later, `report_data` binds that value together with the image digest and the GPU and NVSwitch evidence (see [report_data](#key-concepts)).
-6. For instances on VM image 1.6.0 or later, the quote also binds the image the instance runs. The caller compares that image digest with the one Chutes publishes for the chute.
+5. The caller verifies that the quote's `report_data` is bound to `SHA256(nonce + e2e_pubkey)`, which proves both freshness (nonce) and that the E2E public key was generated inside the attested TEE. On VM image 1.6.0 or later, `report_data` binds that value together with the workload (image digest, chute ID and launch config ID) and the GPU and NVSwitch evidence (see [report_data](#key-concepts)).
+6. For instances on VM image 1.6.0 or later, the quote also binds the workload the instance runs. The caller compares the image digest with the one Chutes publishes for the chute, the chute ID with the chute it asked about, and the launch config ID with the one the API lists for the instance.
 
-> **Workload attestation (VM image 1.6.0).** From VM image 1.6.0, the quote of an instance binds the registry digest of the container image the instance runs and the exact GPU and NVSwitch evidence returned with it. The evidence carries the digest as `workload.image_digest` and the evidence strings as `gpu_evidence_raw` and `nvswitch_evidence_raw`. For those instances the first 32 bytes of `report_data` are no longer `SHA256(nonce + e2e_pubkey)` itself but a hash of that value, the digest and the evidence (see [report_data](#key-concepts) and [Step 5b](#step-5b-verify-the-image-digest)). The GPU evidence covers exactly the GPUs the instance holds. A verifier written for the earlier layout reports a `report_data` mismatch on these instances until it is updated. Instances on earlier VM images are unchanged, and a verifier can support both: an evidence entry that carries `workload` uses the new layout. Accept `workload` only from an instance whose matched measurement is VM image 1.6.0 or later, and require it there ([Step 5b](#step-5b-verify-the-image-digest)).
+> **Workload attestation (VM image 1.6.0).** From VM image 1.6.0, the quote of an instance binds the registry digest of the container image the instance runs, its chute and launch config IDs, and the exact GPU and NVSwitch evidence returned with it. The evidence carries these as `workload.image_digest`, `workload.chute_id` and `workload.config_id`, and the evidence strings as `gpu_evidence_raw` and `nvswitch_evidence_raw`. For those instances the first 32 bytes of `report_data` are no longer `SHA256(nonce + e2e_pubkey)` itself but a hash of that value, the workload and the evidence (see [report_data](#key-concepts) and [Step 5b](#step-5b-verify-the-workload)). The GPU evidence covers exactly the GPUs the instance holds. A verifier written for the earlier layout reports a `report_data` mismatch on these instances until it is updated. Instances on earlier VM images are unchanged, and a verifier can support both: an evidence entry that carries `workload` uses the new layout. Accept `workload` only from an instance whose matched measurement is VM image 1.6.0 or later, and require it there ([Step 5b](#step-5b-verify-the-workload)).
 
 > **AMD SEV-SNP rollout.** AMD instances are new. So that verifiers written for TDX keep working, the evidence endpoints leave AMD instances out unless you pass `include_amd=true`. The default will change to include them on a date announced in advance; responses that leave an AMD instance out will then carry `Deprecation` and `Sunset` headers naming it. Every entry carries `tee_type`, so a verifier can tell the two apart; update yours to handle `snp` (see [Step 4b](#step-4b-verify-an-amd-sev-snp-report)) and pass `include_amd=true`.
 
@@ -136,16 +137,18 @@ Matching a published measurement proves the VM runs an image Chutes has released
 
 **Measurement** -- The values a VM image produces when it boots on a given host class: MRTD and RTMR0-3 on TDX, the launch digest on SEV-SNP. Chutes publishes the measurements of every image it accepts (see [Published Reference Values](#published-reference-values)); a quote whose values match one proves the VM runs that image.
 
-**report_data** -- 64 bytes the guest places in the quote, signed by the hardware along with everything else. The first 32 bytes (64 hex characters) bind the caller's nonce and the instance's encryption key to the hardware attestation, and on VM image 1.6.0 or later the instance's image as well. The second 32 bytes are the SHA-256 of the public key (DER `SubjectPublicKeyInfo`) of the `certificate` the evidence came with, which [Step 7](#step-7-verify-key-possession-x-signature) proves the responder holds. The layout is the same on both platforms:
+**report_data** -- 64 bytes the guest places in the quote, signed by the hardware along with everything else. The first 32 bytes (64 hex characters) bind the caller's nonce and the instance's encryption key to the hardware attestation, and on VM image 1.6.0 or later the instance's workload as well. The second 32 bytes are the SHA-256 of the public key (DER `SubjectPublicKeyInfo`) of the `certificate` the evidence came with, which [Step 7](#step-7-verify-key-possession-x-signature) proves the responder holds. The layout is the same on both platforms:
 
 | Evidence entry | First 32 bytes of `report_data` |
 | --- | --- |
 | Without `workload` (VM image before 1.6.0) | `n = SHA256(nonce + e2e_pubkey)` |
-| With `workload` (VM image 1.6.0 or later) | `SHA256(n ‖ d ‖ g ‖ s)`, with `n` as above, `d` the image digest, `g = SHA256(gpu_evidence_raw)` and `s = SHA256(nvswitch_evidence_raw)` |
+| With `workload` (VM image 1.6.0 or later) | `SHA256(n ‖ d ‖ c ‖ k ‖ g ‖ s)`, with `n` as above, `d` the image digest, `c = SHA256(chute_id)`, `k = SHA256(config_id)`, `g = SHA256(gpu_evidence_raw)` and `s = SHA256(nvswitch_evidence_raw)` |
 
-`n` is the SHA-256 of two strings joined as text: the nonce (64 hex characters) followed by the E2E public key (base64). The second step is over raw bytes: the 32 bytes of `n`, the 32 bytes of the digest (the hex after `sha256:` in `workload.image_digest`), then `g` and `s`, the 32-byte SHA-256 of the `gpu_evidence_raw` and `nvswitch_evidence_raw` strings exactly as the evidence entry gives them (UTF-8), 128 bytes in all. Hash the strings as given: re-serialising `gpu_evidence` does not reproduce them.
+`n` is the SHA-256 of two strings joined as text: the nonce (64 hex characters) followed by the E2E public key (base64). The second step is over raw bytes: the 32 bytes of `n`, the 32 bytes of the digest (the hex after `sha256:` in `workload.image_digest`), `c` and `k`, the 32-byte SHA-256 of the `workload.chute_id` and `workload.config_id` strings (UTF-8), then `g` and `s`, the 32-byte SHA-256 of the `gpu_evidence_raw` and `nvswitch_evidence_raw` strings exactly as the evidence entry gives them (UTF-8), 192 bytes in all. Hash the strings as given: re-serialising `gpu_evidence` does not reproduce them.
 
-**Image Digest** -- The registry digest (`sha256:...`) of the container image a chute's instances run. On VM image 1.6.0 or later the VM reads it from its container runtime for the instance that requested the quote and binds it into `report_data`, so the quote attests which image is running. Chutes publishes the digest it expects for each chute (see [Chute Image Digests](#chute-image-digests)); it changes when the chute's image is rebuilt or updated. The quote proves which image runs, and the VM code that reads and binds the digest is open source and covered by the published measurements. The digest identifies the image, not the chute: several chutes can run on the same image (an inference engine build, for example), and a chute's code is delivered to the instance when it starts, not built into the image. A matching digest therefore proves the instance runs the published image, not which of the chutes on that image it serves, or which code; that the instance serves the chute you asked about rests on the API returning that chute's instances. Chute images are also not built reproducibly, so a third party cannot rebuild one and arrive at the same digest.
+**Image Digest** -- The registry digest (`sha256:...`) of the container image a chute's instances run. On VM image 1.6.0 or later the VM reads it from its container runtime for the instance that requested the quote and binds it into `report_data`, so the quote attests which image is running. Chutes publishes the digest it expects for each chute (see [Chute Image Digests](#chute-image-digests)); it changes when the chute's image is rebuilt or updated. The quote proves which image runs, and the VM code that reads and binds the digest is open source and covered by the published measurements. The digest identifies the image, not the chute: several chutes can run on the same image (an inference engine build, for example), and a chute's code is delivered to the instance when it starts, not built into the image. Which chute the instance serves is bound separately (see Chute and Launch Config). Chute images are also not built reproducibly, so a third party cannot rebuild one and arrive at the same digest.
+
+**Chute and Launch Config** -- On VM image 1.6.0 or later the quote also binds `workload.chute_id` and `workload.config_id`: the chute the pod runs and the launch config it was started with. The VM reads both from the pod's labels, which it admits only when they match the chute and launch config of the pod's API-signed launch token. A matching `chute_id` proves the quote came from a pod of the chute you asked about, not another chute on the same image. A matching `config_id`, compared with the one [`GET /e2e/instances/{chute_id}`](#get-e2e-instances) lists for the instance, proves the quote came from the pod Chutes launched as that instance.
 
 **GPU Evidence** -- Per-GPU NVIDIA attestation evidence proving the GPUs are genuine NVIDIA hardware isolated from the host. Verified via the NVIDIA Remote Attestation SDK. There is one entry per GPU the instance's container holds, so the count must match the chute's `node_selector.gpu_count` (from `GET /chutes/{chute_id}`), which can be no more than the measurement's `gpu_count`, the GPUs the host class passes through.
 
@@ -198,11 +201,11 @@ if not e2e_response.ok:
     raise SystemExit(1)
 e2e_data = e2e_response.json()
 
-# Build a map of instance_id -> e2e_pubkey
-pubkeys = {inst["instance_id"]: inst["e2e_pubkey"] for inst in e2e_data["instances"]}
+# instance_id -> the instance's e2e_pubkey and config_id (its launch config)
+instances = {inst["instance_id"]: inst for inst in e2e_data["instances"]}
 ```
 
-The response holds at most five instances, chosen at random on each request. Verify the instances it names; an instance missing from one response may simply not have been chosen.
+The response holds at most five instances, chosen at random on each request (every instance for an account with the `e2e_all_instances` role). Verify the instances it names; an instance missing from one response may simply not have been chosen.
 
 ### Step 3: Request Evidence
 
@@ -293,7 +296,7 @@ assert not attr_value & 1, "TD is running in debug mode"
 
 **3. Verify the nonce and E2E public key binding:**
 
-The instance computes `n = SHA256(nonce + e2e_pubkey)`. This binds both the caller's nonce (freshness) and the instance's E2E public key (identity) to the hardware attestation. On a VM image before 1.6.0, `n` is the first 64 hex characters of the quote's `report_data`. On VM image 1.6.0 or later the VM adds the digest of the image the instance runs and the hashes of the GPU and NVSwitch evidence it returned, and those characters are `SHA256(n ‖ d ‖ g ‖ s)` over raw bytes; the evidence entry then carries `workload`.
+The instance computes `n = SHA256(nonce + e2e_pubkey)`. This binds both the caller's nonce (freshness) and the instance's E2E public key (identity) to the hardware attestation. On a VM image before 1.6.0, `n` is the first 64 hex characters of the quote's `report_data`. On VM image 1.6.0 or later the VM adds the digest of the image the instance runs, the hashes of its chute and launch config IDs and the hashes of the GPU and NVSwitch evidence it returned, and those characters are `SHA256(n ‖ d ‖ c ‖ k ‖ g ‖ s)` over raw bytes; the evidence entry then carries `workload`.
 
 ```python
 def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]:
@@ -303,12 +306,16 @@ def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]
     workload = entry.get("workload")
     if not workload:
         return n, n
-    # With workload: SHA256 over the 32 bytes of n, the 32 bytes of the image digest, and the
-    # SHA256 of each evidence string exactly as given
+    # With workload: SHA256 over the 32 bytes of n, the 32 bytes of the image digest, the
+    # SHA256 of the chute and launch config IDs, and the SHA256 of each evidence string
+    # exactly as given
     digest = bytes.fromhex(workload["image_digest"].removeprefix("sha256:"))
+    chute = hashlib.sha256(workload["chute_id"].encode()).digest()
+    config = hashlib.sha256(workload["config_id"].encode()).digest()
     gpu = hashlib.sha256(entry["gpu_evidence_raw"].encode()).digest()
     switch = hashlib.sha256(entry["nvswitch_evidence_raw"].encode()).digest()
-    return hashlib.sha256(bytes.fromhex(n) + digest + gpu + switch).hexdigest(), n
+    bound = bytes.fromhex(n) + digest + chute + config + gpu + switch
+    return hashlib.sha256(bound).hexdigest(), n
 
 
 def cert_public_key_hash(entry: dict) -> str:
@@ -318,12 +325,12 @@ def cert_public_key_hash(entry: dict) -> str:
     return hashlib.sha256(public_key).hexdigest()
 
 
-e2e_pubkey = pubkeys[instance_evidence["instance_id"]]
+e2e_pubkey = instances[instance_evidence["instance_id"]]["e2e_pubkey"]
 expected_report_data, expected_gpu_nonce = expected_values(nonce, e2e_pubkey, instance_evidence)
 
 report_data = td_report["report_data"].lower()
 assert report_data[:64] == expected_report_data, (
-    "report_data mismatch -- the nonce, E2E public key, image digest or evidence does not "
+    "report_data mismatch -- the nonce, E2E public key, workload or evidence does not "
     "match the attestation"
 )
 assert report_data[64:128] == cert_public_key_hash(instance_evidence), (
@@ -333,7 +340,7 @@ assert report_data[64:128] == cert_public_key_hash(instance_evidence), (
 
 On VM image 1.6.0 or later, verify `gpu_evidence` and the NVSwitch evidence in Step 6 from the parsed strings this check covered (`json.loads(entry["gpu_evidence_raw"])`), so what you verify is what the quote binds.
 
-`workload.image_digest` is the VM's statement of which image is running; the comparison above proves the quote covers it. [Step 5b](#step-5b-verify-the-image-digest) checks that it is the image you expect, and that an instance on VM image 1.6.0 or later did not come without it.
+`workload` is the VM's statement of which image, chute and launch config the instance runs; the comparison above proves the quote covers it. [Step 5b](#step-5b-verify-the-workload) checks that they are the ones you expect, and that an instance on VM image 1.6.0 or later did not come without them.
 
 Read `report_data` from the verified report rather than at fixed byte offsets in the quote: a version 5 quote places the TD report 6 bytes later than a version 4 quote.
 
@@ -371,7 +378,7 @@ product_lines = requests.get("https://api.chutes.ai/servers/snp/product_lines").
 instance_evidence = data["evidence"][0]
 snp = verify_snp_report(base64.b64decode(instance_evidence["quote"]), product_lines)
 
-e2e_pubkey = pubkeys[instance_evidence["instance_id"]]
+e2e_pubkey = instances[instance_evidence["instance_id"]]["e2e_pubkey"]
 # expected_values and cert_public_key_hash are defined in Step 4a; the layout is the same on
 # both platforms
 expected_report_data, expected_gpu_nonce = expected_values(nonce, e2e_pubkey, instance_evidence)
@@ -441,9 +448,9 @@ assert chute_gpus <= entry["gpu_count"], "the chute uses more GPUs than the host
 
 Use the verified values from Step 4a or 4b, never values read from the quote before its signature is checked. Each of the matched entry's `fingerprints` joins to `GET /servers/tdx/host_profiles` if you want to regenerate the measurement from the host class's inputs yourself.
 
-### Step 5b: Verify the Image Digest
+### Step 5b: Verify the Workload
 
-For an instance on VM image 1.6.0 or later, the quote covers the digest of the image the instance runs (Step 4a or 4b checked that). Three things remain: that an instance on such an image did come with `workload`, that an instance on an earlier image did not, and that the digest is the one Chutes publishes for the chute.
+For an instance on VM image 1.6.0 or later, the quote covers the workload the instance runs (Step 4a or 4b checked that). What remains: that an instance on such an image did come with `workload`, that an instance on an earlier image did not, that `chute_id` is the chute you asked about, that `config_id` is the one Step 2 listed for the instance, and that the digest is the one Chutes publishes for the chute.
 
 Get the published digests from [`GET /chutes/image_digests`](#chute-image-digests): one request covers every public chute. Fetch it once and reuse it for every chute and instance you verify, not once per instance: the API caches it for a minute and rate limits each client IP, so per-instance requests gain nothing and soon get a 429. Refetch only when a digest does not match, in case the chute's image was just updated. Private chutes are not in the list; for one you can access, the digest is `image.digest` on `GET /chutes/{chute_id}`.
 
@@ -456,22 +463,28 @@ def vm_version(entry: dict) -> tuple[int, ...]:
 workload = instance_evidence.get("workload")
 
 # The VM image version comes from the measurements the quote matched in Step 5, so it is
-# attested. From 1.6.0 the VM always binds the image; an entry without workload is not valid.
-# Before 1.6.0 the VM binds no image, so a workload on such an entry was not computed by the
-# VM and is not valid either.
+# attested. From 1.6.0 the VM always binds the workload; an entry without it is not valid.
+# Before 1.6.0 the VM binds none, so a workload on such an entry was not computed by the VM
+# and is not valid either.
 if vm_version(entry) >= (1, 6, 0):
     assert workload, "VM image 1.6.0 or later, but the evidence carries no workload"
 else:
-    assert not workload, "VM image before 1.6.0, which does not bind an image, but the evidence carries workload"
+    assert not workload, "VM image before 1.6.0, which does not bind a workload, but the evidence carries workload"
 
-# published: chute ID -> digest, from GET /chutes/image_digests, fetched once per run
 if workload:
+    assert workload["chute_id"] == chute_id, "the quote is for another chute"
+    # config_id: the instance's launch config, from GET /e2e/instances in Step 2
+    expected_config = instances[instance_evidence["instance_id"]].get("config_id")
+    assert expected_config and workload["config_id"] == expected_config, (
+        "the quote is for another launch config than the API lists for this instance"
+    )
+    # published: chute ID -> digest, from GET /chutes/image_digests, fetched once per run
     assert published[chute_id] == workload["image_digest"], (
         "the instance runs an image other than the one published for the chute"
     )
 ```
 
-`PublishedDigests` in [`verify_chute.py`](../tools/tee-verify/verify_chute.py) holds that list: it pages through `GET /chutes/image_digests`, falls back to `image.digest` on the chute for a private one, and refetches at most once a minute when a digest does not match.
+`check_workload_ids` in [`verify_chute.py`](../tools/tee-verify/verify_chute.py) makes the ID checks, and `PublishedDigests` holds the digest list: it pages through `GET /chutes/image_digests`, falls back to `image.digest` on the chute for a private one, and refetches at most once a minute when a digest does not match.
 
 Take the VM image version from the matched measurement, not from the presence of `workload`: the measurement is what the hardware signed, in both directions. An instance can legitimately report the chute's previous digest for a short time after the chute's image is updated, until it is replaced.
 
@@ -481,7 +494,7 @@ In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `nvidia_attest`.
 
 The GPU evidence proves the instance is using genuine NVIDIA GPUs that are isolated from the host. Verification uses the `nv-attestation-sdk` package, which validates the evidence against NVIDIA's Remote Attestation Service.
 
-The GPU evidence is bound to `n = SHA256(nonce + e2e_pubkey)` on both platforms, with or without `workload`. The image digest and the evidence hashes are added to the quote's `report_data` only, so on VM image 1.6.0 or later the GPU evidence nonce and the quote's `report_data` differ. Use the second value `expected_values` returned in Step 4a or 4b. The NVSwitch evidence (VM image 1.6.0 or later; `[]` on a host without NVSwitches) carries the same nonce and is verified the same way, as switch evidence:
+The GPU evidence is bound to `n = SHA256(nonce + e2e_pubkey)` on both platforms, with or without `workload`. The workload and the evidence hashes are added to the quote's `report_data` only, so on VM image 1.6.0 or later the GPU evidence nonce and the quote's `report_data` differ. Use the second value `expected_values` returned in Step 4a or 4b. The NVSwitch evidence (VM image 1.6.0 or later; `[]` on a host without NVSwitches) carries the same nonce and is verified the same way, as switch evidence:
 
 ```python
 import json
@@ -569,9 +582,9 @@ An instance generates its E2E key pair inside the TEE when it starts and keeps i
 What changes over time is which instances a chute runs: Chutes starts and stops them with demand. A verifier that serves traffic should:
 
 - **Keep what it has verified:** each instance ID with the E2E public key that its evidence bound.
-- **Verify only instances it has not seen.** `GET /e2e/instances/{chute_id}` returns up to five of a chute's instances with their keys, chosen at random on each request. Fetch evidence for a new instance ID with `GET /instances/{instance_id}/evidence`, not the whole chute's.
+- **Verify only instances it has not seen.** `GET /e2e/instances/{chute_id}` returns up to five of a chute's instances with their keys, chosen at random on each request (every instance for an account with the `e2e_all_instances` role). Fetch evidence for a new instance ID with `GET /instances/{instance_id}/evidence`, not the whole chute's.
 - **Encrypt only to a key it verified.** An instance ID that comes back with a different key than the one you verified is not the instance you verified: do not use the key, and verify it again before you do.
-- **Do not read a missing instance as stopped.** The instance list is a random sample, so an instance absent from one response may still be running.
+- **Do not read a missing instance as stopped.** The instance list is a random sample, and a temporarily disabled instance is left out, so an instance absent from one response may still be running. An instance is gone once it no longer appears in the chute evidence response (in `evidence`, `failed_instance_ids` or `excluded_instance_ids`) or single-instance evidence returns 404 for it.
 - **Retry `failed_instance_ids` later.** These instances are running but their evidence could not be collected in time. Treat them as unverified until a later request succeeds.
 - **Pass `include_amd=true`.** `excluded_instance_ids` lists AMD SEV-SNP instances a request without it left out; they serve the chute like any other instance.
 - **Fetch the published reference values when you verify a new instance,** rather than pinning a copy. New VM images are published and old ones retired, and SEV-SNP minimums rise as AMD publishes security fixes.
@@ -738,9 +751,9 @@ GET /e2e/instances/{chute_id}
 
 API key required.
 
-**Rate Limit**
+**Nonce Usage**
 
-10 requests per minute.
+Each call returns new single-use nonces, valid for 60 seconds. Use the nonces you already hold and fetch new ones only when they are used up or expired.
 
 **Response**
 
@@ -750,6 +763,7 @@ API key required.
     {
       "instance_id": "<instance-id>",
       "e2e_pubkey": "<base64-encoded ML-KEM 768 public key>",
+      "config_id": "<launch-config-id>",
       "nonces": ["<nonce-token>", "..."]
     }
   ],
@@ -761,12 +775,15 @@ API key required.
 
 | Field                     | Type    | Description                                                                                               |
 | ------------------------- | ------- | --------------------------------------------------------------------------------------------------------- |
-| `instances`               | array   | Up to five E2E-capable instances with their public keys, chosen at random on each request.                |
+| `instances`               | array   | Up to five E2E-capable instances with their public keys, chosen at random on each request (every instance for an account with the `e2e_all_instances` role). |
 | `instances[].instance_id` | string  | Instance ID.                                                                                              |
 | `instances[].e2e_pubkey`  | string  | Base64-encoded ML-KEM 768 public key for E2E encryption. This key is generated inside the TEE at startup. |
+| `instances[].config_id`   | string  | The launch config the instance was started with. On VM image 1.6.0 or later the quote binds it ([Step 5b](#step-5b-verify-the-workload)). |
 | `instances[].nonces`      | array   | Single-use nonces for E2E invocation (not the same as attestation nonces).                                |
 | `nonce_expires_in`        | integer | Seconds until the invocation nonces expire.                                                               |
 | `nonce_expires_at`        | integer | Unix timestamp when the invocation nonces expire.                                                         |
+
+Accounts with the `e2e_all_instances` role (routing partners) receive every E2E-capable instance instead of a random five, so they can send requests only to instances whose keys they have already verified and spread load across all of them. An instance's E2E key does not change while the instance runs: verify a new `instance_id` once (for example with [Get Evidence for a Single Instance](#get-evidence-for-a-single-instance)) and keep the result while the instance exists.
 
 
 ---
@@ -802,7 +819,7 @@ An API key is required unless the chute is public. For public chutes, no authent
 
 **Rate Limit**
 
-60 requests per minute. In addition, each caller (API key, or client IP when unauthenticated) can fetch a given chute's evidence at most once every 60 seconds. Evidence only needs fetching when verifying instances: an attested instance stays bound to its e2ee key, so there is no need to poll. Requests rejected with a 4xx before evidence is collected (for example, a malformed nonce) do not count toward this.
+30 requests per minute per account (all of an account's API keys share it), or per client IP when unauthenticated, shared between the chute and single-instance evidence endpoints, within a ceiling of 300 per minute across all callers. In addition, each account (or client IP) can fetch a given chute's evidence at most once every 60 seconds. Evidence only needs fetching when verifying instances: an attested instance stays bound to its e2ee key, so there is no need to poll. Requests rejected with a 4xx before evidence is collected (for example, a malformed nonce) do not count toward this, but refused requests still count toward a cap of 300 per minute per account (or client IP).
 
 **Response**
 
@@ -815,7 +832,11 @@ An API key is required unless the chute is public. For public chutes, no authent
       "gpu_evidence": [
         { "...per-GPU attestation fields..." }
       ],
-      "workload": { "image_digest": "sha256:<64 hex characters>" },
+      "workload": {
+        "image_digest": "sha256:<64 hex characters>",
+        "chute_id": "<chute-id>",
+        "config_id": "<launch-config-id>"
+      },
       "gpu_evidence_raw": "<the GPU evidence as returned, JSON>",
       "nvswitch_evidence_raw": "<the NVSwitch evidence as returned, JSON>",
       "instance_id": "<instance-id>",
@@ -836,7 +857,7 @@ An API key is required unless the chute is public. For public chutes, no authent
 | `evidence[].tee_type`        | string | `tdx` or `snp`: the platform that produced `quote`, and so how to verify it.                                                   |
 | `evidence[].quote`           | string | Base64-encoded Intel TDX quote (`tdx`) or AMD SEV-SNP attestation report (`snp`) for this instance.                            |
 | `evidence[].gpu_evidence`    | array  | List of per-GPU evidence dicts. Each dict contains the GPU's attestation evidence with base64-encoded fields where applicable. Legacy: it will become the string `gpu_evidence_raw` carries; read `gpu_evidence_raw` instead. |
-| `evidence[].workload`        | object | *(Optional)* Present, with `image_digest`, when the quote binds the instance's image (VM image 1.6.0 or later); `null` otherwise. It decides the `report_data` layout. |
+| `evidence[].workload`        | object | *(Optional)* Present, with `image_digest`, `chute_id` and `config_id`, when the quote binds the instance's workload (VM image 1.6.0 or later); `null` otherwise. It decides the `report_data` layout. |
 | `evidence[].gpu_evidence_raw` | string | The GPU evidence exactly as the VM returned it (JSON); `gpu_evidence` is the same evidence parsed. Hashed into `report_data` when `workload` is present. |
 | `evidence[].nvswitch_evidence_raw` | string | *(VM image 1.6.0 or later)* The NVSwitch evidence exactly as the VM returned it (JSON; `[]` on a host without NVSwitches). Hashed into `report_data`. |
 | `evidence[].instance_id`     | string | The instance ID this evidence belongs to.                                                                                      |
@@ -892,7 +913,7 @@ API key required. You must own the chute, have it shared with you, or the chute 
 
 **Rate Limit**
 
-60 requests per minute.
+30 requests per minute per account (all of an account's API keys share it), shared with the chute evidence endpoint, within a ceiling of 300 per minute across all callers. Requests rejected with a 4xx before evidence is collected (for example, a malformed nonce or an unknown instance) do not count toward this, but refused requests still count toward a cap of 300 per minute per account.
 
 **Response**
 
@@ -903,7 +924,11 @@ API key required. You must own the chute, have it shared with you, or the chute 
   "gpu_evidence": [
     { "...per-GPU attestation fields..." }
   ],
-  "workload": { "image_digest": "sha256:<64 hex characters>" },
+  "workload": {
+    "image_digest": "sha256:<64 hex characters>",
+    "chute_id": "<chute-id>",
+    "config_id": "<launch-config-id>"
+  },
   "gpu_evidence_raw": "<the GPU evidence as returned, JSON>",
   "nvswitch_evidence_raw": "<the NVSwitch evidence as returned, JSON>",
   "instance_id": "<instance-id>",
@@ -919,7 +944,7 @@ API key required. You must own the chute, have it shared with you, or the chute 
 | `tee_type`       | string | `tdx` or `snp`: the platform that produced `quote`.                                                                                                         |
 | `quote`          | string | Base64-encoded Intel TDX quote or AMD SEV-SNP attestation report.                                                                                           |
 | `gpu_evidence`   | array  | List of per-GPU evidence dicts with base64-encoded fields where applicable. Legacy: it will become the string `gpu_evidence_raw` carries; read `gpu_evidence_raw` instead. |
-| `workload`       | object | *(Optional)* Present, with `image_digest`, when the quote binds the instance's image (VM image 1.6.0 or later); `null` otherwise. It decides the `report_data` layout. |
+| `workload`       | object | *(Optional)* Present, with `image_digest`, `chute_id` and `config_id`, when the quote binds the instance's workload (VM image 1.6.0 or later); `null` otherwise. It decides the `report_data` layout. |
 | `gpu_evidence_raw` | string | The GPU evidence exactly as the VM returned it (JSON); `gpu_evidence` is the same evidence parsed. Hashed into `report_data` when `workload` is present. |
 | `nvswitch_evidence_raw` | string | *(VM image 1.6.0 or later)* The NVSwitch evidence exactly as the VM returned it (JSON; `[]` on a host without NVSwitches). Hashed into `report_data`. |
 | `instance_id`    | string | The instance ID.                                                                                                                                            |
@@ -947,7 +972,7 @@ Chutes supports end-to-end client-side encryption where prompts and responses ar
 
 ### How E2E Works
 
-1. **Instance discovery** -- `GET /e2e/instances/{chute_id}` returns up to five E2E-capable instances, chosen at random, with their ML-KEM 768 public keys and single-use invocation nonces.
+1. **Instance discovery** -- `GET /e2e/instances/{chute_id}` returns up to five E2E-capable instances, chosen at random (every instance for an account with the `e2e_all_instances` role), with their ML-KEM 768 public keys, launch config IDs and single-use invocation nonces.
 2. **Attestation** -- The caller verifies the instance's TEE evidence (as described above). The E2E public key is cryptographically bound to the attestation via `SHA256(nonce + e2e_pubkey)` in `report_data`, proving the key was generated inside the TEE.
 3. **Client-side encryption** -- The caller encrypts the request using the instance's ML-KEM 768 public key. Only the instance can decrypt it.
 4. **Opaque relay** -- The Chutes API relays the encrypted blob. It only sees ciphertext.
@@ -959,7 +984,7 @@ Each instance generates an ML-KEM 768 keypair at startup -- a NIST-standardized 
 
 ### Why Attestation Matters for E2E
 
-Without attestation, a man-in-the-middle could substitute their own public key for the instance's real key. By verifying that `SHA256(nonce + e2e_pubkey)` is bound into the quote's `report_data` (directly, or with the image digest on VM image 1.6.0 or later), the caller confirms the public key was generated inside the attested TEE. This closes the loop: the caller knows they are encrypting to a key that only the genuine TEE instance holds the private key for.
+Without attestation, a man-in-the-middle could substitute their own public key for the instance's real key. By verifying that `SHA256(nonce + e2e_pubkey)` is bound into the quote's `report_data` (directly, or with the workload on VM image 1.6.0 or later), the caller confirms the public key was generated inside the attested TEE. This closes the loop: the caller knows they are encrypting to a key that only the genuine TEE instance holds the private key for.
 
 ### Client Library
 

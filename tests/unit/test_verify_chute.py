@@ -61,15 +61,26 @@ def test_without_workload_the_quote_and_gpus_carry_the_nonce_and_key_hash():
     )
 
 
-def test_with_workload_the_quote_also_binds_the_image_and_evidence():
+CHUTE_ID = "6f2e9b0c-chute"
+CONFIG_ID = "a41d77e2-config"
+WORKLOAD = {
+    "image_digest": "sha256:" + "11" * 32,
+    "chute_id": CHUTE_ID,
+    "config_id": CONFIG_ID,
+}
+
+
+def test_with_workload_the_quote_also_binds_the_workload_and_evidence():
     entry = {
-        "workload": {"image_digest": "sha256:" + "11" * 32},
+        "workload": WORKLOAD,
         "gpu_evidence_raw": '[{"gpu": 0}]',
         "nvswitch_evidence_raw": "[]",
     }
     expected = hashlib.sha256(
         _n()
         + bytes.fromhex("11" * 32)
+        + hashlib.sha256(CHUTE_ID.encode()).digest()
+        + hashlib.sha256(CONFIG_ID.encode()).digest()
         + hashlib.sha256(b'[{"gpu": 0}]').digest()
         + hashlib.sha256(b"[]").digest()
     ).hexdigest()
@@ -79,6 +90,30 @@ def test_with_workload_the_quote_also_binds_the_image_and_evidence():
         expected,
         _n().hex(),
     )
+
+
+def test_a_workload_for_the_chute_and_its_listed_launch_config_passes():
+    verify_chute.check_workload_ids(WORKLOAD, CHUTE_ID, CONFIG_ID)
+
+
+@pytest.mark.parametrize(
+    ("chute_id", "config_id", "reason"),
+    [
+        (
+            "other-chute",
+            CONFIG_ID,
+            f"the quote is for chute {CHUTE_ID}, not other-chute",
+        ),
+        (CHUTE_ID, "other-config", "the API lists other-config"),
+        (CHUTE_ID, None, "returned no config_id"),
+    ],
+    ids=["other-chute", "other-config", "no-listed-config"],
+)
+def test_a_workload_for_another_chute_or_launch_config_is_refused(
+    chute_id, config_id, reason
+):
+    with pytest.raises(ValueError, match=reason):
+        verify_chute.check_workload_ids(WORKLOAD, chute_id, config_id)
 
 
 def test_the_second_half_of_report_data_is_the_certificate_key_hash(tls_identity):
