@@ -47,7 +47,7 @@ def _cgroup_gpus(rules: list[dict], gpu_uuids: dict[int, str]) -> set[str]:
     return allowed
 
 
-def _held_gpus(record: dict, gpu_uuids: dict[int, str]) -> set[str]:
+def held_gpus(record: dict, gpu_uuids: dict[int, str]) -> set[str]:
     """Every GPU a container record could reach: its GPU nodes and its device cgroup's GPUs,
     every GPU for a wildcard rule or a node the driver does not know."""
     try:
@@ -74,7 +74,7 @@ def require_exclusive_gpus(
     for record in container_devices:
         if record.get("id") == container_id:
             continue
-        shared = set(gpus) & _held_gpus(record, gpu_uuids)
+        shared = set(gpus) & held_gpus(record, gpu_uuids)
         if shared:
             raise WorkloadDigestError(
                 f"GPUs {sorted(shared)} are also held by container {record.get('id')}"

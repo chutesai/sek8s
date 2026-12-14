@@ -32,6 +32,7 @@ from sek8s.services.admission_models import (
 )
 from sek8s.validators.base import ValidatorBase
 from sek8s.validators.cosign import CosignValidator
+from sek8s.validators.gpu_exclusivity import GpuExclusivityValidator
 from sek8s.validators.opa import OPAValidator
 from sek8s.validators.registry import RegistryValidator
 
@@ -137,6 +138,7 @@ class AdmissionController:
         cosign = CosignValidator(self.config)
         self.validators.append(cosign)
         self._cosign_validator = cosign
+        self.validators.append(GpuExclusivityValidator(self.config))
 
         logger.info(
             "Initialized validators: %s",

@@ -187,6 +187,15 @@ chute_shape_violation contains sprintf("init container '%s' sets %s", [container
 	env.name in chute_init_gpu_env
 }
 
+# A chute's GPUs are the ones NVIDIA_VISIBLE_DEVICES names, which the admission controller checks
+# no other chute holds. A device-plugin allocation would add GPUs outside that check.
+chute_shape_violation contains sprintf("container '%s' requests %s", [container.name, resource]) if {
+	some container in chutes_workload_all_containers
+	some field in ["limits", "requests"]
+	some resource, _ in object.get(container, ["resources", field], {})
+	startswith(resource, "nvidia.com/")
+}
+
 chute_shape_violation contains sprintf("container '%s' sets workingDir", [container.name]) if {
 	some container in chutes_workload_all_containers
 	container.workingDir

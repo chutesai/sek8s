@@ -46,10 +46,11 @@
   (`[]` on a host without NVSwitches). `chutes-nvevidence` gathers GPU and NVSwitch evidence with
   its `gpus` and `switches` commands.
 - `cri-list.socket` (`/run/cri-list/list.sock`, readable by the
-  attestation service) answers each connection with the container runtime's ready pod
+  attestation service and the admission controller) answers each connection with the container runtime's ready pod
   sandboxes of the `chutes` namespace, running containers and images, and for each running
   `chutes` container its device nodes and device cgroup rules (only those fields of its OCI
-  bundle's `config.json`), from `cri-list-helper`. A still-running container whose
+  bundle's `config.json`), from `cri-list-helper`. The socket is group `cri-list-clients`
+  (gid 10155), which the attestation service and the admission controller join. A still-running container whose
   `config.json` cannot be read fails the answer. The helper takes no input and runs as the new
   `cri-list` account (uid 10154) with `CAP_DAC_READ_SEARCH` under the `sek8s.cri-list` AppArmor
   profile;
@@ -86,6 +87,14 @@
 - The admission policy requires a chute workload's init container (cache-init) to set
   `NVIDIA_VISIBLE_DEVICES=void`, and refuses `CUDA_VISIBLE_DEVICES` and `CHUTES_NVIDIA_DEVICES`
   on it, so it is given no GPUs. Miners must update chutes-miner, which sets the pod's GPUs there.
+- The admission controller refuses a new chute Pod while a running `chutes` container (from
+  cri-list) holds a GPU its `NVIDIA_VISIBLE_DEVICES` names, so a force-deleted Pod's container
+  holds its GPUs until it exits. It checks every Pod created in `chutes`, including the Job
+  controller's, and refuses one that names GPUs other than by UUID (`void` and `none` name none)
+  or when the GPUs in use cannot be read. Nothing is stored; the Job controller retries a
+  refused Pod.
+- The admission policy refuses a chute workload container that requests an `nvidia.com/`
+  resource, which would add GPUs outside that check.
 - New `chutes-tls-roots` role installs `/etc/chutes/tls/chutes-roots.crt` (measured): the root
   certificates that `cvm.chutes.ai`, `registry.chutes.ai` and `api.chutes.ai` chain to
   (Go Daddy Root Certificate Authority - G2 and GoDaddy TLS Root CA - R1). The file is joined

@@ -133,6 +133,4 @@ def test_a_running_container_whose_bundle_cannot_be_read_fails_the_run(helper, s
     assert result.returncode == 1
     assert f"unreadable device record for running container {CTR_GONE}" in result.stderr
     assert result.stdout == ""
-    assert (
-        f"ps --id {CTR_GONE} --state running -q" in (shell.tmp / "calls").read_text()
-    )
+    assert f"ps --id {CTR_GONE} --state running -q" in (shell.tmp / "calls").read_text()

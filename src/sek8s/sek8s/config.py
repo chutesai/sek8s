@@ -294,6 +294,17 @@ class AdmissionConfig(ServerConfig, ValidatorMtlsConfig):
         "stay inside the webhook timeout",
     )
 
+    # GPU exclusivity at chute Pod CREATE (sek8s.validators.gpu_exclusivity) reads cri-list.
+    cri_list_socket: str = Field(
+        default="/run/cri-list/list.sock", alias="CRI_LIST_SOCKET"
+    )
+    gpu_check_timeout: float = Field(
+        default=5.0,
+        alias="GPU_CHECK_TIMEOUT",
+        gt=0,
+        description="Seconds for the GPU check's cri-list read; stays inside the webhook timeout",
+    )
+
     @field_validator("namespace_policies", mode="before")
     @classmethod
     def parse_namespace_policies(cls, v: Any) -> Dict[str, NamespacePolicy]:

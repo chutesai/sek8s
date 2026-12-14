@@ -4,6 +4,15 @@
 # connection runs cri-list-helper, which takes no input and writes the pod, container
 # and image lists.
 
+# The socket's clients join this group (SupplementaryGroups= in their units) rather than one
+# another's: the attestation service's group also opens the TDX/SNP guest device.
+- name: Create cri-list-clients group
+  ansible.builtin.group:
+    name: cri-list-clients
+    gid: "{{ cri_list_clients_gid }}"
+    state: present
+    system: true
+
 - name: Create cri-list group
   ansible.builtin.group:
     name: cri-list
