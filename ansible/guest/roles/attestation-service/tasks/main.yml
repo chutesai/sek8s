@@ -11,12 +11,13 @@
   ansible.builtin.include_tasks: install-attestation-init-service.yml
   tags: attestation-service
 
-- name: Install attestation service
-  ansible.builtin.include_tasks: install-attestation-service.yml
-  tags: attestation-service
-
+# Before the service: its unit joins the cri-list-clients group created here.
 - name: Install cri-list socket
   ansible.builtin.include_tasks: install-cri-list.yml
+  tags: attestation-service
+
+- name: Install attestation service
+  ansible.builtin.include_tasks: install-attestation-service.yml
   tags: attestation-service
 
 - name: Deploy attestation service proxy
