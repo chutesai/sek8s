@@ -9,6 +9,14 @@ class Workload(BaseModel):
     image_digest: str = Field(
         ..., description="The sha256 image digest the pod's chute container ran."
     )
+    chute_id: str = Field(
+        ...,
+        description="The chute of the pod's launch token (its chutes/chute-id label).",
+    )
+    config_id: str = Field(
+        ...,
+        description="The launch config of the pod's launch token (its chutes/config-id label).",
+    )
 
 
 class AttestationResponse(BaseModel):

@@ -10,17 +10,24 @@ from sek8s.models import DeviceInfo
 from sek8s.providers.gpu import sanitize_gpu_id
 from sek8s.providers.nvtrust import NvEvidence
 from sek8s.services.attestation import AttestationServer
+from sek8s.workload.runtime import CallerWorkload
 
 GPU_EVIDENCE = '[{"evidence": "ok"}]'
 SWITCH_EVIDENCE = '[{"evidence": "switch"}]'
 POD_GPUS = ["GPU-9a05b8d3-735d-0957-5901-058b7f743a6b"]
 
 
-def _bound(nonce, digest=None, gpu=GPU_EVIDENCE, switch=SWITCH_EVIDENCE):
-    """sha256(nonce ‖ [digest ‖] sha256(gpu) ‖ sha256(switch)), recomputed independently."""
+def _sha(text):
+    return hashlib.sha256(text.encode()).digest()
+
+
+def _bound(nonce, workload=None, gpu=GPU_EVIDENCE, switch=SWITCH_EVIDENCE):
+    """sha256(nonce ‖ [digest ‖ sha256(chute_id) ‖ sha256(config_id) ‖] sha256(gpu) ‖
+    sha256(switch)), recomputed independently."""
     data = bytes.fromhex(nonce)
-    if digest:
-        data += bytes.fromhex(digest.removeprefix("sha256:"))
+    if workload:
+        data += bytes.fromhex(workload["image_digest"].removeprefix("sha256:"))
+        data += _sha(workload["chute_id"]) + _sha(workload["config_id"])
     data += (
         hashlib.sha256(gpu.encode()).digest() + hashlib.sha256(switch.encode()).digest()
     )
@@ -173,12 +180,17 @@ def test_attest_with_comma_separated_gpu_ids(attestation_client):
 
 POD_IP_HEADER = "X-Chute-Pod-IP"
 POD_DIGEST = "sha256:" + "c" * 64
+POD_WORKLOAD = {
+    "image_digest": POD_DIGEST,
+    "chute_id": "chute-1",
+    "config_id": "cfg-1",
+}
 
 
 @pytest.fixture
 def pod_digest(monkeypatch):
     """Stub the runtime lookup; records the addresses it was asked about."""
-    lookup = AsyncMock(return_value=(POD_DIGEST, POD_GPUS))
+    lookup = AsyncMock(return_value=CallerWorkload(**POD_WORKLOAD, gpus=POD_GPUS))
     monkeypatch.setattr("sek8s.services.attestation.caller_workload", lookup)
     return lookup
 
@@ -195,7 +207,7 @@ def test_attest_without_a_chute_pod_address_binds_the_evidence_but_no_digest(
     pod_digest.assert_not_awaited()
 
 
-def test_attest_for_a_pod_binds_its_image_digest_and_evidence_into_the_quote(
+def test_attest_for_a_pod_binds_its_workload_and_evidence_into_the_quote(
     attestation_client, pod_digest
 ):
     nonce = "a" * 64
@@ -204,9 +216,9 @@ def test_attest_for_a_pod_binds_its_image_digest_and_evidence_into_the_quote(
     )
 
     assert response.status_code == 200
-    assert response.json()["workload"] == {"image_digest": POD_DIGEST}
+    assert response.json()["workload"] == POD_WORKLOAD
     attestation_client.tdx_provider.get_quote.assert_awaited_once_with(
-        _bound(nonce, POD_DIGEST)
+        _bound(nonce, POD_WORKLOAD)
     )
     assert pod_digest.await_args.args[0] == "10.42.0.20"
 
@@ -227,7 +239,21 @@ def test_attest_for_a_pod_covers_exactly_its_own_gpus_whatever_it_asks_for(
     )
 
 
-@pytest.mark.parametrize("route", ["/attest"])
+def test_devices_for_a_pod_describe_exactly_its_own_gpus_whatever_it_asks_for(
+    attestation_client, pod_digest
+):
+    response = attestation_client.get(
+        "/devices",
+        params={"gpu_ids": "GPU-d52bd152-0847-8ba8-ca49-e07ec1f002e6"},
+        headers={POD_IP_HEADER: "10.42.0.20"},
+    )
+
+    assert response.status_code == 200
+    assert attestation_client.gpu_provider.calls == [POD_GPUS]
+    assert pod_digest.await_args.args[0] == "10.42.0.20"
+
+
+@pytest.mark.parametrize("route", ["/attest", "/devices"])
 def test_pod_without_a_chute_workload_gets_no_quote(
     attestation_client, pod_digest, route
 ):
@@ -240,7 +266,7 @@ def test_pod_without_a_chute_workload_gets_no_quote(
     attestation_client.tdx_provider.get_quote.assert_not_awaited()
 
 
-@pytest.mark.parametrize("route", ["/attest"])
+@pytest.mark.parametrize("route", ["/attest", "/devices"])
 def test_unreadable_runtime_gets_a_pod_no_quote(attestation_client, pod_digest, route):
     pod_digest.side_effect = WorkloadRuntimeError("Could not read the runtime")
     response = attestation_client.get(

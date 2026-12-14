@@ -11,6 +11,7 @@ import hashlib
 import pytest
 
 from sek8s.exceptions import NonceError, WorkloadDigestError
+from sek8s.responses import Workload
 from sek8s.workload.digest import bind_nonce, chute_image_digest
 
 DIGEST_A = "sha256:" + "a" * 64
@@ -166,15 +167,24 @@ def _hash(text):
     return hashlib.sha256(text.encode()).digest()
 
 
-def test_bound_nonce_hashes_the_nonce_digest_and_evidence_bytes():
+def _workload(digest=DIGEST_A, chute_id="chute-1", config_id="cfg-1"):
+    return Workload(image_digest=digest, chute_id=chute_id, config_id=config_id)
+
+
+def test_bound_nonce_hashes_the_nonce_workload_and_evidence_bytes():
     expected = hashlib.sha256(
-        bytes.fromhex(NONCE) + bytes.fromhex("a" * 64) + _hash(GPU) + _hash(SWITCH)
+        bytes.fromhex(NONCE)
+        + bytes.fromhex("a" * 64)
+        + _hash("chute-1")
+        + _hash("cfg-1")
+        + _hash(GPU)
+        + _hash(SWITCH)
     ).hexdigest()
 
-    assert bind_nonce(NONCE, DIGEST_A, GPU, SWITCH) == expected
+    assert bind_nonce(NONCE, _workload(), GPU, SWITCH) == expected
 
 
-def test_bound_nonce_without_a_digest_hashes_the_nonce_and_evidence_only():
+def test_bound_nonce_without_a_workload_hashes_the_nonce_and_evidence_only():
     expected = hashlib.sha256(
         bytes.fromhex(NONCE) + _hash(GPU) + _hash(SWITCH)
     ).hexdigest()
@@ -183,20 +193,25 @@ def test_bound_nonce_without_a_digest_hashes_the_nonce_and_evidence_only():
 
 
 def test_bound_nonce_changes_with_every_input():
-    base = bind_nonce(NONCE, DIGEST_A, GPU, SWITCH)
-    assert base != bind_nonce(NONCE, DIGEST_B, GPU, SWITCH)
-    assert base != bind_nonce("22" * 32, DIGEST_A, GPU, SWITCH)
-    assert base != bind_nonce(NONCE, DIGEST_A, GPU + " ", SWITCH)
-    assert base != bind_nonce(NONCE, DIGEST_A, GPU, "[]")
-    # Moving the boundary between the two evidence strings moves the value.
+    base = bind_nonce(NONCE, _workload(), GPU, SWITCH)
+    assert base != bind_nonce(NONCE, _workload(digest=DIGEST_B), GPU, SWITCH)
+    assert base != bind_nonce(NONCE, _workload(chute_id="chute-2"), GPU, SWITCH)
+    assert base != bind_nonce(NONCE, _workload(config_id="cfg-2"), GPU, SWITCH)
+    assert base != bind_nonce("22" * 32, _workload(), GPU, SWITCH)
+    assert base != bind_nonce(NONCE, _workload(), GPU + " ", SWITCH)
+    assert base != bind_nonce(NONCE, _workload(), GPU, "[]")
+    # Moving the boundary between two hashed strings moves the value.
     assert bind_nonce(NONCE, None, "ab", "c") != bind_nonce(NONCE, None, "a", "bc")
-    assert base == bind_nonce(NONCE.upper(), DIGEST_A, GPU, SWITCH)
+    assert bind_nonce(NONCE, _workload(chute_id="ab", config_id="c"), GPU, SWITCH) != (
+        bind_nonce(NONCE, _workload(chute_id="a", config_id="bc"), GPU, SWITCH)
+    )
+    assert base == bind_nonce(NONCE.upper(), _workload(), GPU, SWITCH)
 
 
 @pytest.mark.parametrize("nonce", ["", "abc", "zz" * 32, "11" * 33])
 def test_bound_nonce_needs_a_valid_quote_nonce(nonce):
     with pytest.raises(NonceError):
-        bind_nonce(nonce, DIGEST_A, GPU, SWITCH)
+        bind_nonce(nonce, _workload(), GPU, SWITCH)
 
 
 @pytest.mark.parametrize(
@@ -204,4 +219,4 @@ def test_bound_nonce_needs_a_valid_quote_nonce(nonce):
 )
 def test_bound_nonce_needs_a_sha256_image_digest(digest):
     with pytest.raises(WorkloadDigestError, match="Not a sha256 image digest"):
-        bind_nonce(NONCE, digest, GPU, SWITCH)
+        bind_nonce(NONCE, _workload(digest=digest), GPU, SWITCH)

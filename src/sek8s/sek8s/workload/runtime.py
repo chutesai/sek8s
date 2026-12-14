@@ -7,23 +7,40 @@ carries each pod's IP), the running containers (`crictl ps`), the images
 (`crictl images`) and each running chutes container's device nodes and device cgroup rules
 from its OCI bundle (`container_devices`).
 
-A pod is found by the IP its request arrived from, and must carry the chute workload label.
+A pod is found by the IP its request arrived from, and must carry the chute workload label. Its
+chute and launch config are its sandbox's chutes/chute-id and chutes/config-id labels, which the
+admission policy pins to the pod's launch token when the pod is created and keeps from changing.
 """
 
 import asyncio
 import ipaddress
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from sek8s.exceptions import WorkloadDigestError, WorkloadRuntimeError
 from sek8s.workload.digest import chute_container, chute_image_digest
-from sek8s.workload.gpus import container_gpu_uuids
+from sek8s.workload.gpus import container_gpu_uuids, require_exclusive_gpus
 
 # Well above a full node's worth of pods and containers.
 MAX_STATE_BYTES = 8 * 1024 * 1024
 
 # The label the admission policy requires on every chute workload.
 CHUTE_LABEL = ("chutes/chute", "true")
+
+# The labels the admission policy pins to the chute and config of the pod's launch token.
+CHUTE_ID_LABEL = "chutes/chute-id"
+CONFIG_ID_LABEL = "chutes/config-id"
+
+
+@dataclass(frozen=True)
+class CallerWorkload:
+    """The chute pod a request came from, as the runtime and its admitted labels describe it."""
+
+    image_digest: str
+    chute_id: str
+    config_id: str
+    gpus: list[str]
 
 
 async def read_runtime_state(socket_path: str, timeout: float) -> dict:
@@ -68,8 +85,8 @@ def _address(value: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None
         return None
 
 
-def pod_containers(state: dict, pod_ip: str) -> list[dict]:
-    """The runtime's container entries for the one ready chute pod that holds ``pod_ip``."""
+def pod_containers(state: dict, pod_ip: str) -> tuple[dict, list[dict]]:
+    """The sandbox of the one ready chute pod that holds ``pod_ip``, and its containers."""
     address = _address(pod_ip)
     if address is None:
         raise WorkloadDigestError(f"Not a pod address: {pod_ip!r}")
@@ -87,7 +104,7 @@ def pod_containers(state: dict, pod_ip: str) -> list[dict]:
         key, value = CHUTE_LABEL
         if (sandboxes[0].get("labels") or {}).get(key) != value:
             raise WorkloadDigestError(f"Pod at {address} is not a chute workload")
-        return [
+        return sandboxes[0], [
             container
             for container in state["containers"]["containers"]
             if container["podSandboxId"] == sandboxes[0]["id"]
@@ -96,21 +113,31 @@ def pod_containers(state: dict, pod_ip: str) -> list[dict]:
         raise WorkloadRuntimeError(f"Unexpected container runtime data: {e!r}") from e
 
 
+def _identity_label(sandbox: dict, key: str) -> str:
+    value = (sandbox.get("labels") or {}).get(key)
+    if not isinstance(value, str) or not value:
+        raise WorkloadDigestError(f"Chute pod has no {key} label")
+    return value
+
+
 async def caller_workload(
     pod_ip: str, socket_path: str, timeout: float
-) -> tuple[str, list[str]]:
-    """The image digest and the GPU UUIDs of the chute container of the pod at ``pod_ip``."""
+) -> CallerWorkload:
+    """The chute pod at ``pod_ip``: its image digest, chute, launch config and GPUs. Refused
+    while another running chute container can reach any of its GPUs."""
     state = await read_runtime_state(socket_path, timeout)
-    containers = pod_containers(state, pod_ip)
+    sandbox, containers = pod_containers(state, pod_ip)
+    chute_id = _identity_label(sandbox, CHUTE_ID_LABEL)
+    config_id = _identity_label(sandbox, CONFIG_ID_LABEL)
     try:
         images = state["images"]["images"]
     except (KeyError, TypeError) as e:
         raise WorkloadRuntimeError(f"Unexpected container runtime data: {e!r}") from e
     digest = chute_image_digest(containers, images)
     try:
-        gpu_uuids = container_gpu_uuids(
-            chute_container(containers)["id"], state["container_devices"]
-        )
+        container_id = chute_container(containers)["id"]
+        gpu_uuids = container_gpu_uuids(container_id, state["container_devices"])
+        require_exclusive_gpus(container_id, gpu_uuids, state["container_devices"])
     except (KeyError, TypeError, ValueError, AttributeError, OSError) as e:
         raise WorkloadRuntimeError(f"Unreadable GPU assignment: {e!r}") from e
-    return digest, gpu_uuids
+    return CallerWorkload(digest, chute_id, config_id, gpu_uuids)

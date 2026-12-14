@@ -56,7 +56,7 @@ jwt_request(kind, object, user) := {
 
 jwt_pod(token, cache_path, image, user) := jwt_request(
 	"Pod",
-	{"metadata": {"labels": {"chutes/chute": "true", "chutes/config-id": "cfg-1"}}, "spec": jwt_spec(token, cache_path, image)},
+	{"metadata": {"labels": {"chutes/chute": "true", "chutes/config-id": "cfg-1", "chutes/chute-id": "chute-abc"}}, "spec": jwt_spec(token, cache_path, image)},
 	user,
 )
 
@@ -193,7 +193,7 @@ test_deny_a_token_without_an_image_digest if {
 test_no_cache_mount_needs_only_a_token_for_its_config if {
 	spec := {"containers": [{"name": "chute", "image": "registry.chutes.ai/org/chute:1"}]}
 	pod := {"metadata": {"labels": {"chutes/config-id": "cfg-1"}}, "spec": spec}
-	jwt_denials(jwt_input(jwt_request("Pod", pod, jwt_controller))) == {jwt_label_mismatch}
+	jwt_denials(jwt_input(jwt_request("Pod", pod, jwt_controller))) == {jwt_label_mismatch, jwt_chute_label_mismatch}
 }
 
 # A token-carrying Pod without a cache mount is bound to the token's image as well, so the token
@@ -201,7 +201,7 @@ test_no_cache_mount_needs_only_a_token_for_its_config if {
 jwt_no_cache_pod(image) := jwt_request(
 	"Pod",
 	{
-		"metadata": {"labels": {"chutes/chute": "true", "chutes/config-id": "cfg-1"}},
+		"metadata": {"labels": {"chutes/chute": "true", "chutes/config-id": "cfg-1", "chutes/chute-id": "chute-abc"}},
 		"spec": {"containers": [{
 			"name": "chute",
 			"image": image,
@@ -223,7 +223,7 @@ test_a_pod_without_a_cache_mount_is_bound_to_the_token_image if {
 jwt_exchanged_pod(annotation, cache_path, image) := jwt_request(
 	"Pod",
 	{
-		"metadata": {"labels": {"chutes/config-id": "cfg-1"}, "annotations": {"chutes.ai/launch-token": annotation}},
+		"metadata": {"labels": {"chutes/config-id": "cfg-1", "chutes/chute-id": "chute-abc"}, "annotations": {"chutes.ai/launch-token": annotation}},
 		"spec": object.union(jwt_spec("", cache_path, image), {"containers": [{
 			"name": "chute",
 			"image": image,
@@ -300,4 +300,31 @@ test_deny_a_labelled_pod_without_a_token_that_verifies if {
 
 test_an_exchanged_pod_is_checked_against_its_annotation if {
 	not jwt_label_mismatch in jwt_denials(jwt_input(jwt_exchanged_pod(jwt_valid_abc, "/var/snap/cache/chute-abc", jwt_pinned)))
+}
+
+# --- the chute-id label names the token's chute ---------------------------------------
+
+jwt_chute_label_mismatch := "Chutes namespace: the pod's chute-id label is not the chute of its launch token"
+
+jwt_chute_labelled_pod(token, chute_id) := object.union(
+	jwt_pod(token, "/var/snap/cache/chute-abc", jwt_pinned, jwt_controller),
+	{"object": {"metadata": {"labels": {"chutes/chute": "true", "chutes/config-id": "cfg-1", "chutes/chute-id": chute_id}}}},
+)
+
+test_allow_a_pod_labelled_with_its_tokens_chute if {
+	not jwt_chute_label_mismatch in jwt_denials(jwt_input(jwt_chute_labelled_pod(jwt_valid_abc, "chute-abc")))
+}
+
+test_deny_a_pod_labelled_with_another_chute if {
+	jwt_chute_label_mismatch in jwt_denials(jwt_input(jwt_chute_labelled_pod(jwt_valid_abc, "chute-other")))
+}
+
+test_deny_a_pod_without_a_chute_id_label if {
+	jwt_chute_label_mismatch in jwt_denials(jwt_input(jwt_chute_labelled_pod(jwt_valid_abc, "")))
+}
+
+test_deny_a_chute_labelled_pod_without_a_token_that_verifies if {
+	every token in [jwt_forged_abc, ""] {
+		jwt_chute_label_mismatch in jwt_denials(jwt_input(jwt_chute_labelled_pod(token, "chute-abc")))
+	}
 }

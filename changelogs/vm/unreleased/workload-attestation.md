@@ -18,8 +18,8 @@
   validator user is bound to the miner user's roles, in the Chutes chart and in the proxy
   manifest, without Secret access.
 - Workload attestation. Every `/attest` quote binds the evidence returned with it: the first
-  32 bytes of the report data are `sha256(nonce ‖ [digest ‖] sha256(gpu_evidence) ‖
-  sha256(nvswitch_evidence))` over raw bytes, where `nonce` is the caller's 32-byte value and
+  32 bytes of the report data are `sha256(nonce ‖ [digest ‖ sha256(chute_id) ‖
+  sha256(config_id) ‖] sha256(gpu_evidence) ‖ sha256(nvswitch_evidence))` over raw bytes, where `nonce` is the caller's 32-byte value and
   the hashes are over the exact evidence strings in the response. The evidence is collected
   before the quote; the GPU evidence nonce is still the caller's.
   - For a request the attestation proxy's internal port marks with the pod address it arrived
@@ -27,13 +27,19 @@
     returned as `workload.image_digest`. The digest is the one the pod's image reference is
     pinned to, used only when the container runtime holds it for the image ID the container
     runs. A pod with no running `chute` container gets no quote.
+  - For the same pod, `chute_id` and `config_id` are its `chutes/chute-id` and
+    `chutes/config-id` labels (UTF-8), returned as `workload.chute_id` and
+    `workload.config_id`. A pod missing either label gets no quote.
   - Such a pod's GPU evidence covers exactly the GPUs its `chute` container holds; `gpu_ids`
     is ignored. They are the GPUs the container's device cgroup lets it read or write, from the
     OCI bundle runc created it from (so GPUs given through `NVIDIA_VISIBLE_DEVICES` count as
     well as a device-plugin allocation), mapped to GPU UUIDs through the driver
     (`/proc/driver/nvidia/gpus/*/information`). They must be exactly the container's
     `/dev/nvidiaN` nodes; a container with no GPUs, or whose device cgroup allows every GPU,
-    gets no quote.
+    gets no quote. Nor does a pod while any other running `chutes` container can reach one of
+    its GPUs.
+  - `/devices` for such a pod describes exactly those GPUs, ignoring `gpu_ids`, and is refused
+    in the same cases.
   - Other callers (server registration, validators) have no `digest` and get the GPUs they ask
     for, every GPU by default.
 - `/attest` returns NVSwitch evidence for every switch the guest has as `nvswitch_evidence`
@@ -75,7 +81,7 @@
     `CHUTES_LAUNCH_JWT` as a plain value.
 - The admission policy requires a new Pod's `chutes/config-id` label to be the `sub` of its
   verified launch token, with or without a cache mount, so the log shipper cannot be pointed at
-  another config's pod.
+  another config's pod, and its `chutes/chute-id` label to be the token's `chute_id`.
 - New `chutes-tls-roots` role installs `/etc/chutes/tls/chutes-roots.crt` (measured): the root
   certificates that `cvm.chutes.ai`, `registry.chutes.ai` and `api.chutes.ai` chain to
   (Go Daddy Root Certificate Authority - G2 and GoDaddy TLS Root CA - R1). The file is joined

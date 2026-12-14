@@ -47,6 +47,40 @@ def _cgroup_gpus(rules: list[dict], gpu_uuids: dict[int, str]) -> set[str]:
     return allowed
 
 
+def _held_gpus(record: dict, gpu_uuids: dict[int, str]) -> set[str]:
+    """Every GPU a container record could reach: its GPU nodes and its device cgroup's GPUs,
+    every GPU for a wildcard rule or a node the driver does not know."""
+    try:
+        held = {
+            gpu_uuids[node["minor"]]
+            for node in record.get("devices") or []
+            if node.get("major") == NVIDIA_DEVICE_MAJOR
+            and _GPU_NODE.fullmatch(node.get("path", ""))
+        }
+        return held | _cgroup_gpus(record.get("cgroup") or [], gpu_uuids)
+    except (KeyError, WorkloadDigestError):
+        return set(gpu_uuids.values())
+
+
+def require_exclusive_gpus(
+    container_id: str, gpus: list[str], container_devices: list[dict]
+) -> None:
+    """Refuse when another running chutes container can reach any of these GPUs.
+
+    The runtime gives a container whatever GPUs its environment names, whether or not another
+    container holds them, so two chute pods can share one; neither is attested while they do.
+    """
+    gpu_uuids = gpu_uuids_by_device_number()
+    for record in container_devices:
+        if record.get("id") == container_id:
+            continue
+        shared = set(gpus) & _held_gpus(record, gpu_uuids)
+        if shared:
+            raise WorkloadDigestError(
+                f"GPUs {sorted(shared)} are also held by container {record.get('id')}"
+            )
+
+
 def container_gpu_uuids(container_id: str, container_devices: list[dict]) -> list[str]:
     """The UUIDs of the GPUs the container holds, sorted; refuse none, or records that disagree.
 

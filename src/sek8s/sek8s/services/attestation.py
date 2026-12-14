@@ -65,24 +65,30 @@ class AttestationServer(WebServer):
         return "pong"
 
     async def _caller(
-        self, request: Request, nonce: str, gpu_ids: Optional[list[str]]
+        self, request: Request, gpu_ids: Optional[list[str]]
     ) -> tuple[Optional[Workload], Optional[list[str]]]:
         """The workload a caller stands for and the GPUs its evidence covers.
 
         A request the proxy marked with a chute pod's address is that pod's chute container:
-        its image digest, and exactly the GPUs the runtime gave it. Any other request has no
-        workload and gets the GPUs it asked for (every GPU by default).
+        its image digest, chute, launch config, and exactly the GPUs the runtime gave it, which
+        no other chute container may also hold. Any other request has no workload and gets the
+        GPUs it asked for (every GPU by default).
         """
         pod_ip = request.headers.get(CHUTE_POD_IP_HEADER)
         if pod_ip is None:
             return None, gpu_ids
 
-        digest, pod_gpus = await caller_workload(
+        caller = await caller_workload(
             pod_ip,
             self.config.cri_list_socket,
             self.config.cri_list_timeout_seconds,
         )
-        return Workload(image_digest=digest), pod_gpus
+        workload = Workload(
+            image_digest=caller.image_digest,
+            chute_id=caller.chute_id,
+            config_id=caller.config_id,
+        )
+        return workload, caller.gpus
 
     async def attest(
         self,
@@ -96,9 +102,7 @@ class AttestationServer(WebServer):
     ):
         try:
             validate_quote_nonce(nonce)
-            workload, gpus = await self._caller(
-                request, nonce, _normalize_gpu_ids(gpu_ids)
-            )
+            workload, gpus = await self._caller(request, _normalize_gpu_ids(gpu_ids))
             # Evidence first: the quote binds the exact evidence strings returned with it.
             with NvEvidenceProvider(
                 self.config.nvevidence_timeout_seconds
@@ -106,12 +110,7 @@ class AttestationServer(WebServer):
                 evidence = await nvtrust_provider.get_evidence(
                     self.config.hostname, nonce, gpus
                 )
-            quote_nonce = bind_nonce(
-                nonce,
-                workload.image_digest if workload else None,
-                evidence.gpu,
-                evidence.nvswitch,
-            )
+            quote_nonce = bind_nonce(nonce, workload, evidence.gpu, evidence.nvswitch)
             quote_content = await QuoteProvider.create().get_quote(quote_nonce)
 
             encoded_quote = base64.b64encode(quote_content).decode("utf-8")
@@ -144,17 +143,22 @@ class AttestationServer(WebServer):
 
     async def get_device_info(
         self,
+        request: Request,
         gpu_ids: Optional[list[str]] = Query(
             None,
-            description="List of GPU IDs to use.  If not provided gets all devices.",
+            description="GPU IDs to describe; every GPU when omitted. Ignored for a chute pod, "
+            "which is described its own GPUs.",
         ),
     ) -> list[DeviceInfo]:
         try:
-            gpu_ids = _normalize_gpu_ids(gpu_ids)
+            _, gpu_ids = await self._caller(request, _normalize_gpu_ids(gpu_ids))
             gpu_provider = GpuDeviceProvider()
             device_info = gpu_provider.get_device_info(gpu_ids)
 
             return device_info
+        except WorkloadDigestError as e:
+            logger.warning(f"Rejected device info request from a pod: {e}")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
         except NvmlException as e:
             logger.error(f"Exception getting device info: {e}")
             raise HTTPException(

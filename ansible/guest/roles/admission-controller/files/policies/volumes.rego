@@ -400,7 +400,8 @@ deny contains chutes_launch_plain_msg if {
 }
 
 # The log shipper and the API know a pod's launch by its chutes/config-id label (required by
-# chutes.rego), so it must be the config of the pod's verified launch token.
+# chutes.rego), and the attestation service binds it into the pod's quote, so it must be the
+# config of the pod's verified launch token.
 chutes_launch_config_label_msg := "Chutes namespace: the pod's config-id label is not the config of its launch token"
 
 chutes_launch_config_labelled(pod) if {
@@ -412,6 +413,21 @@ deny contains chutes_launch_config_label_msg if {
 	input.request.kind.kind == "Pod"
 	input.request.namespace == "chutes"
 	not chutes_launch_config_labelled(input.request.object)
+}
+
+# The attestation service binds a chute pod's chutes/chute-id label into its quote, so it must be
+# the chute of the pod's verified launch token.
+chutes_launch_chute_label_msg := "Chutes namespace: the pod's chute-id label is not the chute of its launch token"
+
+chutes_launch_chute_labelled(pod) if {
+	chutes_launch_claims(pod.spec).chute_id == object.get(pod.metadata, ["labels", "chutes/chute-id"], "")
+}
+
+deny contains chutes_launch_chute_label_msg if {
+	input.request.operation == "CREATE"
+	input.request.kind.kind == "Pod"
+	input.request.namespace == "chutes"
+	not chutes_launch_chute_labelled(input.request.object)
 }
 
 # =============================================================================

@@ -16,7 +16,13 @@ Inputs are the pod's entries from `crictl ps -o json` and the entries of
 
 over raw bytes, where nonce is the caller's 32-byte value, digest is the 32 bytes of the
 sha256 registry digest returned next to the quote, and the evidence hashes are over the
-evidence strings returned next to it. A caller that is not a pod gets the same without digest.
+evidence strings returned next to it. A pod caller's quote also binds its chute and launch config:
+
+    sha256(nonce ‖ digest ‖ sha256(chute_id) ‖ sha256(config_id) ‖ sha256(gpu evidence) ‖
+           sha256(switch evidence))
+
+with the ids hashed as UTF-8 text. A caller that is not a pod gets the same without digest and
+ids.
 """
 
 import hashlib
@@ -25,6 +31,7 @@ from typing import Any, Iterable
 
 from sek8s.exceptions import WorkloadDigestError
 from sek8s.nonce import validate_quote_nonce
+from sek8s.responses import Workload
 
 # The admission policy requires a chute pod's workload container to carry this name.
 CHUTE_CONTAINER = "chute"
@@ -87,19 +94,24 @@ def chute_image_digest(containers: Iterable[dict], images: Iterable[dict]) -> st
 
 
 def bind_nonce(
-    nonce: str, image_digest: "str | None", gpu_evidence: str, switch_evidence: str
+    nonce: str, workload: "Workload | None", gpu_evidence: str, switch_evidence: str
 ) -> str:
-    """The value a quote carries: sha256(nonce ‖ [digest ‖] sha256(gpu) ‖ sha256(switch)), hex.
+    """The value a quote carries, hex: sha256(nonce ‖ [digest ‖ sha256(chute_id) ‖
+    sha256(config_id) ‖] sha256(gpu) ‖ sha256(switch)).
 
-    The digest is present for a pod caller only. The evidence hashes are over the exact strings
+    The workload is present for a pod caller only. The evidence hashes are over the exact strings
     returned next to the quote.
     """
     data = bytes.fromhex(validate_quote_nonce(nonce))
-    if image_digest is not None:
-        match = _DIGEST.fullmatch(image_digest)
+    if workload is not None:
+        match = _DIGEST.fullmatch(workload.image_digest)
         if not match:
-            raise WorkloadDigestError(f"Not a sha256 image digest: {image_digest!r}")
+            raise WorkloadDigestError(
+                f"Not a sha256 image digest: {workload.image_digest!r}"
+            )
         data += bytes.fromhex(match.group(1))
+        data += hashlib.sha256(workload.chute_id.encode()).digest()
+        data += hashlib.sha256(workload.config_id.encode()).digest()
     data += hashlib.sha256(gpu_evidence.encode()).digest()
     data += hashlib.sha256(switch_evidence.encode()).digest()
     return hashlib.sha256(data).hexdigest()
