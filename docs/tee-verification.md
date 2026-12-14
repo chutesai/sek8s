@@ -47,7 +47,7 @@ Each entry in `evidence` is one running instance: its quote (`tee_type` says Int
 
 ### 2. Verify it
 
-[`tools/tee-verify/verify_chute.py`](../tools/tee-verify/verify_chute.py) verifies every instance of a chute: the quote's signature, its binding to your nonce, its measurements against the published VM images, the image digest, the GPU evidence and the responder's key. Download it with its requirements, install them in a virtual environment, and run it:
+[`tools/tee-verify/verify_chute.py`](../tools/tee-verify/verify_chute.py) verifies the instances of a chute that the API returns keys for (up to five per run): the quote's signature, its binding to your nonce, its measurements against the published VM images, the image digest, the GPU evidence and the responder's key. Download it with its requirements, install them in a virtual environment, and run it:
 
 ```bash
 mkdir chutes-verify && cd chutes-verify
@@ -61,20 +61,27 @@ export CHUTES_API_KEY=<your-api-key>
 python verify_chute.py --chute-id <chute-id>
 ```
 
-It prints one block per instance and exits non-zero if any check fails:
+It prints one block per instance and a summary:
 
 ```
 Generated nonce: <64 hex characters>
-Found 1 E2E-capable instance(s)
+Found keys for 1 instance(s)
 Received evidence for 1 instance(s)
 
 Verifying instance: <instance-id> (tdx)
   Quote: PASSED
-  Measurements: PASSED (VM image 1.6.0, 8xh200)
+  Measurements: PASSED (VM image 1.6.0, 8xh200, 1 GPU(s))
   Image digest: PASSED (sha256:<64 hex characters>)
   GPU attestation: PASSED (4 NVSwitch(es))
   Key possession (X-Signature): PASSED
+
+Summary:
+  <instance-id>: image-verified
 ```
+
+Each instance it covers ends as `image-verified` (every check passed, including the image), `platform-only` (every check passed on a VM image before 1.6.0, which binds no image), `unavailable` (no evidence returned) or `FAILED`. The script exits 0 only if every covered instance is `image-verified`; pass `--allow-platform-only` to accept `platform-only` too.
+
+The script covers the instances whose keys the API returned: [`GET /e2e/instances/{chute_id}`](#get-e2e-instances) returns at most five, chosen at random. For a chute with more instances, a run verifies a sample of them, and the summary counts the others.
 
 The script is also a template: each step of the [Verification Guide](#verification-guide) names the function in it that makes that check, so you can lift what you need into your own verifier.
 
@@ -94,7 +101,7 @@ The script is also a template: each step of the [Verification Guide](#verificati
 | Debug mode disabled (TDX attributes, SEV-SNP policy) | The guest is running in production mode, not a debug configuration that would let the host inspect its memory.                  |
 | SEV-SNP migration disabled                    | The guest cannot be moved to another host, where the attestation would no longer describe where it runs.                               |
 | Measurements match a published VM image       | The VM is running software Chutes has released, not merely some software on genuine hardware.                                         |
-| GPU evidence count matches the measurement    | Every GPU the VM image expects is present and attested.                                                                                 |
+| GPU evidence count matches the chute          | Every GPU the chute uses is present and attested, and the host class has that many.                                                    |
 | NVIDIA GPU attestation                        | The GPUs are genuine NVIDIA hardware, isolated from the host (the host cannot access GPU memory).                                       |
 | RSA signature over `attested_body`            | The entity that returned the response holds the TLS private key corresponding to the attested certificate (key-possession proof). Present on attestation proxy >= 0.2.0. |
 
@@ -140,7 +147,7 @@ Matching a published measurement proves the VM runs an image Chutes has released
 
 **Image Digest** -- The registry digest (`sha256:...`) of the container image a chute's instances run. On VM image 1.6.0 or later the VM reads it from its container runtime for the instance that requested the quote and binds it into `report_data`, so the quote attests which image is running. Chutes publishes the digest it expects for each chute (see [Chute Image Digests](#chute-image-digests)); it changes when the chute's image is rebuilt or updated. The quote proves which image runs, and the VM code that reads and binds the digest is open source and covered by the published measurements. The digest identifies the image, not the chute: several chutes can run on the same image (an inference engine build, for example), and a chute's code is delivered to the instance when it starts, not built into the image. A matching digest therefore proves the instance runs the published image, not which of the chutes on that image it serves, or which code; that the instance serves the chute you asked about rests on the API returning that chute's instances. Chute images are also not built reproducibly, so a third party cannot rebuild one and arrive at the same digest.
 
-**GPU Evidence** -- Per-GPU NVIDIA attestation evidence proving the GPUs are genuine NVIDIA hardware isolated from the host. Verified via the NVIDIA Remote Attestation SDK. There is one entry per GPU, so the count must match the measurement's `gpu_count`.
+**GPU Evidence** -- Per-GPU NVIDIA attestation evidence proving the GPUs are genuine NVIDIA hardware isolated from the host. Verified via the NVIDIA Remote Attestation SDK. There is one entry per GPU the instance's container holds, so the count must match the chute's `node_selector.gpu_count` (from `GET /chutes/{chute_id}`), which can be no more than the measurement's `gpu_count`, the GPUs the host class passes through.
 
 **E2E Public Key** -- An ML-KEM 768 (post-quantum) public key generated by the instance at startup inside the TEE. Used for end-to-end encryption of requests and responses. Because it is hashed into the quote's `report_data`, a successful attestation proves this key was generated inside the attested TEE environment.
 
@@ -194,6 +201,8 @@ e2e_data = e2e_response.json()
 # Build a map of instance_id -> e2e_pubkey
 pubkeys = {inst["instance_id"]: inst["e2e_pubkey"] for inst in e2e_data["instances"]}
 ```
+
+The response holds at most five instances, chosen at random on each request. Verify the instances it names; an instance missing from one response may simply not have been chosen.
 
 ### Step 3: Request Evidence
 
@@ -376,7 +385,7 @@ AMD's KDS may rate-limit requests (HTTP 429 with `Retry-After`). If you verify a
 
 ### Step 5: Compare the Measurements
 
-In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `match_measurement`.
+In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `match_measurement` and `check_gpu_count`.
 
 A valid signature proves the quote came from genuine hardware; it says nothing about what software is running. For that, the quote's measurements must match one Chutes has published for an image it accepts:
 
@@ -390,16 +399,14 @@ PUBLISHED = {
 }
 
 
-def match_measurement(tee_type: str, observed: dict, gpu_evidence: list) -> dict:
+def match_measurement(tee_type: str, observed: dict) -> dict:
     """The published measurement the quote's values match. ``observed`` maps each field name
     to the verified value: from Step 4a's td_report, or Step 4b's result."""
     url, fields = PUBLISHED[tee_type]
-    for entry in requests.get(url).json():
+    response = requests.get(url)
+    response.raise_for_status()
+    for entry in response.json():
         if all(entry[f].upper() == observed[f].upper() for f in fields):
-            # One evidence entry per GPU: the host class must pass through as many as measured.
-            assert len(gpu_evidence) == entry["gpu_count"], (
-                f"{len(gpu_evidence)} GPUs attested, {entry['gpu_count']} expected"
-            )
             return entry
     raise ValueError("measurements match no published VM image")
 
@@ -414,13 +421,22 @@ entry = match_measurement(
         "rtmr2": td_report["rt_mr2"],
         "rtmr3": td_report["rt_mr3"],
     },
-    json.loads(instance_evidence["gpu_evidence_raw"]),
 )
 # SEV-SNP: the launch digest from Step 4b
-entry = match_measurement(
-    "snp", {"measurement": snp["measurement"]}, json.loads(instance_evidence["gpu_evidence_raw"])
-)
+entry = match_measurement("snp", {"measurement": snp["measurement"]})
 print(f"Running VM image {entry['version']} ({entry['name']})")
+
+# One evidence entry per GPU the instance's container holds: the chute's GPU count, which the
+# host class must have at least as many of
+chute = requests.get(
+    f"https://api.chutes.ai/chutes/{CHUTE_ID}",
+    headers={"Authorization": f"Bearer {API_KEY}"},
+)
+chute.raise_for_status()
+chute_gpus = (chute.json().get("node_selector") or {}).get("gpu_count", 1)
+gpu_count = len(json.loads(instance_evidence["gpu_evidence_raw"]))
+assert gpu_count == chute_gpus, f"{gpu_count} GPUs attested, the chute uses {chute_gpus}"
+assert chute_gpus <= entry["gpu_count"], "the chute uses more GPUs than the host class has"
 ```
 
 Use the verified values from Step 4a or 4b, never values read from the quote before its signature is checked. Each of the matched entry's `fingerprints` joins to `GET /servers/tdx/host_profiles` if you want to regenerate the measurement from the host class's inputs yourself.
@@ -474,7 +490,10 @@ from nv_attestation_sdk.attestation import Attestation, Devices, Environment
 
 
 def nvidia_attest(device, evidence: list, nonce: str) -> bool:
+    # Attestation() is a process-wide singleton whose attest() runs every verifier added so
+    # far: clear them first, or the switch check also runs the GPU verifier.
     client = Attestation()
+    client.clear_verifiers()
     client.add_verifier(device, Environment.REMOTE, "", "")
     client.set_nonce(nonce)
     return client.attest(evidence)
@@ -495,7 +514,7 @@ This verifies that:
 - The GPUs are genuine NVIDIA hardware, isolated from the host.
 - The evidence is bound to the same nonce + public key hash, ensuring consistency with the platform attestation.
 
-Together with the count check in Step 5, this proves every GPU the image expects is present and attested.
+Together with the count check in Step 5, this proves every GPU the chute uses is present and attested.
 
 On VM image 1.6.0 or later, also require the NVSwitch evidence to cover exactly the switches the matched measurement's host class passes through (`nvswitch_count` in the published measurement; 0 for hardware without NVSwitches, where the evidence is `[]`). An entry without `nvswitch_count` cannot be checked and should be refused:
 
@@ -550,9 +569,9 @@ An instance generates its E2E key pair inside the TEE when it starts and keeps i
 What changes over time is which instances a chute runs: Chutes starts and stops them with demand. A verifier that serves traffic should:
 
 - **Keep what it has verified:** each instance ID with the E2E public key that its evidence bound.
-- **Verify only instances it has not seen.** `GET /e2e/instances/{chute_id}` lists a chute's current instances and their keys. Fetch evidence for a new instance ID with `GET /instances/{instance_id}/evidence`, not the whole chute's.
+- **Verify only instances it has not seen.** `GET /e2e/instances/{chute_id}` returns up to five of a chute's instances with their keys, chosen at random on each request. Fetch evidence for a new instance ID with `GET /instances/{instance_id}/evidence`, not the whole chute's.
 - **Encrypt only to a key it verified.** An instance ID that comes back with a different key than the one you verified is not the instance you verified: do not use the key, and verify it again before you do.
-- **Forget instances that are gone.** An instance that leaves the list has stopped.
+- **Do not read a missing instance as stopped.** The instance list is a random sample, so an instance absent from one response may still be running.
 - **Retry `failed_instance_ids` later.** These instances are running but their evidence could not be collected in time. Treat them as unverified until a later request succeeds.
 - **Pass `include_amd=true`.** `excluded_instance_ids` lists AMD SEV-SNP instances a request without it left out; they serve the chute like any other instance.
 - **Fetch the published reference values when you verify a new instance,** rather than pinning a copy. New VM images are published and old ones retired, and SEV-SNP minimums rise as AMD publishes security fixes.
@@ -742,7 +761,7 @@ API key required.
 
 | Field                     | Type    | Description                                                                                               |
 | ------------------------- | ------- | --------------------------------------------------------------------------------------------------------- |
-| `instances`               | array   | E2E-capable instances with their public keys.                                                             |
+| `instances`               | array   | Up to five E2E-capable instances with their public keys, chosen at random on each request.                |
 | `instances[].instance_id` | string  | Instance ID.                                                                                              |
 | `instances[].e2e_pubkey`  | string  | Base64-encoded ML-KEM 768 public key for E2E encryption. This key is generated inside the TEE at startup. |
 | `instances[].nonces`      | array   | Single-use nonces for E2E invocation (not the same as attestation nonces).                                |
@@ -928,7 +947,7 @@ Chutes supports end-to-end client-side encryption where prompts and responses ar
 
 ### How E2E Works
 
-1. **Instance discovery** -- `GET /e2e/instances/{chute_id}` returns E2E-capable instances with their ML-KEM 768 public keys and single-use invocation nonces.
+1. **Instance discovery** -- `GET /e2e/instances/{chute_id}` returns up to five E2E-capable instances, chosen at random, with their ML-KEM 768 public keys and single-use invocation nonces.
 2. **Attestation** -- The caller verifies the instance's TEE evidence (as described above). The E2E public key is cryptographically bound to the attestation via `SHA256(nonce + e2e_pubkey)` in `report_data`, proving the key was generated inside the TEE.
 3. **Client-side encryption** -- The caller encrypts the request using the instance's ML-KEM 768 public key. Only the instance can decrypt it.
 4. **Opaque relay** -- The Chutes API relays the encrypted blob. It only sees ciphertext.

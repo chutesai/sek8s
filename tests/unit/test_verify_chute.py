@@ -9,9 +9,11 @@ import datetime
 import hashlib
 import struct
 import sys
+import types
 from pathlib import Path
 
 import pytest
+import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -104,24 +106,82 @@ PUBLISHED = [
 
 
 def test_a_measurement_matches_the_entry_with_the_same_values_in_any_case():
-    entry = verify_chute.match_measurement(
-        PUBLISHED, {"mrtd": "AA", "rtmr0": "CC"}, [{}] * 8
-    )
+    entry = verify_chute.match_measurement(PUBLISHED, {"mrtd": "AA", "rtmr0": "CC"})
     assert entry["version"] == "1.6.0"
-
-
-def test_a_measurement_with_fewer_gpus_than_the_entry_is_refused():
-    with pytest.raises(ValueError, match="7 GPUs attested, 8 expected"):
-        verify_chute.match_measurement(
-            PUBLISHED, {"mrtd": "aa", "rtmr0": "cc"}, [{}] * 7
-        )
 
 
 def test_an_unpublished_measurement_is_refused():
     with pytest.raises(ValueError, match="match no published VM image"):
-        verify_chute.match_measurement(
-            PUBLISHED, {"mrtd": "aa", "rtmr0": "dd"}, [{}] * 8
-        )
+        verify_chute.match_measurement(PUBLISHED, {"mrtd": "aa", "rtmr0": "dd"})
+
+
+def test_a_one_gpu_chute_on_an_eight_gpu_host_passes_the_count():
+    verify_chute.check_gpu_count([{}], 1, PUBLISHED[1])
+
+
+def test_evidence_for_fewer_gpus_than_the_chute_uses_is_refused():
+    with pytest.raises(ValueError, match="1 GPUs attested, the chute uses 2"):
+        verify_chute.check_gpu_count([{}], 2, PUBLISHED[1])
+
+
+def test_a_chute_with_more_gpus_than_the_host_class_is_refused():
+    with pytest.raises(ValueError, match="uses 9 GPUs, the host class has 8"):
+        verify_chute.check_gpu_count([{}] * 9, 9, PUBLISHED[1])
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "allow_platform_only", "accepted"),
+    [
+        ({"a": "image-verified", "b": "image-verified"}, False, True),
+        ({}, False, False),
+        ({"a": "image-verified", "b": "platform-only"}, False, False),
+        ({"a": "image-verified", "b": "platform-only"}, True, True),
+        ({"a": "image-verified", "b": "unavailable"}, True, False),
+        ({"a": "image-verified", "b": "FAILED"}, True, False),
+    ],
+)
+def test_a_run_passes_only_if_every_covered_instance_is_accepted(
+    outcomes, allow_platform_only, accepted
+):
+    assert verify_chute.all_accepted(outcomes, allow_platform_only) is accepted
+
+
+def test_each_nvidia_check_starts_from_an_empty_verifier_list(monkeypatch):
+    class Attestation:
+        """The SDK's client: one instance per process, attest() runs every verifier added."""
+
+        verifiers: list = []
+
+        def clear_verifiers(self):
+            Attestation.verifiers = []
+
+        def add_verifier(self, device, *args):
+            Attestation.verifiers.append(device)
+
+        def set_nonce(self, nonce):
+            pass
+
+        def attest(self, evidence):
+            return list(Attestation.verifiers)
+
+    sdk = types.ModuleType("nv_attestation_sdk.attestation")
+    sdk.Attestation = Attestation
+    sdk.Devices = types.SimpleNamespace(GPU="gpu", SWITCH="switch")
+    sdk.Environment = types.SimpleNamespace(REMOTE="remote")
+    monkeypatch.setitem(sys.modules, "nv_attestation_sdk", types.ModuleType("x"))
+    monkeypatch.setitem(sys.modules, "nv_attestation_sdk.attestation", sdk)
+
+    assert verify_chute.nvidia_attest("gpu", [], "n") == ["gpu"]
+    assert verify_chute.nvidia_attest("switch", [], "n") == ["switch"]
+
+
+def test_a_refused_digest_list_request_stops_the_run(monkeypatch):
+    response = requests.Response()
+    response.status_code = 429
+    monkeypatch.setattr(verify_chute.requests, "get", lambda *a, **k: response)
+
+    with pytest.raises(requests.HTTPError):
+        verify_chute.PublishedDigests().matches("chute", "sha256:" + "11" * 32)
 
 
 def test_a_tcb_version_unpacks_into_its_firmware_levels():

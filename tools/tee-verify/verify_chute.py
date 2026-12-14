@@ -1,8 +1,12 @@
-"""Verify the TEE attestation of every running instance of a Chutes chute.
+"""Verify the TEE attestation of the running instances of a Chutes chute.
 
 For each instance: the Intel TDX quote or AMD SEV-SNP report and its binding to a fresh nonce,
 the measurements against the published VM images, the image digest, the NVIDIA GPU and NVSwitch
 evidence, and the responder's key. See docs/tee-verification.md for what each check proves.
+
+The API returns E2E keys for at most five instances per request, chosen at random, so a run
+covers those instances only. It exits 0 only if every one of them is image-verified; pass
+--allow-platform-only to also accept instances on a VM image before 1.6.0, which binds no image.
 
     pip install -r requirements.txt
     python verify_chute.py --chute-id <chute-id>   # API key from --api-key or CHUTES_API_KEY
@@ -234,18 +238,27 @@ def verify_quote(tee_type: str, quote_b64: str, product_lines: list) -> dict:
     raise ValueError(f"unknown tee_type {tee_type!r}")
 
 
-def match_measurement(published: list, observed: dict, gpu_evidence: list) -> dict:
-    """The published measurement the verified values match, with the GPU count checked."""
+def match_measurement(published: list, observed: dict) -> dict:
+    """The published measurement the verified values match."""
     for entry in published:
         if all(
             entry[field].upper() == value.upper() for field, value in observed.items()
         ):
-            if len(gpu_evidence) != entry["gpu_count"]:
-                raise ValueError(
-                    f"{len(gpu_evidence)} GPUs attested, {entry['gpu_count']} expected"
-                )
             return entry
     raise ValueError("measurements match no published VM image")
+
+
+def check_gpu_count(gpu_evidence: list, chute_gpus: int, entry: dict) -> None:
+    """An instance's evidence covers the GPUs its container holds: the chute's GPU count, which
+    can be no more than the host class has (the published measurement's gpu_count)."""
+    if len(gpu_evidence) != chute_gpus:
+        raise ValueError(
+            f"{len(gpu_evidence)} GPUs attested, the chute uses {chute_gpus}"
+        )
+    if chute_gpus > entry["gpu_count"]:
+        raise ValueError(
+            f"the chute uses {chute_gpus} GPUs, the host class has {entry['gpu_count']}"
+        )
 
 
 def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]:
@@ -292,9 +305,11 @@ class PublishedDigests:
     def _fetch(self, chute_id: str) -> None:
         public, page = {}, 0
         while True:
-            body = requests.get(
+            response = requests.get(
                 f"{API_BASE}/chutes/image_digests", params={"page": page}
-            ).json()
+            )
+            response.raise_for_status()
+            body = response.json()
             for item in body["items"]:
                 public[item["chute_id"]] = item["image_digest"]
             page += 1
@@ -331,7 +346,10 @@ def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> bool:
     """Verify NVIDIA GPU (``"gpu"``) or NVSwitch (``"switch"``) attestation evidence."""
     from nv_attestation_sdk.attestation import Attestation, Devices, Environment
 
+    # Attestation is a process-wide singleton whose attest() runs every verifier added so far:
+    # start each call from an empty list.
     client = Attestation()
+    client.clear_verifiers()
     client.add_verifier(
         Devices.GPU if device == "gpu" else Devices.SWITCH, Environment.REMOTE, "", ""
     )
@@ -367,6 +385,133 @@ def verify_signature(instance_evidence: dict) -> bool:
     return True
 
 
+# The outcome for each instance a run covers.
+IMAGE_VERIFIED = (
+    "image-verified"  # every check passed, including the bound image digest
+)
+PLATFORM_ONLY = (
+    "platform-only"  # VM image before 1.6.0: every check passed, no image bound
+)
+FAILED = "FAILED"
+UNAVAILABLE = "unavailable"  # no evidence returned for this instance
+
+
+def verify_instance(
+    instance_evidence: dict,
+    nonce: str,
+    e2e_pubkey: str,
+    chute_id: str,
+    chute_gpus: int,
+    published: dict,
+    product_lines: list,
+    digests: PublishedDigests,
+) -> str:
+    """Run every check on one instance's evidence, print each result, and return its outcome."""
+    tee_type = instance_evidence["tee_type"]
+    workload = instance_evidence.get("workload")
+    expected_report_data, expected_gpu_nonce = expected_values(
+        nonce, e2e_pubkey, instance_evidence
+    )
+    passed = True
+
+    # Verify the platform quote, and the binding in its report_data: the nonce and public key,
+    # the image digest and evidence when the entry carries workload, and the certificate
+    try:
+        verified = verify_quote(tee_type, instance_evidence["quote"], product_lines)
+        if verified["report_data"][:64] != expected_report_data:
+            raise ValueError(
+                "report_data mismatch: nonce, E2E public key, image digest or evidence "
+                "does not match attestation"
+            )
+        if verified["report_data"][64:128] != cert_public_key_hash(instance_evidence):
+            raise ValueError(
+                "report_data mismatch: the quote is not bound to this certificate"
+            )
+        print("  Quote: PASSED")
+    except Exception as e:
+        print(f"  Quote: FAILED ({e})")
+        return FAILED
+
+    # Compare the measurements with the published VM images, and the GPU count with the chute's
+    gpu_evidence = json.loads(instance_evidence["gpu_evidence_raw"])
+    try:
+        entry = match_measurement(published[tee_type], verified["measurements"])
+        check_gpu_count(gpu_evidence, chute_gpus, entry)
+        print(
+            f"  Measurements: PASSED (VM image {entry['version']}, {entry['name']}, "
+            f"{len(gpu_evidence)} GPU(s))"
+        )
+    except ValueError as e:
+        print(f"  Measurements: FAILED ({e})")
+        return FAILED
+
+    # Compare the image digest with the published one (VM image 1.6.0 or later)
+    binds_image = vm_version(entry) >= (1, 6, 0)
+    if binds_image and not workload:
+        print(f"  Image digest: FAILED (VM image {entry['version']} without workload)")
+        passed = False
+    elif not binds_image and workload:
+        print(
+            f"  Image digest: FAILED (VM image {entry['version']} does not bind an image)"
+        )
+        passed = False
+    elif not binds_image:
+        print(
+            f"  Image digest: NOT BOUND (VM image {entry['version']} is before 1.6.0)"
+        )
+    elif not digests.matches(chute_id, workload["image_digest"]):
+        print(
+            f"  Image digest: FAILED ({workload['image_digest']} is not the published one)"
+        )
+        passed = False
+    else:
+        print(f"  Image digest: PASSED ({workload['image_digest']})")
+
+    # Verify GPU and NVSwitch evidence, parsed from the strings the quote binds
+    try:
+        switch_evidence = json.loads(
+            instance_evidence.get("nvswitch_evidence_raw") or "[]"
+        )
+        gpu_ok = nvidia_attest("gpu", gpu_evidence, expected_gpu_nonce)
+        switch_ok = not switch_evidence or nvidia_attest(
+            "switch", switch_evidence, expected_gpu_nonce
+        )
+        # VM image 1.6.0 or later: exactly the switches the host class passes through
+        if binds_image:
+            switch_ok = switch_ok and len(switch_evidence) == entry.get(
+                "nvswitch_count"
+            )
+        if gpu_ok and switch_ok:
+            print(f"  GPU attestation: PASSED ({len(switch_evidence)} NVSwitch(es))")
+        else:
+            print(f"  GPU attestation: FAILED (GPU {gpu_ok}, NVSwitch {switch_ok})")
+            passed = False
+    except Exception as e:
+        print(f"  GPU attestation: FAILED ({e})")
+        passed = False
+
+    # Verify key possession via X-Signature (proxy >= 0.2.0)
+    try:
+        if verify_signature(instance_evidence):
+            print("  Key possession (X-Signature): PASSED")
+        else:
+            print("  Key possession (X-Signature): SKIPPED (attestation proxy < 0.2.0)")
+    except ValueError as e:
+        print(f"  Key possession (X-Signature): FAILED ({e})")
+        passed = False
+
+    if not passed:
+        return FAILED
+    return IMAGE_VERIFIED if binds_image else PLATFORM_ONLY
+
+
+def all_accepted(outcomes: dict[str, str], allow_platform_only: bool) -> bool:
+    """Whether the run passes: at least one instance covered, and every one image-verified (or,
+    when allowed, platform-only)."""
+    accepted = {IMAGE_VERIFIED} | ({PLATFORM_ONLY} if allow_platform_only else set())
+    return bool(outcomes) and all(o in accepted for o in outcomes.values())
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Verify TEE attestation for a Chutes chute"
@@ -377,22 +522,26 @@ def main():
         help="Chutes API key (default: the CHUTES_API_KEY environment variable)",
     )
     parser.add_argument("--chute-id", required=True, help="Chute ID to verify")
+    parser.add_argument(
+        "--allow-platform-only",
+        action="store_true",
+        help="accept instances on a VM image before 1.6.0, which binds no image digest",
+    )
     args = parser.parse_args()
 
     api_key = args.api_key
     if not api_key:
         parser.error("an API key is required: pass --api-key or set CHUTES_API_KEY")
     chute_id = args.chute_id
+    auth = {"Authorization": f"Bearer {api_key}"}
 
     # 1. Generate a fresh nonce
     nonce = secrets.token_hex(32)
     print(f"Generated nonce: {nonce}")
 
-    # 2. Get E2E instance public keys, and the published reference values
-    e2e_response = requests.get(
-        f"{API_BASE}/e2e/instances/{chute_id}",
-        headers={"Authorization": f"Bearer {api_key}"},
-    )
+    # 2. Get E2E instance public keys (a random sample of at most five instances), the chute's
+    # GPU count, and the published reference values
+    e2e_response = requests.get(f"{API_BASE}/e2e/instances/{chute_id}", headers=auth)
     if not e2e_response.ok:
         print(
             f"Error fetching E2E instances: {e2e_response.status_code} {e2e_response.text}"
@@ -402,13 +551,20 @@ def main():
         inst["instance_id"]: inst["e2e_pubkey"]
         for inst in e2e_response.json()["instances"]
     }
-    print(f"Found {len(pubkeys)} E2E-capable instance(s)")
+    print(f"Found keys for {len(pubkeys)} instance(s)")
 
-    published = {
-        "tdx": requests.get(f"{API_BASE}/servers/tdx/measurements").json(),
-        "snp": requests.get(f"{API_BASE}/servers/snp/measurements").json(),
-    }
-    product_lines = requests.get(f"{API_BASE}/servers/snp/product_lines").json()
+    chute_response = requests.get(f"{API_BASE}/chutes/{chute_id}", headers=auth)
+    chute_response.raise_for_status()
+    chute_gpus = (chute_response.json().get("node_selector") or {}).get("gpu_count", 1)
+
+    published = {}
+    for tee_type in ("tdx", "snp"):
+        response = requests.get(f"{API_BASE}/servers/{tee_type}/measurements")
+        response.raise_for_status()
+        published[tee_type] = response.json()
+    response = requests.get(f"{API_BASE}/servers/snp/product_lines")
+    response.raise_for_status()
+    product_lines = response.json()
     # The published image digests (instances on VM image 1.6.0 or later bind theirs). One list
     # for every chute: in a verifier that checks many chutes, create this once and share it.
     digests = PublishedDigests(api_key)
@@ -417,7 +573,7 @@ def main():
     evidence_response = requests.get(
         f"{API_BASE}/chutes/{chute_id}/evidence",
         params={"nonce": nonce, "include_amd": "true"},
-        headers={"Authorization": f"Bearer {api_key}"},
+        headers=auth,
     )
     if not evidence_response.ok:
         print(
@@ -425,126 +581,39 @@ def main():
         )
         sys.exit(1)
     chute_evidence = evidence_response.json()
+    evidence = {e["instance_id"]: e for e in chute_evidence["evidence"]}
+    print(f"Received evidence for {len(evidence)} instance(s)")
 
-    print(f"Received evidence for {len(chute_evidence['evidence'])} instance(s)")
-    if chute_evidence["failed_instance_ids"]:
+    # 4. Verify each instance there is a key for
+    outcomes = {}
+    for instance_id, e2e_pubkey in pubkeys.items():
+        instance_evidence = evidence.get(instance_id)
+        if instance_evidence is None:
+            print(f"\nInstance {instance_id}: no evidence returned")
+            outcomes[instance_id] = UNAVAILABLE
+            continue
+        print(f"\nVerifying instance: {instance_id} ({instance_evidence['tee_type']})")
+        outcomes[instance_id] = verify_instance(
+            instance_evidence,
+            nonce,
+            e2e_pubkey,
+            chute_id,
+            chute_gpus,
+            published,
+            product_lines,
+            digests,
+        )
+
+    print("\nSummary:")
+    for instance_id, outcome in outcomes.items():
+        print(f"  {instance_id}: {outcome}")
+    uncovered = len(set(evidence) - set(pubkeys))
+    if uncovered:
         print(
-            f"Warning: evidence retrieval failed for instances: "
-            f"{chute_evidence['failed_instance_ids']}"
+            f"  {uncovered} other instance(s) returned evidence but were not in this run's key "
+            "sample, so were not verified"
         )
-
-    # 4. Verify each instance
-    all_passed = True
-    for instance_evidence in chute_evidence["evidence"]:
-        instance_id = instance_evidence["instance_id"]
-        tee_type = instance_evidence["tee_type"]
-        print(f"\nVerifying instance: {instance_id} ({tee_type})")
-
-        e2e_pubkey = pubkeys.get(instance_id)
-        if not e2e_pubkey:
-            print("  Skipped: no E2E public key found for this instance")
-            all_passed = False
-            continue
-        workload = instance_evidence.get("workload")
-        expected_report_data, expected_gpu_nonce = expected_values(
-            nonce, e2e_pubkey, instance_evidence
-        )
-
-        # Verify the platform quote, and the binding in its report_data: the nonce and public
-        # key, the image digest and evidence when the entry carries workload, and the certificate
-        try:
-            verified = verify_quote(tee_type, instance_evidence["quote"], product_lines)
-            if verified["report_data"][:64] != expected_report_data:
-                raise ValueError(
-                    "report_data mismatch: nonce, E2E public key, image digest or evidence "
-                    "does not match attestation"
-                )
-            if verified["report_data"][64:128] != cert_public_key_hash(
-                instance_evidence
-            ):
-                raise ValueError(
-                    "report_data mismatch: the quote is not bound to this certificate"
-                )
-            print("  Quote: PASSED")
-        except Exception as e:
-            print(f"  Quote: FAILED ({e})")
-            all_passed = False
-            continue
-
-        # Compare the measurements with the published VM images
-        try:
-            entry = match_measurement(
-                published[tee_type],
-                verified["measurements"],
-                json.loads(instance_evidence["gpu_evidence_raw"]),
-            )
-            print(
-                f"  Measurements: PASSED (VM image {entry['version']}, {entry['name']})"
-            )
-        except ValueError as e:
-            print(f"  Measurements: FAILED ({e})")
-            all_passed = False
-            continue
-
-        # Compare the image digest with the published one (VM image 1.6.0 or later)
-        if vm_version(entry) >= (1, 6, 0) and not workload:
-            print(
-                f"  Image digest: FAILED (VM image {entry['version']} without workload)"
-            )
-            all_passed = False
-        elif vm_version(entry) < (1, 6, 0) and workload:
-            print(
-                f"  Image digest: FAILED (VM image {entry['version']} does not bind an image)"
-            )
-            all_passed = False
-        elif workload and not digests.matches(chute_id, workload["image_digest"]):
-            print(
-                f"  Image digest: FAILED ({workload['image_digest']} is not the published one)"
-            )
-            all_passed = False
-        elif workload:
-            print(f"  Image digest: PASSED ({workload['image_digest']})")
-
-        # Verify GPU and NVSwitch evidence, parsed from the strings the quote binds
-        try:
-            gpu_evidence = json.loads(instance_evidence["gpu_evidence_raw"])
-            switch_evidence = json.loads(
-                instance_evidence.get("nvswitch_evidence_raw") or "[]"
-            )
-            gpu_ok = nvidia_attest("gpu", gpu_evidence, expected_gpu_nonce)
-            switch_ok = not switch_evidence or nvidia_attest(
-                "switch", switch_evidence, expected_gpu_nonce
-            )
-            # VM image 1.6.0 or later: exactly the switches the host class passes through
-            if vm_version(entry) >= (1, 6, 0):
-                switch_ok = switch_ok and len(switch_evidence) == entry.get(
-                    "nvswitch_count"
-                )
-            if gpu_ok and switch_ok:
-                print(
-                    f"  GPU attestation: PASSED ({len(switch_evidence)} NVSwitch(es))"
-                )
-            else:
-                print(f"  GPU attestation: FAILED (GPU {gpu_ok}, NVSwitch {switch_ok})")
-                all_passed = False
-        except Exception as e:
-            print(f"  GPU attestation: FAILED ({e})")
-            all_passed = False
-
-        # Verify key possession via X-Signature (proxy >= 0.2.0)
-        try:
-            sig_verified = verify_signature(instance_evidence)
-            if sig_verified:
-                print("  Key possession (X-Signature): PASSED")
-            else:
-                print(
-                    "  Key possession (X-Signature): SKIPPED (attestation proxy < 0.2.0)"
-                )
-        except ValueError as e:
-            print(f"  Key possession (X-Signature): FAILED ({e})")
-            all_passed = False
-
-    sys.exit(0 if all_passed else 1)
+    sys.exit(0 if all_accepted(outcomes, args.allow_platform_only) else 1)
 
 
 if __name__ == "__main__":

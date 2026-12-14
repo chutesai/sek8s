@@ -1,4 +1,4 @@
 cryptography
 dcap-qvl
-nv-attestation-sdk
+nv-attestation-sdk==2.7.3
 requests
