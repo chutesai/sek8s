@@ -7,6 +7,7 @@ report checks made before AMD's key server is asked, and the key-possession sign
 import base64
 import datetime
 import hashlib
+import json
 import struct
 import sys
 import types
@@ -216,7 +217,75 @@ def test_a_refused_digest_list_request_stops_the_run(monkeypatch):
     monkeypatch.setattr(verify_chute.requests, "get", lambda *a, **k: response)
 
     with pytest.raises(requests.HTTPError):
-        verify_chute.PublishedDigests().matches("chute", "sha256:" + "11" * 32)
+        verify_chute.PublishedDigests().matches("chute", "v1", "sha256:" + "11" * 32)
+
+
+OLD = "sha256:" + "aa" * 32
+NEW = "sha256:" + "bb" * 32
+
+
+def _respond(body, status=200):
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(body).encode()
+    return response
+
+
+def _api(monkeypatch, chute=None):
+    """GET /chutes/image_digests with one public chute mid rolling update, and GET /chutes/{id}
+    for a private one."""
+    calls = []
+
+    def get(url, params=None, headers=None):
+        calls.append(url)
+        if url.endswith("/chutes/image_digests"):
+            items = [
+                {
+                    "chute_id": "public",
+                    "name": "owner/public",
+                    "versions": [
+                        {"version": "v1", "image_digest": OLD},
+                        {"version": "v2", "image_digest": NEW},
+                    ],
+                }
+            ]
+            return _respond({"total": 1, "page": 0, "limit": 1000, "items": items})
+        return _respond(chute or {}, 200 if chute else 404)
+
+    monkeypatch.setattr(verify_chute.requests, "get", get)
+    return calls
+
+
+def test_an_instance_still_on_the_previous_version_matches_that_versions_digest(
+    monkeypatch,
+):
+    _api(monkeypatch)
+    digests = verify_chute.PublishedDigests()
+
+    assert digests.matches("public", "v1", OLD)
+    assert digests.matches("public", "v2", NEW)
+
+
+@pytest.mark.parametrize(
+    ("version", "digest"),
+    [("v1", NEW), ("v2", OLD), ("v3", NEW)],
+    ids=["other-versions-digest", "previous-digest-on-new-version", "unlisted-version"],
+)
+def test_a_digest_not_published_for_the_instances_version_does_not_match(
+    monkeypatch, version, digest
+):
+    _api(monkeypatch)
+
+    assert not verify_chute.PublishedDigests().matches("public", version, digest)
+
+
+def test_a_private_chute_matches_its_current_versions_digest(monkeypatch):
+    calls = _api(monkeypatch, chute={"version": "p1", "image": {"digest": NEW}})
+    digests = verify_chute.PublishedDigests(api_key="key")
+
+    assert digests.matches("private", "p1", NEW)
+    assert not digests.matches("private", "p0", NEW)
+    assert calls[-1].endswith("/chutes/private")
 
 
 def test_a_tcb_version_unpacks_into_its_firmware_levels():

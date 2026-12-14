@@ -146,7 +146,7 @@ Matching a published measurement proves the VM runs an image Chutes has released
 
 `n` is the SHA-256 of two strings joined as text: the nonce (64 hex characters) followed by the E2E public key (base64). The second step is over raw bytes: the 32 bytes of `n`, the 32 bytes of the digest (the hex after `sha256:` in `workload.image_digest`), `c` and `k`, the 32-byte SHA-256 of the `workload.chute_id` and `workload.config_id` strings (UTF-8), then `g` and `s`, the 32-byte SHA-256 of the `gpu_evidence_raw` and `nvswitch_evidence_raw` strings exactly as the evidence entry gives them (UTF-8), 192 bytes in all. Hash the strings as given: re-serialising `gpu_evidence` does not reproduce them.
 
-**Image Digest** -- The registry digest (`sha256:...`) of the container image a chute's instances run. On VM image 1.6.0 or later the VM reads it from its container runtime for the instance that requested the quote and binds it into `report_data`, so the quote attests which image is running. Chutes publishes the digest it expects for each chute (see [Chute Image Digests](#chute-image-digests)); it changes when the chute's image is rebuilt or updated. The quote proves which image runs, and the VM code that reads and binds the digest is open source and covered by the published measurements. The digest identifies the image, not the chute: several chutes can run on the same image (an inference engine build, for example), and a chute's code is delivered to the instance when it starts, not built into the image. Which chute the instance serves is bound separately (see Chute and Launch Config). Chute images are also not built reproducibly, so a third party cannot rebuild one and arrive at the same digest.
+**Image Digest** -- The registry digest (`sha256:...`) of the container image a chute's instances run. On VM image 1.6.0 or later the VM reads it from its container runtime for the instance that requested the quote and binds it into `report_data`, so the quote attests which image is running. Chutes publishes the digest it recorded for each version of each chute (see [Chute Image Digests](#chute-image-digests)); a chute gets a new version, and usually a new digest, when its image is rebuilt or updated, and each instance keeps the version it started with. The quote proves which image runs, and the VM code that reads and binds the digest is open source and covered by the published measurements. The digest identifies the image, not the chute: several chutes can run on the same image (an inference engine build, for example), and a chute's code is delivered to the instance when it starts, not built into the image. Which chute the instance serves is bound separately (see Chute and Launch Config). Chute images are also not built reproducibly, so a third party cannot rebuild one and arrive at the same digest.
 
 **Chute and Launch Config** -- On VM image 1.6.0 or later the quote also binds `workload.chute_id` and `workload.config_id`: the chute the pod runs and the launch config it was started with. The VM reads both from the pod's labels, which it admits only when they match the chute and launch config of the pod's API-signed launch token. A matching `chute_id` proves the quote came from a pod of the chute you asked about, not another chute on the same image. A matching `config_id`, compared with the one [`GET /e2e/instances/{chute_id}`](#get-e2e-instances) lists for the instance, proves the quote came from the pod Chutes launched as that instance.
 
@@ -201,7 +201,7 @@ if not e2e_response.ok:
     raise SystemExit(1)
 e2e_data = e2e_response.json()
 
-# instance_id -> the instance's e2e_pubkey and config_id (its launch config)
+# instance_id -> the instance's e2e_pubkey, config_id (its launch config) and version
 instances = {inst["instance_id"]: inst for inst in e2e_data["instances"]}
 ```
 
@@ -450,9 +450,9 @@ Use the verified values from Step 4a or 4b, never values read from the quote bef
 
 ### Step 5b: Verify the Workload
 
-For an instance on VM image 1.6.0 or later, the quote covers the workload the instance runs (Step 4a or 4b checked that). What remains: that an instance on such an image did come with `workload`, that an instance on an earlier image did not, that `chute_id` is the chute you asked about, that `config_id` is the one Step 2 listed for the instance, and that the digest is the one Chutes publishes for the chute.
+For an instance on VM image 1.6.0 or later, the quote covers the workload the instance runs (Step 4a or 4b checked that). What remains: that an instance on such an image did come with `workload`, that an instance on an earlier image did not, that `chute_id` is the chute you asked about, that `config_id` is the one Step 2 listed for the instance, and that the digest is the one Chutes publishes for the instance's version of the chute.
 
-Get the published digests from [`GET /chutes/image_digests`](#chute-image-digests): one request covers every public chute. Fetch it once and reuse it for every chute and instance you verify, not once per instance: the API caches it for a minute and rate limits each client IP, so per-instance requests gain nothing and soon get a 429. Refetch only when a digest does not match, in case the chute's image was just updated. Private chutes are not in the list; for one you can access, the digest is `image.digest` on `GET /chutes/{chute_id}`.
+Get the published digests from [`GET /chutes/image_digests`](#chute-image-digests): one request covers every public chute. Fetch it once and reuse it for every chute and instance you verify, not once per instance: the API caches it for a minute and rate limits each client IP, so per-instance requests gain nothing and soon get a 429. Each chute lists its digest per version: its current version, and every version an instance still runs. Look the digest up by the instance's `version` from Step 2, so an instance still on the previous release passes during a rolling update. Refetch only when a digest does not match, in case the chute's image was just updated. Private chutes are not in the list; for one you can access, `GET /chutes/{chute_id}` gives the current version (`version`) and its digest (`image.digest`), which covers only instances on the current version.
 
 ```python
 def vm_version(entry: dict) -> tuple[int, ...]:
@@ -478,13 +478,15 @@ if workload:
     assert expected_config and workload["config_id"] == expected_config, (
         "the quote is for another launch config than the API lists for this instance"
     )
-    # published: chute ID -> digest, from GET /chutes/image_digests, fetched once per run
-    assert published[chute_id] == workload["image_digest"], (
+    # published: chute ID -> version -> digest, from GET /chutes/image_digests, fetched once
+    # per run; version: the instance's, from GET /e2e/instances in Step 2
+    version = instances[instance_evidence["instance_id"]]["version"]
+    assert published[chute_id].get(version) == workload["image_digest"], (
         "the instance runs an image other than the one published for the chute"
     )
 ```
 
-`check_workload_ids` in [`verify_chute.py`](../tools/tee-verify/verify_chute.py) makes the ID checks, and `PublishedDigests` holds the digest list: it pages through `GET /chutes/image_digests`, falls back to `image.digest` on the chute for a private one, and refetches at most once a minute when a digest does not match.
+`check_workload_ids` in [`verify_chute.py`](../tools/tee-verify/verify_chute.py) makes the ID checks, and `PublishedDigests` holds the digest list by chute and version: it pages through `GET /chutes/image_digests`, falls back to the chute's current `version` and `image.digest` for a private one, and refetches at most once a minute when a digest does not match.
 
 Take the VM image version from the matched measurement, not from the presence of `workload`: the measurement is what the hardware signed, in both directions. An instance can legitimately report the chute's previous digest for a short time after the chute's image is updated, until it is replaced.
 
@@ -597,7 +599,7 @@ Chutes publishes what an attested VM must match, so a verifier needs nothing fro
 
 ### Chute Image Digests
 
-The image digest Chutes expects each public chute's instances to run. No authentication.
+The image digest Chutes recorded for each version of each public chute that is current or still run by an instance. No authentication.
 
 ```
 GET /chutes/image_digests?page=0&limit=1000
@@ -609,20 +611,29 @@ GET /chutes/image_digests?page=0&limit=1000
   "page": 0,
   "limit": 1000,
   "items": [
-    { "chute_id": "<chute-id>", "name": "<chute name>", "image_digest": "sha256:<64 hex characters>" }
+    {
+      "chute_id": "<chute-id>",
+      "name": "<chute name>",
+      "versions": [
+        { "version": "<previous version>", "image_digest": "sha256:<64 hex characters>" },
+        { "version": "<current version>", "image_digest": "sha256:<64 hex characters>" }
+      ]
+    }
   ]
 }
 ```
 
 One request covers every public chute (up to `limit`, at most 5000; page through `total` beyond that). Fetch it once per verification run and look chutes up in your copy: the response is cached for a minute (`Cache-Control: public, max-age=60`) and each client IP is rate limited, so fetching it per chute or per instance returns nothing newer and soon gets a 429.
 
-Private chutes are never listed. For a chute you can access (your own, one shared with you, or a public one), the same digest is on the chute itself as `image.digest`:
+`versions` lists the chute's current version and every version an instance still runs, oldest first. Compare an instance's bound digest with the one listed for its `version` from [`GET /e2e/instances`](#get-e2e-instances).
+
+Private chutes are never listed. For a chute you can access (your own, one shared with you, or a public one), the current version's digest is on the chute itself as `image.digest`, with the version as `version`:
 
 ```
 GET /chutes/{chute_id_or_name}
 ```
 
-A chute's digest changes when its image is rebuilt or its chutes library is updated. Instances still running the previous image report the previous digest until they are replaced.
+A chute gets a new version when its image is rebuilt, its chutes library is updated or its code changes. Instances keep the version they started with, and its digest stays listed until the last of them is replaced.
 
 ### TDX Measurements
 
@@ -764,6 +775,7 @@ Each call returns new single-use nonces, valid for 60 seconds. Use the nonces yo
       "instance_id": "<instance-id>",
       "e2e_pubkey": "<base64-encoded ML-KEM 768 public key>",
       "config_id": "<launch-config-id>",
+      "version": "<chute version>",
       "nonces": ["<nonce-token>", "..."]
     }
   ],
@@ -779,6 +791,7 @@ Each call returns new single-use nonces, valid for 60 seconds. Use the nonces yo
 | `instances[].instance_id` | string  | Instance ID.                                                                                              |
 | `instances[].e2e_pubkey`  | string  | Base64-encoded ML-KEM 768 public key for E2E encryption. This key is generated inside the TEE at startup. |
 | `instances[].config_id`   | string  | The launch config the instance was started with. On VM image 1.6.0 or later the quote binds it ([Step 5b](#step-5b-verify-the-workload)). |
+| `instances[].version`     | string  | The chute version the instance runs. Its image digest is the one [`GET /chutes/image_digests`](#chute-image-digests) lists for this version. |
 | `instances[].nonces`      | array   | Single-use nonces for E2E invocation (not the same as attestation nonces).                                |
 | `nonce_expires_in`        | integer | Seconds until the invocation nonces expire.                                                               |
 | `nonce_expires_at`        | integer | Unix timestamp when the invocation nonces expire.                                                         |

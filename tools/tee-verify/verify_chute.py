@@ -312,14 +312,16 @@ DIGEST_REFRESH_SECONDS = 60
 
 
 class PublishedDigests:
-    """The image digest Chutes publishes for each chute, fetched once and reused for every chute
-    and instance you verify. Refetched only on a mismatch, at most once a minute: a chute whose
-    image was just updated may not be in the copy you hold yet."""
+    """The image digest Chutes publishes for each version of each chute, fetched once and reused
+    for every chute and instance you verify. Refetched only on a mismatch, at most once a minute:
+    a chute whose image was just updated may not be in the copy you hold yet."""
 
     def __init__(self, api_key: str | None = None):
         self.api_key = api_key
-        self.public: dict[str, str] = {}  # GET /chutes/image_digests, by chute ID
-        self.private: dict[str, str] = {}  # private chutes, which that list leaves out
+        # chute ID -> version -> digest: GET /chutes/image_digests
+        self.public: dict[str, dict[str, str]] = {}
+        # private chutes, which that list leaves out
+        self.private: dict[str, dict[str, str]] = {}
         self.fetched_at: float | None = None
 
     def _fetch(self, chute_id: str) -> None:
@@ -331,35 +333,39 @@ class PublishedDigests:
             response.raise_for_status()
             body = response.json()
             for item in body["items"]:
-                public[item["chute_id"]] = item["image_digest"]
+                public[item["chute_id"]] = {
+                    v["version"]: v["image_digest"] for v in item["versions"]
+                }
             page += 1
             if page * body["limit"] >= body["total"]:
                 break
         self.public = public
         if chute_id not in public and self.api_key:
-            # A private chute you can access carries its digest as image.digest on the chute
-            chute = requests.get(
+            # A private chute you can access carries its current version's digest as
+            # image.digest on the chute
+            response = requests.get(
                 f"{API_BASE}/chutes/{chute_id}",
                 headers={"Authorization": f"Bearer {self.api_key}"},
             )
-            digest = (
-                (chute.json().get("image") or {}).get("digest") if chute.ok else None
-            )
-            if digest:
-                self.private[chute_id] = digest
+            chute = response.json() if response.ok else {}
+            digest = (chute.get("image") or {}).get("digest")
+            if digest and chute.get("version"):
+                self.private[chute_id] = {chute["version"]: digest}
         self.fetched_at = time.monotonic()
 
-    def get(self, chute_id: str) -> str | None:
-        return self.public.get(chute_id) or self.private.get(chute_id)
+    def get(self, chute_id: str, version: str) -> str | None:
+        versions = self.public.get(chute_id) or self.private.get(chute_id) or {}
+        return versions.get(version)
 
-    def matches(self, chute_id: str, digest: str) -> bool:
+    def matches(self, chute_id: str, version: str, digest: str) -> bool:
+        """Whether digest is the one published for this version of the chute."""
         stale = (
             self.fetched_at is None
             or time.monotonic() - self.fetched_at >= DIGEST_REFRESH_SECONDS
         )
-        if self.get(chute_id) != digest and stale:
+        if self.get(chute_id, version) != digest and stale:
             self._fetch(chute_id)
-        return self.get(chute_id) == digest
+        return self.get(chute_id, version) == digest
 
 
 def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> bool:
@@ -419,6 +425,7 @@ def verify_instance(
     nonce: str,
     e2e_pubkey: str,
     config_id: str | None,
+    version: str | None,
     chute_id: str,
     chute_gpus: int,
     published: dict,
@@ -480,9 +487,14 @@ def verify_instance(
     else:
         try:
             check_workload_ids(workload, chute_id, config_id)
-            if not digests.matches(chute_id, workload["image_digest"]):
+            if not version:
                 raise ValueError(
-                    f"image {workload['image_digest']} is not the published one"
+                    "GET /e2e/instances returned no version for this instance"
+                )
+            if not digests.matches(chute_id, version, workload["image_digest"]):
+                raise ValueError(
+                    f"image {workload['image_digest']} is not the one published for "
+                    f"version {version}"
                 )
             print(
                 f"  Workload: PASSED (image {workload['image_digest']}, "
@@ -564,8 +576,8 @@ def main():
     nonce = secrets.token_hex(32)
     print(f"Generated nonce: {nonce}")
 
-    # 2. Get E2E instance public keys and launch configs (a random sample of at most five
-    # instances), the chute's GPU count, and the published reference values
+    # 2. Get E2E instance public keys, launch configs and versions (a random sample of at most
+    # five instances), the chute's GPU count, and the published reference values
     e2e_response = requests.get(f"{API_BASE}/e2e/instances/{chute_id}", headers=auth)
     if not e2e_response.ok:
         print(
@@ -587,8 +599,9 @@ def main():
     response = requests.get(f"{API_BASE}/servers/snp/product_lines")
     response.raise_for_status()
     product_lines = response.json()
-    # The published image digests (instances on VM image 1.6.0 or later bind theirs). One list
-    # for every chute: in a verifier that checks many chutes, create this once and share it.
+    # The published image digests, by chute version (instances on VM image 1.6.0 or later bind
+    # theirs). One list for every chute: in a verifier that checks many chutes, create this once
+    # and share it.
     digests = PublishedDigests(api_key)
 
     # 3. Request evidence, including AMD SEV-SNP instances
@@ -620,6 +633,7 @@ def main():
             nonce,
             instance["e2e_pubkey"],
             instance.get("config_id"),
+            instance.get("version"),
             chute_id,
             chute_gpus,
             published,
