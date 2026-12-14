@@ -49,7 +49,8 @@
   attestation service) answers each connection with the container runtime's ready pod
   sandboxes of the `chutes` namespace, running containers and images, and for each running
   `chutes` container its device nodes and device cgroup rules (only those fields of its OCI
-  bundle's `config.json`), from `cri-list-helper`. The helper takes no input and runs as the new
+  bundle's `config.json`), from `cri-list-helper`. A still-running container whose
+  `config.json` cannot be read fails the answer. The helper takes no input and runs as the new
   `cri-list` account (uid 10154) with `CAP_DAC_READ_SEARCH` under the `sek8s.cri-list` AppArmor
   profile;
   the profile and `/etc/cri-list` are measured. At most 8 helpers run at once and the socket has
@@ -82,12 +83,17 @@
 - The admission policy requires a new Pod's `chutes/config-id` label to be the `sub` of its
   verified launch token, with or without a cache mount, so the log shipper cannot be pointed at
   another config's pod, and its `chutes/chute-id` label to be the token's `chute_id`.
+- The admission policy requires a chute workload's init container (cache-init) to set
+  `NVIDIA_VISIBLE_DEVICES=void`, and refuses `CUDA_VISIBLE_DEVICES` and `CHUTES_NVIDIA_DEVICES`
+  on it, so it is given no GPUs. Miners must update chutes-miner, which sets the pod's GPUs there.
 - New `chutes-tls-roots` role installs `/etc/chutes/tls/chutes-roots.crt` (measured): the root
   certificates that `cvm.chutes.ai`, `registry.chutes.ai` and `api.chutes.ai` chain to
   (Go Daddy Root Certificate Authority - G2 and GoDaddy TLS Root CA - R1). The file is joined
   from the role's `files/roots/`, one PEM file per certificate.
 
 ### Changed
+- The NVIDIA container runtime mode is pinned to `jit-cdi` (was `auto`, which resolves to
+  `jit-cdi` on toolkit 1.20.2), so a container's GPUs stay in its OCI spec.
 - `/attest` returns the GPU evidence as `gpu_evidence` (was `nvtrust_evidence`), beside
   `nvswitch_evidence`.
 - Cluster state is created at boot; the image ships none. The image build removes the

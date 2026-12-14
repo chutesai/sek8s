@@ -167,6 +167,26 @@ chute_shape_violation contains sprintf("container '%s' sets %s", [container.name
 	env.name in chute_forbidden_env
 }
 
+# The NVIDIA runtime gives every container of the pod the GPUs its environment names, its image's
+# included. cache-init needs none: it names "void", which also overrides the image.
+chute_init_gpu_env := {"CUDA_VISIBLE_DEVICES", "CHUTES_NVIDIA_DEVICES"}
+
+chute_init_without_gpus(container) if {
+	entries := [env | some env in object.get(container, "env", []); env.name == "NVIDIA_VISIBLE_DEVICES"]
+	entries == [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}]
+}
+
+chute_shape_violation contains sprintf("init container '%s' does not set NVIDIA_VISIBLE_DEVICES to void", [container.name]) if {
+	some container in object.get(chute_workload_spec, "initContainers", [])
+	not chute_init_without_gpus(container)
+}
+
+chute_shape_violation contains sprintf("init container '%s' sets %s", [container.name, env.name]) if {
+	some container in object.get(chute_workload_spec, "initContainers", [])
+	some env in object.get(container, "env", [])
+	env.name in chute_init_gpu_env
+}
+
 chute_shape_violation contains sprintf("container '%s' sets workingDir", [container.name]) if {
 	some container in chutes_workload_all_containers
 	container.workingDir

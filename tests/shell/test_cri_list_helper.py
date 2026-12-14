@@ -24,7 +24,11 @@ case "$1" in
   inspectp) echo '{"status": {"id": "pod-a"}}' ;;
   images) echo '{"images": []}' ;;
   ps)
-    if [ "$2" = "--namespace" ]; then printf '%s\n' $IDS; else echo '{"containers": []}'; fi ;;
+    case "$2" in
+      --namespace) printf '%s\n' $IDS ;;
+      --id) case " $RUNNING " in *" $3 "*) echo "$3" ;; esac ;;
+      *) echo '{"containers": []}' ;;
+    esac ;;
 esac
 """
 
@@ -72,10 +76,14 @@ def helper(shell):
         .replace('JQ_BIN="/usr/bin/jq"', f'JQ_BIN="{shutil.which("jq")}"')
     )
 
-    def run(ids):
+    def run(ids, running=()):
         return shell.run(
             str(script),
-            env={"STATE": str(shell.tmp), "IDS": " ".join(ids)},
+            env={
+                "STATE": str(shell.tmp),
+                "IDS": " ".join(ids),
+                "RUNNING": " ".join(running),
+            },
             require=("sh",),
         )
 
@@ -117,3 +125,14 @@ def test_a_container_id_that_is_not_hex_is_refused(helper):
     assert result.returncode == 1
     assert "unexpected container id" in result.stderr
     assert result.stdout == ""
+
+
+def test_a_running_container_whose_bundle_cannot_be_read_fails_the_run(helper, shell):
+    result = helper([CTR_A, CTR_GONE], running=[CTR_GONE])
+
+    assert result.returncode == 1
+    assert f"unreadable device record for running container {CTR_GONE}" in result.stderr
+    assert result.stdout == ""
+    assert (
+        f"ps --id {CTR_GONE} --state running -q" in (shell.tmp / "calls").read_text()
+    )

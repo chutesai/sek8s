@@ -35,7 +35,7 @@ ci_chute := {
 ci_cache_init := {
 	"name": "cache-init",
 	"image": "parachutes/cache-cleaner:latest",
-	"env": [{"name": "HF_HOME", "value": "/cache"}],
+	"env": [{"name": "HF_HOME", "value": "/cache"}, {"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}],
 	"volumeMounts": [{"name": "raw-cache", "mountPath": "/cache"}],
 	"securityContext": {"runAsUser": 1000, "runAsGroup": 1000, "capabilities": {"drop": ["ALL"]}, "allowPrivilegeEscalation": false},
 }
@@ -206,6 +206,13 @@ ci_shape_cases := [
 	{"spec": ci_with_chute({"env": [{"name": "PATH", "value": "/cache/bin:/usr/bin"}]}), "fragment": "container 'chute' sets PATH"},
 	{"spec": ci_with_chute({"env": [{"name": "HOME", "value": "/cache"}]}), "fragment": "container 'chute' sets HOME"},
 	{"spec": ci_with_cache_init({"env": [{"name": "PATH", "value": "/x"}]}), "fragment": "container 'cache-init' sets PATH"},
+	{"spec": ci_with_cache_init({"env": [{"name": "HF_HOME", "value": "/cache"}]}), "fragment": "init container 'cache-init' does not set NVIDIA_VISIBLE_DEVICES to void"},
+	{"spec": ci_with_cache_init({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "GPU-1"}]}), "fragment": "init container 'cache-init' does not set NVIDIA_VISIBLE_DEVICES to void"},
+	{"spec": ci_with_cache_init({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "all"}]}), "fragment": "init container 'cache-init' does not set NVIDIA_VISIBLE_DEVICES to void"},
+	{"spec": ci_with_cache_init({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}, {"name": "NVIDIA_VISIBLE_DEVICES", "value": "all"}]}), "fragment": "init container 'cache-init' does not set NVIDIA_VISIBLE_DEVICES to void"},
+	{"spec": ci_with_cache_init({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}}]}), "fragment": "init container 'cache-init' does not set NVIDIA_VISIBLE_DEVICES to void"},
+	{"spec": ci_with_cache_init({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}, {"name": "CUDA_VISIBLE_DEVICES", "value": "0"}]}), "fragment": "init container 'cache-init' sets CUDA_VISIBLE_DEVICES"},
+	{"spec": ci_with_cache_init({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}, {"name": "CHUTES_NVIDIA_DEVICES", "value": "GPU-1"}]}), "fragment": "init container 'cache-init' sets CHUTES_NVIDIA_DEVICES"},
 	{"spec": ci_with_chute({"workingDir": "/cache"}), "fragment": "container 'chute' sets workingDir"},
 	{"spec": ci_with_chute({"volumeMounts": [{"name": "tmp", "mountPath": "/usr/local/lib/python3.12/site-packages/chutes"}]}), "fragment": "mounts at /usr/local/lib/python3.12/site-packages/chutes"},
 	{"spec": ci_with_chute({"volumeMounts": [{"name": "cache", "mountPath": "/cache", "subPath": "bin"}]}), "fragment": "container 'chute' mounts with subPath"},

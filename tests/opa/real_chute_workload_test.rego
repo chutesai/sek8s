@@ -47,7 +47,7 @@ rj_spec(chute_image, cache_init_image, token_env, extra_pod, hardened) := object
 				{"name": "CIVITAI_HOME", "value": "/cache/civitai"},
 				{"name": "CACHE_MAX_AGE_DAYS", "value": "7"},
 				{"name": "CACHE_MAX_SIZE_GB", "value": "500"},
-				{"name": "NVIDIA_VISIBLE_DEVICES", "value": "GPU-1"},
+				{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"},
 			],
 			"volumeMounts": [{"name": "raw-cache", "mountPath": "/cache"}],
 			"securityContext": object.union({"runAsUser": 1000, "runAsGroup": 1000}, hardened),

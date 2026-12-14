@@ -12,7 +12,7 @@ env_real_cache_init := [
 	{"name": "CIVITAI_HOME", "value": "/cache/civitai"},
 	{"name": "CACHE_MAX_AGE_DAYS", "value": "7"},
 	{"name": "CACHE_MAX_SIZE_GB", "value": "500"},
-	{"name": "NVIDIA_VISIBLE_DEVICES", "value": "all"},
+	{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"},
 ]
 
 env_pod(spec_extra) := {

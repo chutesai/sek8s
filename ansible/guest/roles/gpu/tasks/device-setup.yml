@@ -252,6 +252,25 @@
             DEBIAN_FRONTEND: noninteractive
             NEEDRESTART_SUSPEND: "y"
 
+        # jit-cdi is what "auto" resolves to on this toolkit version. Pinned because the
+        # attestation service reads a container's GPUs from its OCI spec, which legacy mode
+        # leaves without them.
+        - name: Pin the NVIDIA container runtime mode to jit-cdi
+          ansible.builtin.command:
+            argv:
+              - nvidia-ctk
+              - config
+              - --config-file=/etc/nvidia-container-runtime/config.toml
+              - --in-place
+              - --set
+              - nvidia-container-runtime.mode=jit-cdi
+          changed_when: true
+
+        - name: Verify the NVIDIA container runtime mode is jit-cdi
+          ansible.builtin.command:
+            argv: [grep, -qx, 'mode = "jit-cdi"', /etc/nvidia-container-runtime/config.toml]
+          changed_when: false
+
         - name: Verify DKMS module is built for running kernel
           ansible.builtin.shell:
             cmd: dkms status | grep -q "nvidia.*{{ ansible_kernel }}"

@@ -42,7 +42,8 @@ if ! images="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
 fi
 
 # Only these fields leave the bundle (it also holds the container's environment). A container
-# that exits between ps and the read is left out, and a caller in it is refused.
+# that exits between ps and the read is left out, and a caller in it is refused. One still running
+# whose bundle cannot be read fails the run: its GPUs would otherwise go unseen.
 DEVICE_FILTER='{id: $id,
     devices: [.linux.devices[]? | {path, type, major, minor}],
     cgroup: [.linux.resources.devices[]? | {allow, type, major, minor, access}]}'
@@ -56,8 +57,19 @@ for id in $ids; do
     case "$id" in
         *[!0-9a-f]*) echo "error: unexpected container id" >&2; exit 1 ;;
     esac
-    entry="$("$JQ_BIN" -c --arg id "$id" "$DEVICE_FILTER" \
-        "$BUNDLES/$id/config.json" 2>/dev/null)" || continue
+    if ! entry="$("$JQ_BIN" -c --arg id "$id" "$DEVICE_FILTER" \
+        "$BUNDLES/$id/config.json" 2>/dev/null)"; then
+        if ! running="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+            ps --id "$id" --state running -q 2>/dev/null)"; then
+            echo "error: crictl ps failed" >&2
+            exit 1
+        fi
+        if [ -n "$running" ]; then
+            echo "error: unreadable device record for running container $id" >&2
+            exit 1
+        fi
+        continue
+    fi
     container_devices="${container_devices:+$container_devices,}$entry"
 done
 
