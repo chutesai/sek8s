@@ -4,7 +4,8 @@ The NVIDIA runtime gives a container the GPUs its ``NVIDIA_VISIBLE_DEVICES`` nam
 another container holds them. A new chute Pod is refused while a running chutes container (from
 cri-list) holds any GPU it names, including the container of a Pod deleted with --force, which
 runs until it exits. Nothing is stored: the Job controller retries a refused Pod with backoff (at
-most every 60 s), so it starts once the old container has exited.
+most every 60 s), so it starts once the old container has exited. The chute container must name
+its GPUs itself: the runtime also reads the image's environment, which this check cannot see.
 """
 
 import logging
@@ -27,6 +28,7 @@ _GPU_UUID = re.compile(
 )
 _CONTAINER_FIELDS = ("containers", "initContainers", "ephemeralContainers")
 _POD_NAME_LABEL = "io.kubernetes.pod.name"
+CHUTE_CONTAINER = "chute"
 
 
 class GpuRequestError(ValueError):
@@ -53,6 +55,18 @@ def requested_gpus(pod: dict) -> Set[str]:
                     )
                 gpus |= _gpu_list(container.get("name"), env.get("value") or "")
     return gpus
+
+
+def chute_container_names_gpus(pod: dict) -> bool:
+    """False when the Pod's chute container sets no GPU UUIDs of its own."""
+    for container in (pod.get("spec") or {}).get("containers") or []:
+        if container.get("name") != CHUTE_CONTAINER:
+            continue
+        entries = [e for e in container.get("env") or [] if e.get("name") == GPU_ENV]
+        if len(entries) != 1 or "valueFrom" in entries[0]:
+            return False
+        return bool(_gpu_list(CHUTE_CONTAINER, entries[0].get("value") or ""))
+    return True
 
 
 def _gpu_list(container: Optional[str], value: str) -> Set[str]:
@@ -83,15 +97,28 @@ class GpuExclusivityValidator(ValidatorBase):
         ):
             return ValidationResult.allow()
 
+        pod = request.get("object") or {}
         try:
-            wanted = requested_gpus(request.get("object") or {})
+            wanted = requested_gpus(pod)
+            names_gpus = chute_container_names_gpus(pod)
         except GpuRequestError as e:
             return ValidationResult.deny(f"Chutes namespace: {e}")
+        if not names_gpus:
+            return ValidationResult.deny(
+                f"Chutes namespace: container '{CHUTE_CONTAINER}' must set {GPU_ENV} to the "
+                "GPU UUIDs it uses"
+            )
         if not wanted:
             return ValidationResult.allow()
 
         try:
-            held = await self._held()
+            gpu_uuids = _driver_gpus()
+            unknown = sorted(wanted - set(gpu_uuids.values()))
+            if unknown:
+                return ValidationResult.deny(
+                    f"Chutes namespace: GPUs {', '.join(unknown)} are not on this node"
+                )
+            held = await self._held(gpu_uuids)
         except GpuCheckError as e:
             logger.error("GPU exclusivity check failed: %s", e)
             return ValidationResult.deny(
@@ -111,12 +138,8 @@ class GpuExclusivityValidator(ValidatorBase):
             "to finish shutting down."
         )
 
-    async def _held(self) -> Dict[str, Set[str]]:
+    async def _held(self, gpu_uuids: Dict[int, str]) -> Dict[str, Set[str]]:
         """GPU UUID -> the running chutes containers that hold it."""
-        try:
-            gpu_uuids = gpu_uuids_by_device_number()
-        except (OSError, KeyError, ValueError) as e:
-            raise GpuCheckError(f"unreadable driver GPU list: {e!r}") from e
         try:
             state = await read_runtime_state(
                 self.config.cri_list_socket, self.config.gpu_check_timeout
@@ -137,3 +160,14 @@ class GpuExclusivityValidator(ValidatorBase):
             return held
         except (WorkloadRuntimeError, KeyError, TypeError, AttributeError) as e:
             raise GpuCheckError(f"unreadable container runtime: {e!r}") from e
+
+
+def _driver_gpus() -> Dict[int, str]:
+    """The driver's GPUs, UUIDs lowercased as requested_gpus normalises them."""
+    try:
+        return {
+            minor: "GPU-" + uuid[4:].lower()
+            for minor, uuid in gpu_uuids_by_device_number().items()
+        }
+    except (OSError, KeyError, ValueError) as e:
+        raise GpuCheckError(f"unreadable driver GPU list: {e!r}") from e

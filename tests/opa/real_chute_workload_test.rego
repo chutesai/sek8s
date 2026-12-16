@@ -59,8 +59,8 @@ rj_spec(chute_image, cache_init_image, token_env, extra_pod, hardened) := object
 			"env": array.concat(
 				[
 					{"name": "NCCL_P2P_DISABLE", "value": "1"},
-					{"name": "NVIDIA_VISIBLE_DEVICES", "value": "GPU-1"},
-					{"name": "CHUTES_NVIDIA_DEVICES", "value": "GPU-1"},
+					{"name": "NVIDIA_VISIBLE_DEVICES", "value": "GPU-4485b1a7-1c2d-4e5f-8a9b-0c1d2e3f4a5b"},
+					{"name": "CHUTES_NVIDIA_DEVICES", "value": "GPU-4485b1a7-1c2d-4e5f-8a9b-0c1d2e3f4a5b"},
 					{"name": "CHUTES_PORT_PRIMARY", "value": "30000"},
 					{"name": "CHUTES_PORT_LOGGING", "value": "30001"},
 					{"name": "CHUTES_EXECUTION_CONTEXT", "value": "REMOTE"},

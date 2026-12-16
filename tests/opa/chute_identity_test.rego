@@ -19,11 +19,19 @@ ci_labels := {
 	"chutes/version": "v1",
 }
 
+ci_gpu_a := "GPU-4485b1a7-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+
+ci_gpu_b := "GPU-814d11b4-6a7b-4c8d-9e0f-1a2b3c4d5e6f"
+
 ci_chute := {
 	"name": "chute",
 	"image": ci_image,
 	"command": ["chutes", "run", "app:chute", "--port", "8000"],
-	"env": [{"name": "HF_HOME", "value": "/cache"}, {"name": "CHUTES_EXECUTION_CONTEXT", "value": "REMOTE"}],
+	"env": [
+		{"name": "HF_HOME", "value": "/cache"},
+		{"name": "CHUTES_EXECUTION_CONTEXT", "value": "REMOTE"},
+		{"name": "NVIDIA_VISIBLE_DEVICES", "value": concat(",", [ci_gpu_a, ci_gpu_b])},
+	],
 	"volumeMounts": [
 		{"name": "cache", "mountPath": "/cache"},
 		{"name": "tmp", "mountPath": "/tmp"},
@@ -213,6 +221,14 @@ ci_shape_cases := [
 	{"spec": ci_with_cache_init({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}}]}), "fragment": "init container 'cache-init' does not set NVIDIA_VISIBLE_DEVICES to void"},
 	{"spec": ci_with_cache_init({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}, {"name": "CUDA_VISIBLE_DEVICES", "value": "0"}]}), "fragment": "init container 'cache-init' sets CUDA_VISIBLE_DEVICES"},
 	{"spec": ci_with_cache_init({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}, {"name": "CHUTES_NVIDIA_DEVICES", "value": "GPU-1"}]}), "fragment": "init container 'cache-init' sets CHUTES_NVIDIA_DEVICES"},
+	{"spec": ci_with_chute({"env": [{"name": "HF_HOME", "value": "/cache"}]}), "fragment": "container 'chute' does not set NVIDIA_VISIBLE_DEVICES to a list of GPU UUIDs"},
+	{"spec": ci_with_chute({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "all"}]}), "fragment": "container 'chute' does not set NVIDIA_VISIBLE_DEVICES to a list of GPU UUIDs"},
+	{"spec": ci_with_chute({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}]}), "fragment": "container 'chute' does not set NVIDIA_VISIBLE_DEVICES to a list of GPU UUIDs"},
+	{"spec": ci_with_chute({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "0,1"}]}), "fragment": "container 'chute' does not set NVIDIA_VISIBLE_DEVICES to a list of GPU UUIDs"},
+	{"spec": ci_with_chute({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": ""}]}), "fragment": "container 'chute' does not set NVIDIA_VISIBLE_DEVICES to a list of GPU UUIDs"},
+	{"spec": ci_with_chute({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": concat(",", [ci_gpu_a, "all"])}]}), "fragment": "container 'chute' does not set NVIDIA_VISIBLE_DEVICES to a list of GPU UUIDs"},
+	{"spec": ci_with_chute({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": ci_gpu_a}, {"name": "NVIDIA_VISIBLE_DEVICES", "value": ci_gpu_b}]}), "fragment": "container 'chute' does not set NVIDIA_VISIBLE_DEVICES to a list of GPU UUIDs"},
+	{"spec": ci_with_chute({"env": [{"name": "NVIDIA_VISIBLE_DEVICES", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}}]}), "fragment": "container 'chute' does not set NVIDIA_VISIBLE_DEVICES to a list of GPU UUIDs"},
 	{"spec": ci_with_chute({"workingDir": "/cache"}), "fragment": "container 'chute' sets workingDir"},
 	{"spec": ci_with_chute({"volumeMounts": [{"name": "tmp", "mountPath": "/usr/local/lib/python3.12/site-packages/chutes"}]}), "fragment": "mounts at /usr/local/lib/python3.12/site-packages/chutes"},
 	{"spec": ci_with_chute({"volumeMounts": [{"name": "cache", "mountPath": "/cache", "subPath": "bin"}]}), "fragment": "container 'chute' mounts with subPath"},

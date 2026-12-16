@@ -134,3 +134,15 @@ def test_a_running_container_whose_bundle_cannot_be_read_fails_the_run(helper, s
     assert f"unreadable device record for running container {CTR_GONE}" in result.stderr
     assert result.stdout == ""
     assert f"ps --id {CTR_GONE} --state running -q" in (shell.tmp / "calls").read_text()
+
+
+def test_a_running_container_with_an_empty_bundle_fails_the_run(helper, shell):
+    """jq prints nothing for an empty file; without -e the record would be dropped silently."""
+    (shell.tmp / "bundles" / CTR_GONE).mkdir()
+    (shell.tmp / "bundles" / CTR_GONE / "config.json").write_text("")
+
+    result = helper([CTR_A, CTR_GONE], running=[CTR_GONE])
+
+    assert result.returncode == 1
+    assert f"unreadable device record for running container {CTR_GONE}" in result.stderr
+    assert result.stdout == ""

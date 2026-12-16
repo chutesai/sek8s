@@ -187,6 +187,23 @@ chute_shape_violation contains sprintf("init container '%s' sets %s", [container
 	env.name in chute_init_gpu_env
 }
 
+# The chute container names its GPUs itself, so the admission GPU check sees them; left out, the
+# image's environment could name GPUs the check never sees.
+chute_gpu_list_pattern := `^\s*GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\s*(,\s*GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\s*)*$`
+
+chute_names_its_gpus(container) if {
+	entries := [env | some env in object.get(container, "env", []); env.name == "NVIDIA_VISIBLE_DEVICES"]
+	count(entries) == 1
+	not "valueFrom" in object.keys(entries[0])
+	regex.match(chute_gpu_list_pattern, object.get(entries[0], "value", ""))
+}
+
+chute_shape_violation contains sprintf("container '%s' does not set NVIDIA_VISIBLE_DEVICES to a list of GPU UUIDs", [container.name]) if {
+	some container in chutes_workload_containers
+	container.name == "chute"
+	not chute_names_its_gpus(container)
+}
+
 # A chute's GPUs are the ones NVIDIA_VISIBLE_DEVICES names, which the admission controller checks
 # no other chute holds. A device-plugin allocation would add GPUs outside that check.
 chute_shape_violation contains sprintf("container '%s' requests %s", [container.name, resource]) if {

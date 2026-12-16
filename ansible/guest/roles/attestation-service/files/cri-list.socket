@@ -14,7 +14,7 @@ MaxConnections=8
 # until it is restarted. MaxConnections bounds the helpers running at once. The attestation
 # service connects once per request it serves from a pod; the attestation proxy runs those
 # requests one at a time (EVIDENCE_CONCURRENCY, default 1). The admission controller connects once
-# per chute Pod it admits, one at a time.
+# per chute Pod CREATE it checks; it serves webhook requests concurrently.
 TriggerLimitIntervalSec=0
 
 [Install]

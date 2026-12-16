@@ -90,9 +90,12 @@
 - The admission controller refuses a new chute Pod while a running `chutes` container (from
   cri-list) holds a GPU its `NVIDIA_VISIBLE_DEVICES` names, so a force-deleted Pod's container
   holds its GPUs until it exits. It checks every Pod created in `chutes`, including the Job
-  controller's, and refuses one that names GPUs other than by UUID (`void` and `none` name none)
-  or when the GPUs in use cannot be read. Nothing is stored; the Job controller retries a
-  refused Pod.
+  controller's, and refuses one that names GPUs other than by UUID (`void` and `none` name none),
+  names a GPU the driver does not list, or when the GPUs in use cannot be read. Nothing is
+  stored; the Job controller retries a refused Pod.
+- The admission policy and controller require a chute workload's `chute` container to set
+  `NVIDIA_VISIBLE_DEVICES` exactly once, to a literal list of GPU UUIDs, so its GPUs cannot come
+  from the image's environment instead.
 - The admission policy refuses a chute workload container that requests an `nvidia.com/`
   resource, which would add GPUs outside that check.
 - New `chutes-tls-roots` role installs `/etc/chutes/tls/chutes-roots.crt` (measured): the root

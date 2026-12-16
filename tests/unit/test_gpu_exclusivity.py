@@ -172,12 +172,78 @@ async def test_only_chute_pod_creation_is_checked(
     runtime.read.assert_not_awaited()
 
 
+@pytest.mark.parametrize("value", ["void", "none", ""])
 @pytest.mark.asyncio
-async def test_a_pod_naming_no_gpus_is_admitted_without_a_check(runtime, validator):
-    runtime.records = [_record(OLD, [3, 4, 5])]
+async def test_a_chute_container_naming_no_gpus_is_refused(runtime, validator, value):
+    """The runtime would take its GPUs from the image's environment, which the check cannot see."""
+    result = await _decide(validator, _pod(value))
 
-    assert (await _decide(validator, _pod("void"))).allowed
+    assert not result.allowed
+    assert "must set NVIDIA_VISIBLE_DEVICES" in result.messages[0]
     runtime.read.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        [],
+        [
+            {"name": "NVIDIA_VISIBLE_DEVICES", "value": GPU_A},
+            {"name": "NVIDIA_VISIBLE_DEVICES", "value": GPU_B},
+        ],
+    ],
+    ids=["unset", "set twice"],
+)
+@pytest.mark.asyncio
+async def test_a_chute_container_without_one_gpu_list_is_refused(
+    runtime, validator, env
+):
+    pod = _pod(GPU_A)
+    pod["spec"]["containers"][0]["env"] = env
+
+    assert not (await _decide(validator, pod)).allowed
+    runtime.read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_pod_without_a_chute_container_naming_no_gpus_is_admitted(
+    runtime, validator
+):
+    pod = _pod("void")
+    pod["spec"]["containers"][0]["name"] = "other"
+
+    assert (await _decide(validator, pod)).allowed
+    runtime.read.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "driver", [{}, {4: GPU_B}], ids=["empty driver list", "gpu not listed"]
+)
+@pytest.mark.asyncio
+async def test_a_gpu_the_driver_does_not_list_is_refused(
+    runtime, validator, monkeypatch, driver
+):
+    """An empty or partial driver list would otherwise find no holder and admit the pod."""
+    monkeypatch.setattr(
+        gpu_exclusivity, "gpu_uuids_by_device_number", lambda: dict(driver)
+    )
+
+    result = await _decide(validator, _pod(f"{GPU_A},{GPU_B}"))
+
+    assert not result.allowed
+    assert GPU_A in result.messages[0] and "are not on this node" in result.messages[0]
+    runtime.read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_driver_uuids_are_compared_case_insensitively(
+    runtime, validator, monkeypatch
+):
+    monkeypatch.setattr(
+        gpu_exclusivity, "gpu_uuids_by_device_number", lambda: {3: GPU_A.upper()}
+    )
+
+    assert (await _decide(validator, _pod(GPU_A))).allowed
 
 
 # --- what holds a GPU -----------------------------------------------------------------------

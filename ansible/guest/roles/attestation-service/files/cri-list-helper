@@ -57,7 +57,7 @@ for id in $ids; do
     case "$id" in
         *[!0-9a-f]*) echo "error: unexpected container id" >&2; exit 1 ;;
     esac
-    if ! entry="$("$JQ_BIN" -c --arg id "$id" "$DEVICE_FILTER" \
+    if ! entry="$("$JQ_BIN" -e -c --arg id "$id" "$DEVICE_FILTER" \
         "$BUNDLES/$id/config.json" 2>/dev/null)"; then
         if ! running="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
             ps --id "$id" --state running -q 2>/dev/null)"; then
