@@ -30,8 +30,9 @@ CLUSTER_DOMAIN = "svc.cluster.local"
 SOCKET_PATH = "/var/run/attestation/attestation.sock"
 MAX_CONSECUTIVE_FAILURES = 5
 
-# Host-service routes that fork chutes-nvevidence; everything else on the socket is cheap.
-EVIDENCE_PATHS = frozenset({"attest"})
+# Host-service routes that run chutes-nvevidence or, for a pod caller, cri-list; everything else
+# on the socket is cheap.
+EVIDENCE_PATHS = frozenset({"attest", "devices"})
 # Host-service routes the proxy refuses on every guest, including older images that still serve
 # them.
 REFUSED_PATHS = frozenset({"nvtrust/evidence"})

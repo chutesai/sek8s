@@ -13,8 +13,9 @@
 - The internal port takes the calling pod's address from the connection only; uvicorn no longer
   trusts `X-Forwarded-For` (sek8s-common servers run with `proxy_headers=False`).
 - Upstream URLs are the fixed base followed by one normalised absolute path; a route path with
-  an empty, `.` or `..` segment answers 404. Requests for `attest` wait for an evidence slot
-  whichever route reached them.
+  an empty, `.` or `..` segment answers 404. Requests for `attest` and `devices` wait for an
+  evidence slot whichever route reached them; `devices` reads the container runtime for a pod
+  caller.
 
 ### Removed
 - `/server/nvtrust/evidence` on both ports: the proxy answers 404 without forwarding the request,

@@ -23,7 +23,7 @@ from attestation_proxy.service import (
 )
 from fastapi import FastAPI, HTTPException, Response
 
-EVIDENCE_ROUTES = ["/server/attest"]
+EVIDENCE_ROUTES = ["/server/attest", "/server/devices"]
 
 
 @pytest.fixture
@@ -81,6 +81,7 @@ def _external(shared):
     srv.app = FastAPI()
     srv._setup_routes()
     for handler in (
+        srv.proxy_devices_authenticated,
         srv.proxy_evidence_authenticated,
         srv.proxy_to_host_service_authenticated,
         srv.proxy_to_service_authenticated,
@@ -319,7 +320,10 @@ def test_upstream_path_refuses_empty_dot_and_dotdot_segments(path):
 
 
 @pytest.mark.asyncio
-async def test_an_evidence_path_takes_a_slot_whichever_handler_reached_it(upstream):
+@pytest.mark.parametrize("path", ["attest", "devices"])
+async def test_an_evidence_path_takes_a_slot_whichever_handler_reached_it(
+    upstream, path
+):
     """The catch-all handler, not only the dedicated evidence routes, waits for a slot."""
     shared = _shared(1, 0.01)
     await shared.evidence_semaphore.acquire()
@@ -328,7 +332,7 @@ async def test_an_evidence_path_takes_a_slot_whichever_handler_reached_it(upstre
 
     request = type("R", (), {})()
     with pytest.raises(HTTPException) as exc:
-        await srv.proxy_to_host_service("attest", request)
+        await srv.proxy_to_host_service(path, request)
 
     assert exc.value.status_code == 503
     assert upstream["paths"] == []
