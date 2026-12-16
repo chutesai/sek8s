@@ -27,7 +27,7 @@
   vars:
     admission_webhook_config:
       webhook_name: admission-controller-webhook
-      port: "{{ admission_port | default(8443) }}"
+      port: "{{ admission_port }}"
       localhost: true
 
 - name: Protect validating webhook manifest from modifications
@@ -48,7 +48,7 @@
   vars:
     mutation_webhook_config:
       webhook_name: admission-controller-mutating-webhook
-      port: "{{ admission_port | default(8443) }}"
+      port: "{{ admission_port }}"
       localhost: true
 
 - name: Protect mutating webhook manifest from modifications

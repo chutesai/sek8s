@@ -260,6 +260,14 @@
 - NVIDIA Container Toolkit pinned at 1.20.2 (`nvidia_container_toolkit_version`;
   `nvidia-container-toolkit`, `nvidia-container-toolkit-base`, `libnvidia-container-tools`,
   `libnvidia-container1`).
+- Every package taken from NVIDIA's CUDA repository is pinned to an exact version
+  (`roles/gpu/files/nvidia-repo-pins`, including `dkms`, the CUDA toolkit packages,
+  `libxnvctrl0`, `libnvshmem3` and `libnvidia-egl-*`), and the build fails if any installed
+  package from that repository is at another version or unpinned. `libtdx-attest` is pinned
+  (`libtdx_attest_version`). The build requires ansible-core 2.20.1 (`ansible_core_version`) and
+  the collection versions in `ansible_collection_versions` (`ansible/guest/requirements.yml`), and
+  builds sr25519 with `cargo --locked`. `admission_port` is defined once, in group_vars, and the
+  webhook manifests' `config.hash` treats the port as a number whatever the Ansible version.
 - RTMR3 also measures `/etc/group`, `/etc/gshadow`, `/etc/ld.so.cache`, `/etc/ld.so.conf`,
   `/etc/ld.so.conf.d`, `/etc/ld.so.preload`, `/etc/python3`, `/etc/python3.12`,
   `/etc/udev/rules.d`, `/etc/tmpfiles.d` and `/usr/libexec`.

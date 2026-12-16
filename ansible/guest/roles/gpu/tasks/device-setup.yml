@@ -118,6 +118,14 @@
           Pin-Priority: 1001
         mode: "0644"
 
+    - name: Pin every other package taken from the CUDA repository
+      ansible.builtin.copy:
+        src: nvidia-repo-pins
+        dest: /etc/apt/preferences.d/nvidia-repo-pins
+        owner: root
+        group: root
+        mode: "0644"
+
     - name: GPU Setup Tasks
       when:
         - manage_nvidia_drivers | default(true) | bool
@@ -570,3 +578,12 @@
         name: nvidia-tee
         enabled: true
         state: stopped
+
+# Last, so a package any task above pulled in from the CUDA repository is covered.
+- name: Check every package from the CUDA repository is at its pinned version
+  ansible.builtin.script:
+    cmd: >-
+      check-nvidia-repo-pins.sh /etc/apt/preferences.d/nvidia-repo-pins
+      {{ nvidia_pkg_version }} {{ nvidia_container_toolkit_version }} {{ nvlsm_version }}
+    executable: /bin/bash
+  changed_when: false

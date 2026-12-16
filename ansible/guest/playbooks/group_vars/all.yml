@@ -51,6 +51,21 @@ nvidia_container_toolkit_version: "1.20.2-1"
 # NVIDIA's "latest" entry can transiently 404 — its Packages index lists a version
 # before the matching .deb is uploaded. Bump to the newest version whose .deb resolves.
 nvlsm_version: "2025.10.12-1"
+# The admission controller's port: its service and the API server's webhook configs. Here rather
+# than in a role's defaults so every play that renders it sees the same value.
+admission_port: 8443
+# The ansible-core every image build runs on. Templating differs between versions (a templated
+# value can render as a string or an int), which changes files in the image, so the build refuses
+# any other. Ubuntu 26.04's ansible package provides it.
+ansible_core_version: "2.20.1"
+# The collections the build uses, at the versions Ubuntu 26.04's ansible package bundles
+# (ansible/guest/requirements.yml installs them elsewhere). Checked at the start of the build.
+ansible_collection_versions:
+  community.general: "12.1.0"
+  ansible.posix: "2.1.0"
+  kubernetes.core: "6.2.0"
+# Intel's SGX repository has no snapshots; libtdx-attest lands in RTMR3-measured /usr/lib.
+libtdx_attest_version: "1.28.100.1-noble1"
 # Flag to skip the cuda install entirely, if the provider already has cuda 12.x+ installed (note some chutes will not work unless 12.6+)
 skip_cuda: false
 

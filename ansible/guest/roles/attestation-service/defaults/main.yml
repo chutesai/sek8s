@@ -4,10 +4,6 @@
 # packages are verified against.
 intel_sgx_key_sha256: "92f96f84281031d889deb81060c44325f0481aee621ae47a15ae1df4431b4a23"
 
-# Attestation Service settings
-admission_bind_address: "0.0.0.0"
-admission_port: 8080
-
 # Sek8s image configuration
 # Override via inventory to use dev/test images (e.g., sek8s_image_tag: "dev-latest")
 sek8s_image_tag: "latest"

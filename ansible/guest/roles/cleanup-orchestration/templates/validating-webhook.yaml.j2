@@ -8,12 +8,12 @@ metadata:
   namespace: kube-system
   annotations:
     # Include hash for attestation verification
-    config.hash: "{{ (admission_webhook_config | to_json | hash('sha256'))[:16] }}"
+    config.hash: "{{ (admission_webhook_config | combine({'port': admission_webhook_config.port | int}) | to_json | hash('sha256'))[:16] }}"
 webhooks:
   - name: validate.admission.local
     clientConfig:
       # Use localhost for local validator
-      url: https://127.0.0.1:{{ admission_port | default(8443) }}/validate
+      url: https://127.0.0.1:{{ admission_port }}/validate
       # Deterministic placeholder baked into the measured root image; the real
       # base64(ca.crt) is injected into the storage copy at boot by
       # generate-admission-cert, after rootfs-verify passes. Do not template a

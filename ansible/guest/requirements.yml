@@ -1,0 +1,9 @@
+---
+# The versions ansible_collection_versions (playbooks/group_vars/all.yml) requires.
+collections:
+  - name: community.general
+    version: "12.1.0"
+  - name: ansible.posix
+    version: "2.1.0"
+  - name: kubernetes.core
+    version: "6.2.0"

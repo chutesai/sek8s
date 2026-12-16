@@ -5,6 +5,22 @@
   tags:
     - always
   tasks:
+    - name: Require the pinned ansible-core
+      ansible.builtin.assert:
+        that:
+          - ansible_version.full == ansible_core_version
+        msg: "The image build needs ansible-core {{ ansible_core_version }}, not {{ ansible_version.full }}"
+
+    - name: Require the pinned Ansible collections
+      ansible.builtin.assert:
+        that:
+          - lookup('community.general.collection_version', item.key) == item.value
+        msg: >-
+          The image build needs {{ item.key }} {{ item.value }}, not
+          {{ lookup('community.general.collection_version', item.key) }}
+          (ansible-galaxy collection install -r requirements.yml)
+      loop: "{{ ansible_collection_versions | dict2items }}"
+
     # The sr25519 role resolves rustup from the PLAYBOOK PROCESS's $HOME (sr25519/tasks/main.yml:18),
     # not the target user's. `sudo -E` keeps the invoking user's HOME while running as root, so rustup
     # is searched for in the wrong home and the build dies -- but only once sr25519 runs, ~30 minutes
