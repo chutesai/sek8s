@@ -236,7 +236,8 @@ def _api(monkeypatch, chute=None):
     for a private one."""
     calls = []
 
-    def get(url, params=None, headers=None):
+    def get(url, params=None, headers=None, timeout=None):
+        assert timeout == verify_chute.TIMEOUT
         calls.append(url)
         if url.endswith("/chutes/image_digests"):
             items = [
@@ -308,7 +309,7 @@ PRODUCT_LINES = [
 
 def _snp_report(**fields) -> bytearray:
     """A report that passes every check made before AMD's key server is asked."""
-    values = {"version": 5, "policy": 1 << 17, "vmpl": 0, "sig_algo": 1, "flags": 0}
+    values = {"version": 5, "policy": 0x30000, "vmpl": 0, "sig_algo": 1, "flags": 0}
     values |= fields
     report = bytearray(1184)
     struct.pack_into("<I", report, 0x000, values["version"])
@@ -341,9 +342,10 @@ def test_an_snp_report_that_passes_the_local_checks_goes_on_to_amd():
         ({"version": 2}, "unsupported report version"),
         ({"sig_algo": 2}, "not ECDSA P-384"),
         ({"vmpl": 1}, "not produced at VMPL 0"),
-        ({"policy": (1 << 17) | (1 << 19)}, "allows hypervisor debugging"),
-        ({"policy": (1 << 17) | (1 << 18)}, "allows migration"),
-        ({"policy": 0}, "reserved bit 17 is clear"),
+        ({"policy": 0x30000 | (1 << 19)}, "guest policy 0xb0000 is not 0x30000"),
+        ({"policy": 0x30000 | (1 << 18)}, "guest policy 0x70000 is not 0x30000"),
+        ({"policy": 0x30000 | (1 << 21)}, "guest policy 0x230000 is not 0x30000"),
+        ({"policy": 1 << 17}, "guest policy 0x20000 is not 0x30000"),
         ({"flags": 1 << 2}, "not signed by a VCEK"),
         ({"cpuid": (25, 17, 9)}, "not an accepted SEV-SNP variant"),
     ],
@@ -355,10 +357,16 @@ def test_an_snp_report_is_refused_before_amd_is_asked(fields, reason):
         )
 
 
-def _signed_entry(tls_identity, body: bytes, signed: bytes) -> dict:
+def _body(quote="cTE=", nonce=NONCE) -> bytes:
+    """The chute's evidence response, as the proxy signs it."""
+    return json.dumps({"evidence": {"quote": quote}, "nonce": nonce}).encode()
+
+
+def _signed_entry(tls_identity, body: bytes, signed: bytes, quote="cTE=") -> dict:
     key, cert = tls_identity
     signature = key.sign(signed, padding.PKCS1v15(), hashes.SHA256())
     return {
+        "quote": quote,
         "certificate": base64.b64encode(cert.public_bytes(Encoding.DER)).decode(),
         "signature": base64.b64encode(signature).decode(),
         "attested_body": base64.b64encode(body).decode(),
@@ -366,15 +374,90 @@ def _signed_entry(tls_identity, body: bytes, signed: bytes) -> dict:
 
 
 def test_a_body_signed_by_the_attested_key_proves_possession(tls_identity):
-    entry = _signed_entry(tls_identity, b'{"quote": "x"}', b'{"quote": "x"}')
-    assert verify_chute.verify_signature(entry) is True
+    entry = _signed_entry(tls_identity, _body(), _body())
+    assert verify_chute.verify_signature(entry, NONCE) is True
 
 
 def test_a_body_the_attested_key_did_not_sign_is_refused(tls_identity):
-    entry = _signed_entry(tls_identity, b'{"quote": "y"}', b'{"quote": "x"}')
+    entry = _signed_entry(tls_identity, _body("cTI="), _body())
     with pytest.raises(ValueError, match="not signed by the attested TLS private key"):
-        verify_chute.verify_signature(entry)
+        verify_chute.verify_signature(entry, NONCE)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (_body(quote="cTI="), "different quote"),
+        (_body(nonce="cd" * 32), "different nonce"),
+        (b'{"quote": "cTE="}', "not an evidence response"),
+        (b"not json", "not an evidence response"),
+    ],
+    ids=["other-quote", "other-nonce", "other-shape", "not-json"],
+)
+def test_a_signed_body_not_carrying_the_verified_quote_and_nonce_is_refused(
+    tls_identity, body, reason
+):
+    """A valid signature over another response proves nothing about this quote."""
+    entry = _signed_entry(tls_identity, body, body)
+    with pytest.raises(ValueError, match=reason):
+        verify_chute.verify_signature(entry, NONCE)
 
 
 def test_without_signature_fields_possession_is_not_checked():
-    assert verify_chute.verify_signature({"certificate": ""}) is False
+    assert verify_chute.verify_signature({"certificate": ""}, NONCE) is False
+
+
+# --- SEV-SNP requirements ---------------------------------------------------------------------
+
+LINE = {"platform_info_bits": [], "mitigation_vector_bits": []}
+VARIANT = {"min_tcb": {"bootloader": 9, "tee": 0, "snp": 23, "microcode": 72}}
+GOOD_TCB = bytes([9, 0, 0, 0, 0, 0, 23, 72])
+OLD_TCB = bytes([9, 0, 0, 0, 0, 0, 23, 71])
+
+
+def _report_with_tcbs(**tcbs) -> bytes:
+    report = _snp_report()
+    for name, offset in verify_chute.TCB_OFFSETS.items():
+        struct.pack_into("8s", report, offset, tcbs.get(name, GOOD_TCB))
+    return bytes(report)
+
+
+def test_a_report_whose_every_tcb_meets_the_minimum_passes():
+    verify_chute.check_snp_requirements(_report_with_tcbs(), LINE, VARIANT)
+
+
+@pytest.mark.parametrize("name", ["reported", "committed", "launch"])
+def test_any_tcb_below_the_minimum_is_refused(name):
+    """Microcode loaded after launch raises the reported TCB alone."""
+    with pytest.raises(AssertionError, match=f"{name} TCB"):
+        verify_chute.check_snp_requirements(
+            _report_with_tcbs(**{name: OLD_TCB}), LINE, VARIANT
+        )
+
+
+# --- GPU models -------------------------------------------------------------------------------
+
+GH100, GB110 = (0x180, 0x00), (0x1A0, 0x03)
+
+
+def test_gpus_of_the_host_class_model_pass():
+    verify_chute.check_gpu_models([GH100, GH100], {"expected_gpus": ["h200"]})
+
+
+def test_a_gpu_of_another_model_is_refused():
+    with pytest.raises(ValueError, match="are not h200"):
+        verify_chute.check_gpu_models([GH100, GB110], {"expected_gpus": ["h200"]})
+
+
+def test_a_host_class_naming_an_unknown_model_is_refused():
+    with pytest.raises(ValueError, match="unknown GPU model"):
+        verify_chute.check_gpu_models([GH100], {"expected_gpus": ["h100"]})
+
+
+def test_a_digest_list_page_limit_below_one_stops_the_run(monkeypatch):
+    """The page count would never reach the total."""
+    response = _respond({"total": 5, "page": 0, "limit": 0, "items": []})
+    monkeypatch.setattr(verify_chute.requests, "get", lambda *a, **k: response)
+
+    with pytest.raises(ValueError, match="page limit 0"):
+        verify_chute.PublishedDigests().matches("chute", "v1", OLD)

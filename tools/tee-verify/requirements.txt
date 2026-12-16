@@ -1,4 +1,4 @@
-cryptography
-dcap-qvl
+cryptography==45.0.7
+dcap-qvl==0.7.1
 nv-attestation-sdk==2.7.3
-requests
+requests==2.32.5

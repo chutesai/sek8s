@@ -1,6 +1,6 @@
 # TEE Evidence Verification
 
-Chutes runs workloads inside confidential VMs (Intel TDX and AMD SEV-SNP) with NVIDIA GPUs attached. For any instance you can request a fresh hardware quote, bound to a nonce you choose, and verify it yourself against Intel, AMD and NVIDIA, without trusting Chutes. Then compare its measurements with the values Chutes publishes for the VM images it has released.
+Chutes runs workloads inside confidential VMs (Intel TDX and AMD SEV-SNP) with NVIDIA GPUs attached. For any instance you can request a fresh hardware quote, bound to a nonce you choose, and verify its signatures yourself against Intel, AMD and NVIDIA. Then compare it with the reference values Chutes publishes: the measurements of the VM images it has released, the minimum SEV-SNP firmware levels, and each instance's chute version, launch config and GPU count. Those values come from Chutes; [Reproducing the Guest Image Measurements](reproducing-measurements.md) lets you check the measurements yourself.
 
 - **To check a chute now,** follow the [Quick start](#quick-start).
 - **To build your own verifier,** the [Verification Guide](#verification-guide) explains each check.
@@ -31,12 +31,12 @@ Chutes runs workloads inside confidential VMs (Intel TDX and AMD SEV-SNP) with N
 
 ## Quick start
 
-You need a Chutes API key and the ID (or name) of a chute that runs in a TEE.
+You need a Chutes API key and the ID of a chute that runs in a TEE.
 
 ### 1. Get a quote
 
 ```bash
-CHUTE=<chute-id-or-name>
+CHUTE=<chute-id>
 NONCE=$(openssl rand -hex 32)
 
 curl -s "https://api.chutes.ai/chutes/$CHUTE/evidence?nonce=$NONCE&include_amd=true" \
@@ -93,18 +93,19 @@ The script is also a template: each step of the [Verification Guide](#verificati
 | TDX status `UpToDate` with no advisories      | The platform's firmware and TDX module are current, and no Intel security advisory applies to them.                                    |
 | SEV-SNP report signature, chained to the pinned ARK | The workload is running inside a genuine AMD SEV-SNP guest, on the chip named in the report.                                     |
 | SEV-SNP chain not revoked                     | AMD has not revoked the signing key (ASK) the chip's key chains through.                                                               |
-| SEV-SNP TCB, platform and mitigation bits     | The chip's firmware meets the minimums AMD's security bulletins set, and the mitigations they require are active.                     |
+| SEV-SNP TCB, platform and mitigation bits     | The chip's firmware meets the minimums AMD's security bulletins set, at launch and now (reported, committed and launch TCB), and the mitigations they require are active. |
 | `SHA256(nonce + e2e_pubkey)` bound in `report_data` | The attestation is fresh (nonce) and the E2E public key was generated inside the attested TEE (not substituted by a man-in-the-middle). |
 | Image digest bound in `report_data` and equal to the published one (VM image 1.6.0 or later) | The instance runs exactly the container image whose digest Chutes publishes for the chute. |
 | Chute ID and launch config ID bound in `report_data` and equal to the expected ones (VM image 1.6.0 or later) | The quote came from a pod of the chute you asked about, started with the launch config the API lists for this instance (see [Chute and Launch Config](#key-concepts)). |
 | Certificate public key bound in `report_data` | The certificate the evidence came with belongs to the attested VM; with the signature check, the response came from it. |
 | GPU and NVSwitch evidence bound in `report_data` (VM image 1.6.0 or later) | The GPU and NVSwitch evidence returned is exactly what this instance's VM produced, covering the GPUs the instance holds, not evidence taken from another machine. |
-| Debug mode disabled (TDX attributes, SEV-SNP policy) | The guest is running in production mode, not a debug configuration that would let the host inspect its memory.                  |
+| Debug mode disabled (TDX attributes, SEV-SNP policy) | The guest is running in production mode, not a debug configuration that would let the host inspect its memory. The SEV-SNP policy must be exactly `0x30000`. |
 | SEV-SNP migration disabled                    | The guest cannot be moved to another host, where the attestation would no longer describe where it runs.                               |
 | Measurements match a published VM image       | The VM is running software Chutes has released, not merely some software on genuine hardware.                                         |
 | GPU evidence count matches the chute          | Every GPU the chute uses is present and attested, and the host class has that many.                                                    |
+| GPU models match the host class               | Each GPU's signed attestation report names the chip of a model the matched VM image's host class has (`expected_gpus`).               |
 | NVIDIA GPU attestation                        | The GPUs are genuine NVIDIA hardware, isolated from the host (the host cannot access GPU memory).                                       |
-| RSA signature over `attested_body`            | The entity that returned the response holds the TLS private key corresponding to the attested certificate (key-possession proof). Present on attestation proxy >= 0.2.0. |
+| RSA signature over `attested_body`            | The entity that returned the response holds the TLS private key corresponding to the attested certificate, and signed a response carrying the quote verified and your nonce (key-possession proof). Required from VM image 1.6.0. |
 
 
 Matching a published measurement proves the VM runs an image Chutes has released. That the published values come from the public source is a separate question, which [Reproducing the Guest Image Measurements](reproducing-measurements.md) lets you check yourself.
@@ -357,14 +358,14 @@ The registers to compare in Step 5 are `td_report["mr_td"]` and `td_report["rt_m
 An SEV-SNP report proves the workload is running inside a genuine SEV-SNP guest. There is no counterpart to `dcap-qvl` for SEV-SNP in Python, so the script uses `cryptography` directly. It follows the same checklist Chutes applies, in this order:
 
 1. **Report shape**: version 3 or 5, ECDSA P-384 signature, produced at VMPL 0.
-2. **Guest policy**: debugging and migration disabled, reserved bit 17 set.
+2. **Guest policy**: exactly `0x30000`, the policy Chutes launches guests with: SMT allowed and the reserved bit 17 set; debugging, migration and every other option off. The host sets the policy and it is not part of the launch measurement, so the report is the only place it is checked.
 3. **Signing key**: the report must be signed by the chip's own VCEK. A VLEK is issued to a cloud provider rather than derived from the chip, so it binds nothing to the hardware.
 4. **Variant**: the report's CPUID family, model and stepping must match an accepted variant in `GET /servers/snp/product_lines`.
 5. **Key chain**: fetch the VCEK (for the report's chip and claimed TCB), the ASK/ARK chain, and the CRL from AMD's Key Distribution Service (KDS). The ARK must match the published `ark_fingerprint`, each certificate must be signed by the next, and all must be within their validity periods.
 6. **Revocation**: the CRL must be signed by the ARK, be within its `nextUpdate`, and not list the ASK.
 7. **Chip and TCB binding**: the VCEK's hardware ID must equal the report's `CHIP_ID`, and its SPL extensions must equal the report's `REPORTED_TCB`.
 8. **Signature**: the VCEK must have signed the report. AMD stores the signature's `r` and `s` as 72-byte little-endian fields.
-9. **Requirements**: the reported TCB must meet the variant's `min_tcb`, and the listed `PLATFORM_INFO` and mitigation-vector bits must be set.
+9. **Requirements**: the reported, committed and launch TCB must each meet the variant's `min_tcb` (microcode loaded after launch raises the reported TCB alone), and the listed `PLATFORM_INFO` and mitigation-vector bits must be set.
 
 The full implementation is `verify_snp_report` in [`verify_chute.py`](../tools/tee-verify/verify_chute.py).
 
@@ -492,7 +493,7 @@ Take the VM image version from the matched measurement, not from the presence of
 
 ### Step 6: Verify NVIDIA GPU Evidence
 
-In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `nvidia_attest`.
+In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `nvidia_attest`, `gpu_chips` and `check_gpu_models`.
 
 The GPU evidence proves the instance is using genuine NVIDIA GPUs that are isolated from the host. Verification uses the `nv-attestation-sdk` package, which validates the evidence against NVIDIA's Remote Attestation Service.
 
@@ -531,6 +532,8 @@ This verifies that:
 
 Together with the count check in Step 5, this proves every GPU the chute uses is present and attested.
 
+Then check the GPU models. Once NVIDIA attestation has passed, each GPU's report is authentic, and its `GPU_INFO` field names the GPU's chip as `(architecture, implementation)`, the IDs NVIDIA publishes in open-gpu-kernel-modules (`src/common/inc/swref/published/nv_arch.h`). Every chip must be that of a model in the matched measurement's `expected_gpus`. `gpu_chips` reads them with the `verifier` package that `nv-attestation-sdk` installs, and `GPU_CHIPS` maps each published model to its chip. Models sharing a chip (H100 and H200 are both GH100) are told apart by the measurements instead.
+
 On VM image 1.6.0 or later, also require the NVSwitch evidence to cover exactly the switches the matched measurement's host class passes through (`nvswitch_count` in the published measurement; 0 for hardware without NVSwitches, where the evidence is `[]`). An entry without `nvswitch_count` cannot be checked and should be refused:
 
 ```python
@@ -545,10 +548,11 @@ if vm_version(entry) >= (1, 6, 0):
 
 In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `verify_signature`.
 
-When `signature` and `attested_body` are present (attestation proxy >= 0.2.0), you can verify that the entity returning the attestation evidence holds the TLS private key corresponding to the certificate that is bound to the quote. This closes the identity loop: the quote binds to the certificate, and the signature proves possession of the private key.
+When `signature` and `attested_body` are present (attestation proxy >= 0.2.0; require them from VM image 1.6.0), you can verify that the entity returning the attestation evidence holds the TLS private key corresponding to the certificate that is bound to the quote. `attested_body` is the chute's evidence response, `{"evidence": {"quote": ...}, "nonce": ...}`: check that it carries the quote you verified and your nonce, or the signature could be over some other response.
 
 ```python
 import base64
+import json
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes
@@ -564,16 +568,23 @@ if signature and attested_body:
     body_bytes = base64.b64decode(attested_body)
     try:
         pub_key.verify(sig_bytes, body_bytes, padding.PKCS1v15(), hashes.SHA256())
-        print("Key possession verified: response was signed by the attested TLS private key")
     except InvalidSignature:
         raise ValueError(
             "Signature verification failed: response may not have come from the attested instance"
         )
+    body = json.loads(body_bytes)
+    assert base64.b64decode(body["evidence"]["quote"]) == base64.b64decode(
+        instance_evidence["quote"]
+    ), "the signed body carries a different quote"
+    assert body["nonce"] == nonce, "the signed body carries a different nonce"
+    print("Key possession verified: the attested key signed this quote for your nonce")
+elif vm_version(entry) >= (1, 6, 0):
+    raise ValueError("no signature: required from VM image 1.6.0")
 else:
     print("Signature fields absent (attestation proxy < 0.2.0); key possession check skipped")
 ```
 
-Together with the certificate check in Step 4a or 4b, which ties this certificate's public key to the quote, this step proves that whoever sent the response is in possession of the private key that was attested to in the quote — providing a direct cryptographic link between the hardware attestation and the HTTP response. Without that check the signature proves only that the response matches some certificate.
+Together with the certificate check in Step 4a or 4b, which ties this certificate's public key to the quote, this step proves that the response carrying the quote you verified was signed by the holder of the private key attested in that quote. Without the certificate check the signature proves only that the response matches some certificate.
 
 ## Best Practices
 
@@ -595,7 +606,7 @@ Do not poll the evidence endpoints for instances you have already verified. Ever
 
 ## Published Reference Values
 
-Chutes publishes what an attested VM must match, so a verifier needs nothing from Chutes beyond these public, unauthenticated endpoints. Release candidates are never listed.
+Chutes publishes what an attested VM must match at these public, unauthenticated endpoints. They are Chutes' statement of what it has released; the measurements can be reproduced from source (see [Reproducing the Guest Image Measurements](reproducing-measurements.md)). Release candidates are never listed.
 
 ### Chute Image Digests
 
@@ -1006,7 +1017,7 @@ The [chutes-e2ee-transport](https://github.com/chutesai/chutes-e2ee-transport) p
 
 ## Dependencies
 
-The Python packages independent verification needs, listed in [`tools/tee-verify/requirements.txt`](../tools/tee-verify/requirements.txt):
+The Python packages independent verification needs, pinned to the versions the script is tested with in [`tools/tee-verify/requirements.txt`](../tools/tee-verify/requirements.txt):
 
 
 | Package              | Purpose                                                                                                           |

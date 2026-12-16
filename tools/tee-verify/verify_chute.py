@@ -34,6 +34,8 @@ from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 API_BASE = "https://api.chutes.ai"
+# Seconds to wait on any one HTTP request.
+TIMEOUT = 30
 
 
 # --- AMD SEV-SNP report verification (Step 4b) ---
@@ -43,7 +45,7 @@ AMD_OID = "1.3.6.1.4.1.3704.1"
 
 
 def kds_get(path: str) -> bytes:
-    response = requests.get(f"{KDS_URL}/{path}", timeout=30)
+    response = requests.get(f"{KDS_URL}/{path}", timeout=TIMEOUT)
     response.raise_for_status()
     return response.content
 
@@ -62,6 +64,16 @@ def _signed_by(
     issuer.public_key().verify(signature, data, pss, hash_alg)
 
 
+# The guest policy Chutes launches SEV-SNP guests with, required exactly: SMT allowed (bit 16) and
+# the must-be-set reserved bit 17; debugging, migration and every other option off. The host sets
+# the policy and it is not part of the launch measurement, so the report is where it is checked.
+REQUIRED_POLICY = 0x30000
+
+# Report offsets of the TCB the chip reports now, the one it has committed to, and the one the
+# guest was launched on.
+TCB_OFFSETS = {"reported": 0x180, "committed": 0x1E0, "launch": 0x1F0}
+
+
 def _extension(cert: x509.Certificate, oid: str) -> bytes:
     return cert.extensions.get_extension_for_oid(x509.ObjectIdentifier(oid)).value.value
 
@@ -78,11 +90,10 @@ def verify_snp_report(report: bytes, product_lines: list, fetch=kds_get) -> dict
     assert u32(0x034) == 1, "signature algorithm is not ECDSA P-384 / SHA-384"
     assert u32(0x030) == 0, "report was not produced at VMPL 0"
 
-    # Guest policy: debugging and migration off; bit 17 is reserved and must be set.
     policy = u64(0x008)
-    assert not policy & (1 << 19), "guest policy allows hypervisor debugging"
-    assert not policy & (1 << 18), "guest policy allows migration to another host"
-    assert policy & (1 << 17), "guest policy reserved bit 17 is clear"
+    assert (
+        policy == REQUIRED_POLICY
+    ), f"guest policy {policy:#x} is not {REQUIRED_POLICY:#x}"
     # FLAGS bits 4:2 name the signing key; it must be the chip's own VCEK (0), not a VLEK.
     assert (u32(0x048) >> 2) & 0b111 == 0, "report is not signed by a VCEK"
 
@@ -163,21 +174,7 @@ def verify_snp_report(report: bytes, product_lines: list, fetch=kds_get) -> dict
         encode_dss_signature(r, s), report[:0x2A0], ec.ECDSA(hashes.SHA384())
     )
 
-    # Chutes' requirements for this variant: minimum TCB, and bits proving mitigations active.
-    minimum = variant["min_tcb"]
-    assert all(
-        tcb[k] >= minimum[k] for k in minimum
-    ), f"TCB {tcb} below minimum {minimum}"
-    platform_info = u64(0x040)
-    for bit in line["platform_info_bits"]:
-        assert platform_info >> bit & 1, f"PLATFORM_INFO bit {bit} not set"
-    if line["mitigation_vector_bits"]:
-        assert version >= 5, "report carries no mitigation vector (version 5 required)"
-        for name, offset in (("launch", 0x1F8), ("current", 0x200)):
-            for bit in line["mitigation_vector_bits"]:
-                assert (
-                    u64(offset) >> bit & 1
-                ), f"{name} mitigation vector bit {bit} not set"
+    check_snp_requirements(report, line, variant)
 
     return {
         "product": product,
@@ -185,6 +182,30 @@ def verify_snp_report(report: bytes, product_lines: list, fetch=kds_get) -> dict
         "measurement": report[0x090:0x0C0].hex().upper(),
         "report_data": report[0x050:0x090].hex().lower(),
     }
+
+
+def check_snp_requirements(report: bytes, line: dict, variant: dict) -> None:
+    """Chutes' requirements for the report's variant: every TCB the report carries meets the
+    minimum (microcode can be loaded after launch, so the reported TCB alone is not enough), and
+    the bits proving mitigations active are set."""
+    u64 = lambda off: struct.unpack_from("<Q", report, off)[0]  # noqa: E731
+    minimum = variant["min_tcb"]
+    for name, offset in TCB_OFFSETS.items():
+        tcb = _tcb(u64(offset))
+        assert all(
+            tcb[k] >= minimum[k] for k in minimum
+        ), f"{name} TCB {tcb} below minimum {minimum}"
+    platform_info = u64(0x040)
+    for bit in line["platform_info_bits"]:
+        assert platform_info >> bit & 1, f"PLATFORM_INFO bit {bit} not set"
+    if line["mitigation_vector_bits"]:
+        version = struct.unpack_from("<I", report, 0x000)[0]
+        assert version >= 5, "report carries no mitigation vector (version 5 required)"
+        for name, offset in (("launch", 0x1F8), ("current", 0x200)):
+            for bit in line["mitigation_vector_bits"]:
+                assert (
+                    u64(offset) >> bit & 1
+                ), f"{name} mitigation vector bit {bit} not set"
 
 
 # --- Intel TDX, measurements, GPUs and key possession ---
@@ -262,6 +283,55 @@ def check_gpu_count(gpu_evidence: list, chute_gpus: int, entry: dict) -> None:
         )
 
 
+# Each GPU model a published VM image can name in expected_gpus, by the chip its signed
+# attestation report names: (architecture, implementation), the IDs NVIDIA publishes in
+# open-gpu-kernel-modules (src/common/inc/swref/published/nv_arch.h). Models sharing a chip (H100
+# and H200 are both GH100) are told apart by the measurements instead.
+GPU_CHIPS = {
+    "h200": (0x180, 0x00),  # GH100
+    "b200": (0x1A0, 0x00),  # GB100
+    "b300": (0x1A0, 0x03),  # GB110
+    "pro_6000": (0x1B0, 0x02),  # GB202
+}
+
+
+def gpu_chips(gpu_evidence: list) -> list[tuple[int, int]]:
+    """Each GPU's chip, from the GPU_INFO field of its attestation report. Trust it only after
+    NVIDIA attestation of the same evidence passed: that is what checks the report's signature.
+    """
+    from verifier.attestation import AttestationReport
+    from verifier.config import BlackwellSettings, HopperSettings
+
+    settings = {"HOPPER": HopperSettings, "BLACKWELL": BlackwellSettings}
+    chips = []
+    for gpu in gpu_evidence:
+        report = AttestationReport(
+            base64.b64decode(gpu["evidence"]), settings[gpu["arch"]]()
+        )
+        info = bytes(
+            report.get_response_message()
+            .get_opaque_data()
+            .get_data("OPAQUE_FIELD_ID_GPU_INFO")
+        )
+        chips.append(
+            (int.from_bytes(info[0:4], "little"), int.from_bytes(info[4:8], "little"))
+        )
+    return chips
+
+
+def check_gpu_models(chips: list[tuple[int, int]], entry: dict) -> None:
+    """Every attested GPU is a model the published VM image's host class has."""
+    expected = {GPU_CHIPS.get(model) for model in entry["expected_gpus"]}
+    if None in expected:
+        raise ValueError(f"unknown GPU model in {entry['expected_gpus']}")
+    other = sorted({tuple(chip) for chip in chips} - expected)
+    if other:
+        raise ValueError(
+            f"GPU chips {[tuple(map(hex, chip)) for chip in other]} are not "
+            f"{', '.join(entry['expected_gpus'])}"
+        )
+
+
 def expected_values(nonce: str, e2e_pubkey: str, entry: dict) -> tuple[str, str]:
     """What the quote's report_data and the GPU evidence must carry for an evidence entry."""
     n = hashlib.sha256((nonce + e2e_pubkey).encode()).hexdigest().lower()
@@ -328,10 +398,14 @@ class PublishedDigests:
         public, page = {}, 0
         while True:
             response = requests.get(
-                f"{API_BASE}/chutes/image_digests", params={"page": page}
+                f"{API_BASE}/chutes/image_digests",
+                params={"page": page},
+                timeout=TIMEOUT,
             )
             response.raise_for_status()
             body = response.json()
+            if body["limit"] < 1:
+                raise ValueError(f"digest list page limit {body['limit']}")
             for item in body["items"]:
                 public[item["chute_id"]] = {
                     v["version"]: v["image_digest"] for v in item["versions"]
@@ -346,6 +420,7 @@ class PublishedDigests:
             response = requests.get(
                 f"{API_BASE}/chutes/{chute_id}",
                 headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=TIMEOUT,
             )
             chute = response.json() if response.ok else {}
             digest = (chute.get("image") or {}).get("digest")
@@ -383,8 +458,9 @@ def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> bool:
     return client.attest(evidence)
 
 
-def verify_signature(instance_evidence: dict) -> bool:
-    """Verify the X-Signature key-possession proof (attestation proxy >= 0.2.0).
+def verify_signature(instance_evidence: dict, nonce: str) -> bool:
+    """Verify the X-Signature key-possession proof (attestation proxy >= 0.2.0): the attested key
+    signed the response body, and that body carries the quote verified and your nonce.
 
     Returns True if verified, False if signature fields are absent (older proxy).
     Raises ValueError on a verification failure.
@@ -408,6 +484,16 @@ def verify_signature(instance_evidence: dict) -> bool:
         raise ValueError(
             "X-Signature verification failed: response was not signed by the attested TLS private key"
         )
+    try:
+        body = json.loads(body_bytes)
+        signed_quote = base64.b64decode(body["evidence"]["quote"])
+        signed_nonce = body["nonce"]
+    except (ValueError, TypeError, KeyError) as e:
+        raise ValueError(f"the signed body is not an evidence response ({e!r})")
+    if signed_quote != base64.b64decode(instance_evidence["quote"]):
+        raise ValueError("the signed body carries a different quote")
+    if signed_nonce != nonce:
+        raise ValueError("the signed body carries a different nonce")
     return True
 
 
@@ -518,8 +604,13 @@ def verify_instance(
             switch_ok = switch_ok and len(switch_evidence) == entry.get(
                 "nvswitch_count"
             )
+        if gpu_ok:
+            check_gpu_models(gpu_chips(gpu_evidence), entry)
         if gpu_ok and switch_ok:
-            print(f"  GPU attestation: PASSED ({len(switch_evidence)} NVSwitch(es))")
+            print(
+                f"  GPU attestation: PASSED ({', '.join(entry['expected_gpus'])}, "
+                f"{len(switch_evidence)} NVSwitch(es))"
+            )
         else:
             print(f"  GPU attestation: FAILED (GPU {gpu_ok}, NVSwitch {switch_ok})")
             passed = False
@@ -527,10 +618,13 @@ def verify_instance(
         print(f"  GPU attestation: FAILED ({e})")
         passed = False
 
-    # Verify key possession via X-Signature (proxy >= 0.2.0)
+    # Verify key possession via X-Signature (proxy >= 0.2.0; required from VM image 1.6.0)
     try:
-        if verify_signature(instance_evidence):
+        if verify_signature(instance_evidence, nonce):
             print("  Key possession (X-Signature): PASSED")
+        elif binds_image:
+            print("  Key possession (X-Signature): FAILED (no signature)")
+            passed = False
         else:
             print("  Key possession (X-Signature): SKIPPED (attestation proxy < 0.2.0)")
     except ValueError as e:
@@ -578,7 +672,9 @@ def main():
 
     # 2. Get E2E instance public keys, launch configs and versions (a random sample of at most
     # five instances), the chute's GPU count, and the published reference values
-    e2e_response = requests.get(f"{API_BASE}/e2e/instances/{chute_id}", headers=auth)
+    e2e_response = requests.get(
+        f"{API_BASE}/e2e/instances/{chute_id}", headers=auth, timeout=TIMEOUT
+    )
     if not e2e_response.ok:
         print(
             f"Error fetching E2E instances: {e2e_response.status_code} {e2e_response.text}"
@@ -587,16 +683,20 @@ def main():
     instances = {inst["instance_id"]: inst for inst in e2e_response.json()["instances"]}
     print(f"Found keys for {len(instances)} instance(s)")
 
-    chute_response = requests.get(f"{API_BASE}/chutes/{chute_id}", headers=auth)
+    chute_response = requests.get(
+        f"{API_BASE}/chutes/{chute_id}", headers=auth, timeout=TIMEOUT
+    )
     chute_response.raise_for_status()
     chute_gpus = (chute_response.json().get("node_selector") or {}).get("gpu_count", 1)
 
     published = {}
     for tee_type in ("tdx", "snp"):
-        response = requests.get(f"{API_BASE}/servers/{tee_type}/measurements")
+        response = requests.get(
+            f"{API_BASE}/servers/{tee_type}/measurements", timeout=TIMEOUT
+        )
         response.raise_for_status()
         published[tee_type] = response.json()
-    response = requests.get(f"{API_BASE}/servers/snp/product_lines")
+    response = requests.get(f"{API_BASE}/servers/snp/product_lines", timeout=TIMEOUT)
     response.raise_for_status()
     product_lines = response.json()
     # The published image digests, by chute version (instances on VM image 1.6.0 or later bind
@@ -609,6 +709,7 @@ def main():
         f"{API_BASE}/chutes/{chute_id}/evidence",
         params={"nonce": nonce, "include_amd": "true"},
         headers=auth,
+        timeout=TIMEOUT,
     )
     if not evidence_response.ok:
         print(
