@@ -37,7 +37,8 @@ Version source of truth: `ansible/guest/VERSION`
     from, `digest` is the 32 bytes of the registry digest of the pod's `chute` container,
     returned as `workload.image_digest`. The digest is the one the pod's image reference is
     pinned to, used only when the container runtime holds it for the image ID the container
-    runs. A pod with no running `chute` container gets no quote.
+    runs. A pod without `chutes/chute=true`, with no running `chute` container or running any
+    other container gets no quote.
   - For the same pod, `chute_id` and `config_id` are its `chutes/chute-id` and
     `chutes/config-id` labels (UTF-8), returned as `workload.chute_id` and
     `workload.config_id`. A pod missing either label gets no quote.
@@ -69,7 +70,9 @@ Version source of truth: `ansible/guest/VERSION`
   no trigger rate limit (`TriggerLimitIntervalSec=0`).
 - The mutating admission webhook sets `allowPrivilegeEscalation: false` and drops all
   capabilities on every container and init container of a new Pod in the `chutes` namespace,
-  keeping capabilities the spec adds. The admission policy requires both on Pod creation.
+  keeping capabilities the spec adds. The admission policy requires both on Pod creation. Only
+  `ALL` (any case) counts as dropping every capability; the webhook replaces any other drop
+  list with `["ALL"]`.
 - The admission policy refuses a container in the `chutes` namespace whose
   `terminationMessagePolicy` is not `File` or whose `terminationMessagePath` is not
   `/dev/termination-log` (the API server's defaults), or whose probe sets `httpGet.host`,
@@ -212,11 +215,12 @@ Version source of truth: `ansible/guest/VERSION`
   generates the values that only exist at boot: a chart ships a generator in
   `/etc/chutes/charts/values.d/<spec name>.sh` (measured) and the install passes its output
   with `-f`. The Chutes chart's generator supplies the miner credentials from the config
-  volume.
-- On a debug build, a chart that fails to install (`02-helm-chart-install.sh`) ends that step
-  with an error instead of powering the VM off, so
-  `k3s-post-start` keeps the VM up for diagnosis (`K3S_POST_START_DEBUG`). Production builds
-  power off as before.
+  volume. The step waits until the admission webhook answers and both webhook configurations
+  are registered (each webhook with a caBundle and a loopback URL, the validating one failing
+  closed), and fails closed otherwise. Attempts are 35 s apart with a 600 s limit (other boot
+  steps keep 300 s), so a short registry or signature-check outage does not power off the VM.
+  On a debug build a failed chart ends the step with an error instead, so `k3s-post-start`
+  keeps the VM up for diagnosis (`K3S_POST_START_DEBUG`).
 - `chutes_gpu_values` is written to `/etc/chutes/charts/values/30-chutes-miner-gpu.yaml`
   (measured) so the build and the install at boot use the same values.
 - Clear initramfs-only boot state before switching to the real root: the provision nonce file
@@ -228,15 +232,6 @@ Version source of truth: `ansible/guest/VERSION`
   entry is unchanged. The keyless `gcr.io/distroless` entry is removed; those images follow the
   `gcr.io` rule.
 - cosign 2.6.3 → 3.1.6.
-- `/attest` from a non-pod caller returns evidence for just the listed GPUs when an ID is
-  repeated, rather than for every GPU; a malformed container device record gets a pod no quote
-  rather than an error.
-- The attestation service reads `chutes-nvevidence` output while the command runs, so evidence
-  larger than a pipe no longer hangs it, and kills a run that exceeds
-  `NVEVIDENCE_TIMEOUT_SECONDS` (default 60).
-- The admission controller treats a cosign run as rate-limited or the registry as unavailable
-  only when cosign fails, from its error output, and only on phrases an image name cannot
-  contain, so an image named like a rate limit no longer blocks verification of others.
 - k3s v1.35.4+k3s1 → v1.35.11+k3s1, with its system images: pause 3.6 → 3.10.2, CoreDNS 1.14.2
   → 1.15.0, local-path-provisioner v0.0.35 → v0.0.37, metrics-server v0.8.1 → v0.9.1.
 - NVIDIA driver 595.71.05 → 595.91.07.
@@ -352,10 +347,6 @@ Version source of truth: `ansible/guest/VERSION`
   no longer labels it.
 - The rule that users may only rollout-restart Deployments and DaemonSets (a `restartedAt`-only
   change) applies in every namespace, including `chutes`.
-- The admission policy and the mutating webhook accept only `ALL` (any case) as dropping every
-  capability; the webhook replaces any other drop list with `["ALL"]`.
-- The attestation service issues a workload quote only for a pod that carries
-  `chutes/chute=true` and runs no container other than `chute`.
 - The initramfs opens every LUKS volume (root, storage, cache, including a volume it has just
   formatted) from a copy of its header in tmpfs, used as a detached header, after checking that
   copy. Any other layout than the one the image writes is refused: LUKS2, aes-xts-plain64
@@ -371,9 +362,6 @@ Version source of truth: `ansible/guest/VERSION`
   `/etc/chutes/tls/chutes-roots.crt`. `fetch-signing-keys` takes the roots path from its own
   constant only. Every curl call in the initramfs passes `--capath /etc/chutes/tls` with the
   roots file, so curl does not also trust its compiled-in CA directory.
-- `02-helm-chart-install.sh` waits until the admission webhook answers and both webhook
-  configurations are registered (each webhook with a caBundle and a loopback URL, the validating
-  one failing closed) before installing charts, and fails closed if either does not happen.
 - The k3s unit reads its environment only from the measured
   `/etc/systemd/system/k3s.service.env`, no longer from `/etc/default/k3s` or
   `/etc/sysconfig/k3s`.
@@ -389,8 +377,6 @@ Version source of truth: `ansible/guest/VERSION`
   logs in the `chutes` namespace from users outside `system:masters`, with
   `failurePolicy: Deny`, so those requests are refused when it cannot answer. k3s-pre-start
   stops if this file or the Secrets encryption config is missing.
-- `99-purge-kubeconfig.sh` describes what it removes (the boot admin kubeconfig, its copy and
-  certificate) and what k3s keeps while it runs until `k3s-cluster-reset.sh` removes it.
 - The image build fails if k3s cluster state (datastore, certificates, tokens, node password,
   kubeconfigs, agent keys) is left after the k3s cleanup.
 - On production builds `k3s-post-start` powers the VM off when the unit fails after its
@@ -413,8 +399,6 @@ Version source of truth: `ansible/guest/VERSION`
   has the wrong shape or an invalid entry, or has no rule for registries it does not list
   (`registry: "*"`, which also rules out an empty rule set). The cosign validator refuses an image
   no rule covers, in every namespace.
-- The boot chart install waits 35s between attempts (was 5s) and has a 600s limit (other boot
-  steps keep 300s), so a short registry or signature-check outage does not power off the VM.
 - The first boot step no longer re-encrypts and purges the k3s datastore, which is new every
   boot. It checks that every secret and configmap row is encrypted, including old revisions and
   deleted entries, and powers off the VM if one is not.
@@ -424,9 +408,16 @@ Version source of truth: `ansible/guest/VERSION`
 
 ### Fixed
 - A cosign run that times out is treated as a temporary failure, not an invalid signature, so
-  the next admission retry verifies the image again. Before, the timeout was cached as a refusal
-  for minutes, so one slow registry call could make the chart install fail every retry and
-  power off the VM at boot.
+  the next admission retry verifies the image again. Before, the timeout was cached as an
+  invalid signature, and pods using the image were refused for minutes.
+- `/attest` for a caller that lists GPUs returns evidence for just those GPUs when an ID is
+  repeated. A repeated ID counted towards "every GPU", which returned evidence for all of them.
+- The attestation service reads `chutes-nvevidence` output while the command runs, so evidence
+  larger than a pipe no longer hangs it, and kills a run that exceeds
+  `NVEVIDENCE_TIMEOUT_SECONDS` (default 60).
+- The admission controller treats a cosign run as rate-limited or the registry as unavailable
+  only when cosign fails, from its error output, and only on phrases an image name cannot
+  contain, so an image named like a rate limit no longer blocks verification of others.
 
 ### Removed
 - Cluster-init steps `01-k3s-node-cleanup.sh`, `04-helm-chart-upgrade.sh` and
