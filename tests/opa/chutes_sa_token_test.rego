@@ -124,10 +124,10 @@ test_allow_job_with_automount_false if {
 }
 
 # =============================================================================
-# Agent exemption: Deployment with agent label + image is allowed automount
+# No exemption in chutes, which holds only chute workloads: the agent runs in chutes-system
 # =============================================================================
 
-test_allow_agent_deployment_with_automount_true if {
+test_deny_agent_deployment_with_automount_true if {
 	req := {
 		"operation": "UPDATE",
 		"namespace": "chutes",
@@ -142,10 +142,10 @@ test_allow_agent_deployment_with_automount_true if {
 		},
 		"userInfo": {"username": "system:admin", "groups": ["system:masters"]},
 	}
-	count({m | deny[m]; contains(m, "automountServiceAccountToken")}) == 0 with input as {"request": req}
+	count({m | deny[m]; contains(m, "automountServiceAccountToken")}) > 0 with input as {"request": req}
 }
 
-test_allow_agent_pod_created_by_controller if {
+test_deny_agent_pod_created_by_controller if {
 	req := {
 		"operation": "CREATE",
 		"namespace": "chutes",
@@ -160,12 +160,8 @@ test_allow_agent_pod_created_by_controller if {
 		},
 		"userInfo": {"username": "system:serviceaccount:kube-system:replicaset-controller"},
 	}
-	count({m | deny[m]; contains(m, "automountServiceAccountToken")}) == 0 with input as {"request": req}
+	count({m | deny[m]; contains(m, "automountServiceAccountToken")}) > 0 with input as {"request": req}
 }
-
-# =============================================================================
-# Agent exemption: miner cannot abuse the exemption
-# =============================================================================
 
 test_deny_miner_pod_mimicking_agent_label if {
 	req := {

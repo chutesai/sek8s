@@ -14,7 +14,6 @@ next poll.
 from __future__ import annotations
 
 import asyncio
-import ssl
 from typing import Dict, List, Optional, cast
 
 import aiohttp
@@ -25,19 +24,6 @@ from .config import LogShipperConfig
 from .crictl import CrictlError, list_chute_pods
 from .models import ChutePod
 from .shipper import PodLogShipper
-
-
-def build_ssl_context(config: LogShipperConfig) -> ssl.SSLContext:
-    """TLS context presenting the registry mTLS leaf as the client identity.
-
-    Server verification stays on (default CA bundle) — the CVM proxy presents a
-    publicly-trusted cert.
-    """
-    context = ssl.create_default_context()
-    context.load_cert_chain(
-        certfile=str(config.mtls_cert_path), keyfile=str(config.mtls_key_path)
-    )
-    return context
 
 
 class LogShipperAgent:
@@ -52,7 +38,7 @@ class LogShipperAgent:
 
     async def run(self) -> None:
         await self._checkpoints.load()
-        connector = aiohttp.TCPConnector(ssl=build_ssl_context(self._config))
+        connector = aiohttp.TCPConnector(ssl=self._config.ssl_context())
         async with aiohttp.ClientSession(connector=connector) as session:
             self._session = session
             try:

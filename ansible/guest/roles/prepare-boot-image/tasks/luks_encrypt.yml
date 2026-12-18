@@ -399,16 +399,30 @@
       exit 0
     fi
     missing=""
-    for b in head tail tr cut sed awk wc grep basename dirname mktemp dd cat printf curl jq openssl base64 cryptsetup blkid ip sr25519; do
+    for b in head tail tr cut sed awk wc grep basename dirname mktemp dd cat printf cp mv curl jq openssl base64 cryptsetup blkid ip sr25519; do
       grep -qE "(^|/)${b}$" "$tmp" || missing="$missing $b"
     done
+    # TLS from the initramfs trusts the Chutes roots only: no system CA store may be present
+    # (curl would otherwise fall back to its compiled-in CA path).
+    roots_ok=1
+    grep -qE "(^|/)etc/chutes/tls/chutes-roots\.crt$" "$tmp" || roots_ok=0
+    ca_store=$(grep -E "(^|/)(etc/ssl/certs|etc/pki|usr/share/ca-certificates)(/|$)|ca-certificates\.crt$" "$tmp" || true)
     entries=$(wc -l < "$tmp")
     rm -f "$tmp"
     if [ -n "$missing" ]; then
       echo "MISSING FROM INITRAMFS:$missing"
       exit 1
     fi
-    echo "all required initramfs binaries present ($entries entries)"
+    if [ "$roots_ok" -ne 1 ]; then
+      echo "MISSING FROM INITRAMFS: etc/chutes/tls/chutes-roots.crt"
+      exit 1
+    fi
+    if [ -n "$ca_store" ]; then
+      echo "SYSTEM CA STORE IN INITRAMFS:"
+      echo "$ca_store"
+      exit 1
+    fi
+    echo "all required initramfs binaries present, Chutes roots only ($entries entries)"
   args:
     executable: /bin/bash
   register: _initramfs_bin_check

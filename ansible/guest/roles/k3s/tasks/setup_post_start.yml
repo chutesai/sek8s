@@ -9,7 +9,6 @@
   loop:
     - /usr/local/bin/k3s-init-scripts
     - /var/lib/rancher/k3s/init-markers
-    - /var/lib/rancher/k3s/credentials
     - /var/log
 
 # Written on EVERY build, not just debug. /etc/systemd/system is measured as a whole directory,
@@ -30,6 +29,12 @@
     content: |
       # Debug builds stay up on a failed init script so it can be diagnosed over SSH;
       # production powers the VM off. Measured into RTMR3 — do not edit on the image.
+      # FailureAction covers the exits that do not reach the wrapper's own poweroff (k3s never
+      # ready, a watchdog kill): once the restarts are used up and the unit has failed, a
+      # production VM powers off rather than stay up with post-start incomplete.
+      [Unit]
+      FailureAction={{ 'none' if (debug_build | default(false) | bool) else 'poweroff-force' }}
+
       [Service]
       Environment=K3S_POST_START_DEBUG={{ 'true' if (debug_build | default(false) | bool) else 'false' }}
     dest: /etc/systemd/system/k3s-post-start.service.d/10-debug.conf
@@ -56,6 +61,14 @@
     backup: yes
   notify:
     - reload systemd
+
+- name: Create k3s-user-kubeconfig script
+  ansible.builtin.copy:
+    src: files/k3s-user-kubeconfig.sh
+    dest: /usr/local/bin/k3s-user-kubeconfig.sh
+    owner: root
+    group: root
+    mode: '0755'
 
 - name: Copy k3s initialization scripts
   copy:

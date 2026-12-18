@@ -21,7 +21,8 @@
 
     - name: Wait for OPA to be ready
       ansible.builtin.uri:
-        url: http://localhost:8181/health
+        url: http://localhost/health
+        unix_socket: /run/opa/opa.sock
         status_code: 200
       register: opa_health
       until: opa_health.status == 200

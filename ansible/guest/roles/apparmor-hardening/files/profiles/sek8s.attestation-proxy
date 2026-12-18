@@ -36,6 +36,10 @@ profile sek8s.attestation-proxy flags=(enforce, attach_disconnected) {
   /etc/ssl/host-certs/server.crt r,
   /etc/ssl/host-certs/server.key r,
 
+  # Validator kubeconfig (Secret volume), served on the external port
+  /etc/validator-kubeconfig/ r,
+  /etc/validator-kubeconfig/** r,
+
   # System CA bundle for outbound TLS verification
   /etc/ssl/certs/ r,
   /etc/ssl/certs/** r,

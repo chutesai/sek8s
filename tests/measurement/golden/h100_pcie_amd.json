@@ -63,7 +63,7 @@
     "-device",
     "virtio-blk-pci,drive=virtio-storage,bus=pcie.0,addr=0x5,num-queues=4",
     "-device",
-    "pcie-root-port,port=16,chassis=1,id=rp1,bus=pcie.0,multifunction=on,addr=0x8",
+    "pcie-root-port,port=16,chassis=1,id=rp1,bus=pcie.0,multifunction=on,addr=0x8,hotplug=off",
     "-device",
     "vfio-pci,host=0000:19:00.0,bus=rp1,addr=0x0,iommufd=iommufd0"
   ],
@@ -117,7 +117,7 @@
     "-device",
     "virtio-rng-pci,bus=pcie.0,addr=0x5",
     "-device",
-    "pcie-root-port,port=16,chassis=1,id=rp1,bus=pcie.0,multifunction=on,addr=0x8",
+    "pcie-root-port,port=16,chassis=1,id=rp1,bus=pcie.0,multifunction=on,addr=0x8,hotplug=off",
     "-device",
     "pci-bar-stub,bus=rp1,bars=0:16M:p64;2:128G:p64;4:32M:p64,vendor=0x10de,device=0x2331,class=0x0302"
   ],
@@ -150,7 +150,7 @@
           "virtio-rng-pci,bus=pcie.0,addr=0x3",
           "virtio-rng-pci,bus=pcie.0,addr=0x4",
           "virtio-rng-pci,bus=pcie.0,addr=0x5",
-          "pcie-root-port,port=16,chassis=1,id=rp1,bus=pcie.0,multifunction=on,addr=0x8",
+          "pcie-root-port,port=16,chassis=1,id=rp1,bus=pcie.0,multifunction=on,addr=0x8,hotplug=off",
           "pci-bar-stub,bus=rp1,bars=0:16M:p64;2:128G:p64;4:32M:p64,vendor=0x10de,device=0x2331,class=0x0302"
         ],
         "fw_cfg": [],

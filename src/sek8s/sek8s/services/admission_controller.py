@@ -17,7 +17,12 @@ from fastapi.responses import JSONResponse
 from starlette.responses import Response
 
 from sek8s.config import AdmissionConfig
-from sek8s.image_utils import is_digest_pinned_reference, strip_tag
+from sek8s.image_utils import (
+    extract_registry,
+    is_digest_pinned_reference,
+    pin_to_digest,
+)
+from sek8s.launch_token import LaunchTokenExchanger, LaunchTokenRefused
 from sek8s.server import WebServer
 from sek8s.services.admission_models import (
     AdmissionResponseBody,
@@ -27,6 +32,7 @@ from sek8s.services.admission_models import (
 )
 from sek8s.validators.base import ValidatorBase
 from sek8s.validators.cosign import CosignValidator
+from sek8s.validators.gpu_exclusivity import GpuExclusivityValidator
 from sek8s.validators.opa import OPAValidator
 from sek8s.validators.registry import RegistryValidator
 
@@ -36,6 +42,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 _ACCESS_LOG_INTERVAL_SECONDS = 60
+
+CHUTES_NAMESPACE = "chutes"
+
+# The seccomp profile every chutes Pod runs under: user-workload.json from the kubelet's seccomp
+# directory (the k3s role installs it). The admission policy requires the same value.
+CHUTES_SECCOMP_PROFILE = {"type": "Localhost", "localhostProfile": "user-workload.json"}
 
 # Pre-serialized SubjectAccessReview "no opinion" response.  Returned for the
 # vast majority of authorize requests; avoids Pydantic validation/serialization
@@ -110,6 +122,7 @@ class AdmissionController:
 
         self.validators: List[ValidatorBase] = []
         self._init_validators()
+        self.launch_tokens = LaunchTokenExchanger(config)
 
         logger.info(
             "Admission controller initialized with %d validators", len(self.validators)
@@ -118,11 +131,14 @@ class AdmissionController:
     def _init_validators(self):
         """Initialize all configured validators."""
         self.validators.append(OPAValidator(self.config))
-        self.validators.append(RegistryValidator(self.config))
+        registry = RegistryValidator(self.config)
+        self.validators.append(registry)
+        self._registry_validator = registry
 
         cosign = CosignValidator(self.config)
         self.validators.append(cosign)
         self._cosign_validator = cosign
+        self.validators.append(GpuExclusivityValidator(self.config))
 
         logger.info(
             "Initialized validators: %s",
@@ -255,9 +271,9 @@ class AdmissionController:
     ) -> SubjectAccessReviewResponse:
         """Core authorization logic operating on plain dicts.
 
-        Enforces an allowlist for miner pod log access in the chutes namespace.
-        Returns NoOpinion for everything outside scope; returns Denied for
-        miner log requests not matching an allowed pod name prefix.
+        Denies pods/log in the chutes namespace, which holds only chute workloads, to every
+        user outside system:masters. Returns NoOpinion for everything else, leaving the
+        decision to RBAC.
 
         The handler calls this directly with orjson-parsed dicts to avoid
         Pydantic model construction on the hot path.
@@ -265,99 +281,77 @@ class AdmissionController:
         if not resource_attrs:
             return SubjectAccessReviewResponse.no_opinion()
 
-        is_miner_chutes_log = (
-            spec.get("user") == "miner"
-            and resource_attrs.get("resource") == "pods"
+        is_chute_log = (
+            resource_attrs.get("resource") == "pods"
             and resource_attrs.get("subresource") == "log"
-            and resource_attrs.get("namespace") == "chutes"
+            and resource_attrs.get("namespace") == CHUTES_NAMESPACE
         )
-
-        if not is_miner_chutes_log:
+        if not is_chute_log or "system:masters" in (spec.get("groups") or []):
             return SubjectAccessReviewResponse.no_opinion()
 
         name = resource_attrs.get("name", "")
-        is_allowed_pod = any(
-            name.startswith(p) for p in self.config.authz_allowed_log_prefixes
-        )
-
-        if is_allowed_pod:
-            return SubjectAccessReviewResponse.no_opinion()
-
         logger.info(
-            "Authorization denied: miner pods/log for %s/%s",
-            resource_attrs.get("namespace"),
+            "Authorization denied: pods/log for %s/%s by %s",
+            CHUTES_NAMESPACE,
             name,
+            spec.get("user"),
         )
         return SubjectAccessReviewResponse.denied(
-            f"Log access denied for pod '{name}' "
-            f"in namespace '{resource_attrs.get('namespace')}'"
+            f"Log access denied for pod '{name}' in namespace '{CHUTES_NAMESPACE}'"
         )
 
-    def build_image_pin_patches(self, request: dict) -> List[dict]:
-        """Build JSON Patch operations to pin whitelisted tag-only images to their verified digest.
+    async def build_image_pin_patches(self, request: dict) -> List[dict]:
+        """Build JSON Patch operations pinning a new Pod's images to their verified digest.
 
-        Returns an empty list when there is nothing to mutate (no cosign
-        validator, no whitelisted images, or no cached digest).
+        Applies at Pod CREATE only: controller templates (Deployment, Job, CronJob)
+        keep their tags, so each pod they create picks up the tag's current digest.
+        Covers containers and init containers. An image that does not verify, or
+        whose registry is not on the allow list, is left as written for the
+        validating webhook to reject.
         """
+        if (
+            request.get("kind", {}).get("kind") != "Pod"
+            or request.get("operation") != "CREATE"
+        ):
+            return []
 
-        obj = request.get("object", {})
-        patches: List[dict] = []
+        spec = (request.get("object") or {}).get("spec") or {}
+        targets = [
+            (f"/spec/{field}/{idx}/image", container.get("image", ""))
+            for field in ("containers", "initContainers")
+            for idx, container in enumerate(spec.get(field) or [])
+        ]
+        targets = [
+            (path, image)
+            for path, image in targets
+            if image
+            and not is_digest_pinned_reference(image)
+            and self._registry_validator.is_registry_allowed(extract_registry(image))
+        ]
+        if not targets:
+            return []
 
-        def _maybe_pin(containers: List[dict], json_prefix: str) -> None:
-            for idx, container in enumerate(containers):
-                image = container.get("image", "")
-                if not image or is_digest_pinned_reference(image):
-                    continue
-                digest = self._cosign_validator.get_pinned_digest(image)
-                if digest:
-                    image_no_tag = strip_tag(image)
-                    pinned = f"{image_no_tag}@{digest}"
-                    patches.append(
-                        {
-                            "op": "replace",
-                            "path": f"{json_prefix}/{idx}/image",
-                            "value": pinned,
-                        }
-                    )
-
-        spec = obj.get("spec", {})
-
-        # Direct pod spec
-        if "containers" in spec:
-            _maybe_pin(spec.get("containers", []), "/spec/containers")
-        if "initContainers" in spec:
-            _maybe_pin(spec.get("initContainers", []), "/spec/initContainers")
-
-        # Deployment / StatefulSet / DaemonSet / Job template
-        tpl_spec = spec.get("template", {}).get("spec", {})
-        if tpl_spec:
-            if "containers" in tpl_spec:
-                _maybe_pin(tpl_spec["containers"], "/spec/template/spec/containers")
-            if "initContainers" in tpl_spec:
-                _maybe_pin(
-                    tpl_spec["initContainers"], "/spec/template/spec/initContainers"
-                )
-
-        # CronJob extra nesting
-        jt_spec = (
-            spec.get("jobTemplate", {})
-            .get("spec", {})
-            .get("template", {})
-            .get("spec", {})
+        images = sorted({image for _, image in targets})
+        results = await asyncio.gather(
+            *(self._cosign_validator.resolve_pinned_digest(image) for image in images),
+            return_exceptions=True,
         )
-        if jt_spec:
-            if "containers" in jt_spec:
-                _maybe_pin(
-                    jt_spec["containers"],
-                    "/spec/jobTemplate/spec/template/spec/containers",
-                )
-            if "initContainers" in jt_spec:
-                _maybe_pin(
-                    jt_spec["initContainers"],
-                    "/spec/jobTemplate/spec/template/spec/initContainers",
-                )
+        digests: Dict[str, str] = {}
+        for image, result in zip(images, results):
+            if isinstance(result, BaseException):
+                logger.error("Digest pinning failed for %s: %s", image, result)
+            elif result:
+                digests[image] = result
 
-        return patches
+        return [
+            {
+                "op": "replace",
+                "path": path,
+                "value": pin_to_digest(image, digests[image]),
+            }
+            for path, image in targets
+            if image in digests
+        ]
 
 
 class AdmissionWebhookServer(WebServer):
@@ -414,10 +408,16 @@ class AdmissionWebhookServer(WebServer):
         """Handle mutation webhook requests.
 
         Currently applies:
-        - Image digest pinning for whitelisted images with a cached verified
-          digest (tag-only references are replaced with their digest).
+        - Image digest pinning at Pod CREATE: each tag-only image that requires
+          a signature is replaced with the digest cosign verified.
         - automountServiceAccountToken: false for all pods in chutes namespace
           (chute workloads have no reason to access the k8s API)
+        - No privilege escalation and no capabilities beyond those the spec adds
+          for the containers of a new Pod in chutes namespace
+        - The user-workload.json seccomp profile for a new Pod in chutes namespace
+        - The chute container's launch token, exchanged for one bound to this VM and read from
+          a Secret, for a new Pod in chutes namespace (sek8s.launch_token); the Pod is denied when
+          the token is refused or the exchange fails
         """
         try:
             request_data = await request.json()
@@ -427,12 +427,32 @@ class AdmissionWebhookServer(WebServer):
             operation = req.get("operation", "")
             kind = req.get("kind", {}).get("kind", "")
 
-            patches = self.controller.build_image_pin_patches(req)
+            image_pins = await self.controller.build_image_pin_patches(req)
+            patches = list(image_pins)
 
             # automountServiceAccountToken is immutable on existing Pods.
             can_patch_sa_token = not (kind == "Pod" and operation != "CREATE")
             if namespace == "chutes" and can_patch_sa_token:
                 patches.extend(self._build_sa_token_patches(req))
+
+            if namespace == "chutes":
+                patches.extend(self._build_privilege_patches(req))
+                patches.extend(self._build_seccomp_patches(req))
+                try:
+                    patches.extend(
+                        await self.controller.launch_tokens.build_patches(
+                            req, image_pins
+                        )
+                    )
+                except LaunchTokenRefused as refused:
+                    denied = AdmissionReviewResponse(
+                        response=AdmissionResponseBody(
+                            uid=uid,
+                            allowed=False,
+                            status=AdmissionStatus(message=str(refused)),
+                        )
+                    )
+                    return JSONResponse(content=denied.model_dump(exclude_none=True))
 
             patch_type: Optional[str] = None
             patch_data: Optional[str] = None
@@ -500,36 +520,13 @@ class AdmissionWebhookServer(WebServer):
             return JSONResponse(content=denied.model_dump(exclude_none=True))
 
     @staticmethod
-    def _is_agent_workload(labels: dict, containers: list) -> bool:
-        """Check if the workload is the agent (label + image match).
-
-        The OPA validating webhook enforces the full exemption (including
-        userInfo checks at the Pod level); the mutator only needs to avoid
-        clobbering automountServiceAccountToken on the agent.
-        """
-        is_agent_label = labels.get("app.kubernetes.io/name") == "agent"
-        has_agent_image = any(
-            c.get("image", "").startswith("parachutes/chutes-agent") for c in containers
-        )
-        return is_agent_label and has_agent_image
-
-    @staticmethod
     def _build_sa_token_patches(req: dict) -> list:
-        """Build JSON Patch ops to set automountServiceAccountToken: false.
-
-        Skips the agent Deployment/Pod which legitimately needs a service
-        account token for in-cluster API access.
-        """
+        """Build JSON Patch ops to set automountServiceAccountToken: false."""
         kind = req.get("kind", {}).get("kind", "")
         obj = req.get("object", {})
 
         if kind == "Pod":
-            labels = obj.get("metadata", {}).get("labels", {})
             spec = obj.get("spec", {})
-            if AdmissionWebhookServer._is_agent_workload(
-                labels, spec.get("containers", [])
-            ):
-                return []
             if spec.get("automountServiceAccountToken") is not False:
                 return [
                     {
@@ -540,12 +537,7 @@ class AdmissionWebhookServer(WebServer):
                 ]
         elif kind in ("Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"):
             template = obj.get("spec", {}).get("template", {})
-            labels = template.get("metadata", {}).get("labels", {})
             spec = template.get("spec", {})
-            if kind != "Job" and AdmissionWebhookServer._is_agent_workload(
-                labels, spec.get("containers", [])
-            ):
-                return []
             if spec.get("automountServiceAccountToken") is not False:
                 return [
                     {
@@ -571,6 +563,75 @@ class AdmissionWebhookServer(WebServer):
                 ]
 
         return []
+
+    @staticmethod
+    def _build_privilege_patches(req: dict) -> list:
+        """Build JSON Patch ops that take privileges away from a new chutes Pod's containers.
+
+        Every container and init container gets allowPrivilegeEscalation: false and drops
+        all capabilities; capabilities the spec adds are kept.
+
+        Pod CREATE only: a container's securityContext is immutable afterwards, and the
+        validating policy requires the result on the Pod.
+        """
+        if req.get("kind", {}).get("kind") != "Pod" or req.get("operation") != "CREATE":
+            return []
+
+        spec = (req.get("object") or {}).get("spec") or {}
+        patches = []
+        for field in ("containers", "initContainers"):
+            for idx, container in enumerate(spec.get(field) or []):
+                current = container.get("securityContext") or {}
+                capabilities = dict(current.get("capabilities") or {})
+                # The runtime treats only the word ALL as every capability.
+                dropped = {str(cap).upper() for cap in capabilities.get("drop") or []}
+                if "ALL" not in dropped:
+                    capabilities["drop"] = ["ALL"]
+
+                wanted = {
+                    **current,
+                    "allowPrivilegeEscalation": False,
+                    "capabilities": capabilities,
+                }
+                if wanted != current:
+                    patches.append(
+                        {
+                            "op": "add",
+                            "path": f"/spec/{field}/{idx}/securityContext",
+                            "value": wanted,
+                        }
+                    )
+        return patches
+
+    @staticmethod
+    def _build_seccomp_patches(req: dict) -> list:
+        """Build the JSON Patch op that sets a new chutes Pod's pod-level seccomp profile.
+
+        Pod CREATE only, like the privilege patches. Whatever pod-level profile the spec sets is
+        replaced; the validating policy refuses container-level profiles that differ.
+        """
+        if req.get("kind", {}).get("kind") != "Pod" or req.get("operation") != "CREATE":
+            return []
+
+        spec = (req.get("object") or {}).get("spec") or {}
+        security_context = spec.get("securityContext")
+        if not isinstance(security_context, dict):
+            return [
+                {
+                    "op": "add",
+                    "path": "/spec/securityContext",
+                    "value": {"seccompProfile": dict(CHUTES_SECCOMP_PROFILE)},
+                }
+            ]
+        if security_context.get("seccompProfile") == CHUTES_SECCOMP_PROFILE:
+            return []
+        return [
+            {
+                "op": "add",
+                "path": "/spec/securityContext/seccompProfile",
+                "value": dict(CHUTES_SECCOMP_PROFILE),
+            }
+        ]
 
     async def handle_health(self, request: Request) -> JSONResponse:
         """Health check endpoint."""

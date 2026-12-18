@@ -1,9 +1,9 @@
 ---
 # container-networking.yml — Container infrastructure networking setup.
 #
-# Sets up the kernel modules, sysctl, and userspace packages needed for
-# Docker (installed by system.yml) and any container runtime.  Runs for
-# all build types.
+# Sets up the kernel modules, sysctl, and userspace packages the container
+# runtime needs.  Runs for all build types.  IPv6 is disabled on the kernel
+# command line (playbooks/chutes-miner-vm.yml, "Disable IPv6").
 #
 # Idempotent: safe to re-run. No flags or conditionals.
 
@@ -27,20 +27,6 @@
         - "'Cannot set net.bridge.bridge-nf-call' not in sysctl_result.msg | default('')"
         - "'Module br_netfilter not loaded' not in sysctl_result.msg | default('')"
         - "'sysctl: cannot stat' not in sysctl_result.msg | default('')"
-
-    - name: Disable IPv6
-      ansible.posix.sysctl:
-        name: "{{ item.key }}"
-        value: "{{ item.value }}"
-        state: present
-        sysctl_file: /etc/sysctl.d/99-disable-ipv6.conf
-        reload: true
-      with_items:
-        - { key: "net.ipv6.conf.all.disable_ipv6", value: "1" }
-        - { key: "net.ipv6.conf.default.disable_ipv6", value: "1" }
-        - { key: "net.ipv6.conf.lo.disable_ipv6", value: "1" }
-      register: ipv6_disabled
-      when: not ipv6_enabled | bool
 
 # br_netfilter — required for bridge traffic to be visible to iptables
 # (needed by Docker bridge networking)

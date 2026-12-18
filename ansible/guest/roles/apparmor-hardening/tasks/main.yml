@@ -31,6 +31,7 @@
     - sek8s.deny-sensitive-default
     - sek8s.attestation-proxy
     - sek8s.chute-log-shipper
+    - sek8s.cri-list
     - sek8s.k3s-init
 
 # One profile per entry in `k3s_init_secrets` (inventory.yml), all in a single file. Generated
@@ -54,6 +55,7 @@
     - sek8s.deny-sensitive-default
     - sek8s.attestation-proxy
     - sek8s.chute-log-shipper
+    - sek8s.cri-list
     - sek8s.k3s-init
   when: debug_build | default(false) | bool
 
@@ -72,6 +74,7 @@
     - system-manager
     - setup-cache
     - chute-log-shipper
+    - cri-list@
 
 - name: Apply AppArmor profile to system-manager via systemd
   ansible.builtin.copy:
@@ -89,6 +92,16 @@
       [Service]
       AppArmorProfile=sek8s.chute-log-shipper
     dest: /etc/systemd/system/chute-log-shipper.service.d/30-apparmor.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Apply AppArmor profile to cri-list via systemd
+  ansible.builtin.copy:
+    content: |
+      [Service]
+      AppArmorProfile=sek8s.cri-list
+    dest: /etc/systemd/system/cri-list@.service.d/30-apparmor.conf
     owner: root
     group: root
     mode: '0644'

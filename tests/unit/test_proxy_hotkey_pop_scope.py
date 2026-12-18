@@ -15,6 +15,7 @@ import pytest
 from attestation_proxy.service import BaseProxyServer, ExternalProxyServer
 from fastapi import Response
 from fastapi.params import Depends
+from starlette.datastructures import QueryParams
 
 # Routes deliberately served without an authorize() dependency. Anything here is reachable by
 # anyone on the internet via NodePort 30443, so it must never carry the PoP.
@@ -58,7 +59,7 @@ def _request():
     request = MagicMock()
     request.method = "GET"
     request.body = AsyncMock(return_value=b"")
-    request.query_params = {}
+    request.query_params = QueryParams()
     request.headers = {}
     return request
 

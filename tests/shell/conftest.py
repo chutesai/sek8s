@@ -31,11 +31,16 @@ def shell(tmp_path):
                 pytest.skip(f"required tool not available: {tool}")
         full_env = dict(os.environ)
         full_env["PATH"] = f"{bin_dir}{os.pathsep}{full_env['PATH']}"
-        if env:
-            full_env.update(env)
+        # A value of None removes the variable, including one set in the caller's environment.
+        for key, value in (env or {}).items():
+            if value is None:
+                full_env.pop(key, None)
+            else:
+                full_env[key] = value
         return subprocess.run(
             ["bash", str(REPO / script_rel)],
             env=full_env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
         )

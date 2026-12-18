@@ -1,3 +1,5 @@
+# A k3s static manifest, not a chart: the admission webhooks must be registered when the API
+# server starts, before any chart is installed, since every install goes through them.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
@@ -6,12 +8,12 @@ metadata:
   namespace: kube-system
   annotations:
     # Include hash for attestation verification
-    config.hash: "{{ (admission_webhook_config | to_json | hash('sha256'))[:16] }}"
+    config.hash: "{{ (admission_webhook_config | combine({'port': admission_webhook_config.port | int}) | to_json | hash('sha256'))[:16] }}"
 webhooks:
   - name: validate.admission.local
     clientConfig:
       # Use localhost for local validator
-      url: https://127.0.0.1:{{ admission_port | default(8443) }}/validate
+      url: https://127.0.0.1:{{ admission_port }}/validate
       # Deterministic placeholder baked into the measured root image; the real
       # base64(ca.crt) is injected into the storage copy at boot by
       # generate-admission-cert, after rootfs-verify passes. Do not template a
@@ -21,7 +23,7 @@ webhooks:
       - operations: ["*"]
         apiGroups: ["*"]
         apiVersions: ["*"]
-        resources: ['*', 'pods/ephemeralcontainers', 'pods/exec', 'pods/log', 'pods/eviction', 'pods/portforward', 'pods/proxy', 'pods/attach', 'pods/binding', 'pods/resize', 'deployments/scale', 'replicasets/scale', 'statefulsets/scale', 'replicationcontrollers/scale', 'services/proxy', 'nodes/proxy', 'services/status']
+        resources: ['*', 'pods/ephemeralcontainers', 'pods/exec', 'pods/log', 'pods/eviction', 'pods/portforward', 'pods/proxy', 'pods/attach', 'pods/binding', 'pods/resize', 'deployments/scale', 'replicasets/scale', 'statefulsets/scale', 'replicationcontrollers/scale', 'services/proxy', 'nodes/proxy', 'nodes/status', 'services/status']
     failurePolicy: Fail  # Fail closed if validator is down
     admissionReviewVersions: ["v1", "v1beta1"]
     sideEffects: None

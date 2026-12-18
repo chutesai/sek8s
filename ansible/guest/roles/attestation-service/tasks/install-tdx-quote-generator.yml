@@ -20,8 +20,8 @@
 - name: Install TDX attestation libraries and build tools
   ansible.builtin.apt:
     name:
-      - libtdx-attest
-      - libtdx-attest-dev
+      - libtdx-attest={{ libtdx_attest_version }}
+      - libtdx-attest-dev={{ libtdx_attest_version }}
       - build-essential
     state: present
 

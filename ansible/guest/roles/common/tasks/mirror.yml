@@ -4,6 +4,18 @@
     path: /etc/apt/apt.conf.d/01proxy
     state: absent
 
+# Retry transient fetch failures (the snapshot service returns bursts of 5xx) and skip the
+# translation and command-not-found indexes, which the build never uses, to cut the number of
+# requests per apt update. Neither changes which package versions are installed.
+- name: Configure apt fetching for the build
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/80-build-fetch
+    content: |
+      Acquire::Retries "10";
+      Acquire::Languages "none";
+      Acquire::IndexTargets::deb::CNF::DefaultEnabled "false";
+    mode: "0644"
+
 # A point-in-time archive pins package VERSIONS, which a mirror cannot: mirrors all serve
 # whatever is current, so two builds days apart get different packages from the same host. With
 # a snapshot the whole mirror-selection question is moot — there is one URL and it is frozen.

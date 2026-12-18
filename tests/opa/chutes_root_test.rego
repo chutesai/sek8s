@@ -50,8 +50,14 @@ test_deny_ephemeral_container_root if {
 	chutes_container_runs_root_denied(container, pod_spec, false)
 }
 
-test_allow_init_cache_cleaner_root if {
+test_deny_init_cache_cleaner_root if {
 	container := {"name": "cache-init", "image": "parachutes/cache-cleaner:tag", "securityContext": {"runAsUser": 0}}
+	pod_spec := {"securityContext": {"runAsUser": 1000}}
+	chutes_container_runs_root_denied(container, pod_spec, true)
+}
+
+test_allow_init_cache_cleaner_non_root if {
+	container := {"name": "cache-init", "image": "parachutes/cache-cleaner:tag", "securityContext": {"runAsUser": 1000}}
 	pod_spec := {"securityContext": {"runAsUser": 1000}}
 	not chutes_container_runs_root_denied(container, pod_spec, true)
 }
@@ -166,8 +172,8 @@ test_deny_job_init_cache_cleaner_image_wrong_name_root if {
 	deny["Chutes namespace: init container 'other-init' must not run as root (runAsUser: 0)"] with input as {"request": req}
 }
 
-test_allow_job_with_cache_init_root if {
-	# Minimal Job (chute workload): cache-init runAsUser 0, main chute non-root; exempt from runAsNonRoot
+job_with_cache_init_user(uid) := {"request": req} if {
+	# Minimal Job (chute workload) whose cache-init runs as the given UID.
 	req := {
 		"operation": "CREATE",
 		"namespace": "chutes",
@@ -180,7 +186,7 @@ test_allow_job_with_cache_init_root if {
 					"spec": {
 						"securityContext": {"runAsUser": 1000},
 						"containers": [{"name": "chute", "command": ["chutes", "run", "x:y"]}],
-						"initContainers": [{"name": "cache-init", "image": "parachutes/cache-cleaner:release-next-latest", "securityContext": {"runAsUser": 0}}],
+						"initContainers": [{"name": "cache-init", "image": "parachutes/cache-cleaner:release-next-latest", "securityContext": {"runAsUser": uid}}],
 						"volumes": [
 							{"name": "cache", "hostPath": {"path": "/var/snap/cache/abc", "type": "DirectoryOrCreate"}},
 							{"name": "raw-cache", "hostPath": {"path": "/var/snap/cache", "type": "DirectoryOrCreate"}},
@@ -192,10 +198,17 @@ test_allow_job_with_cache_init_root if {
 			}
 		}
 	}
-	# Cache-init root must not be denied (it is the only allowed root exception)
-	not deny["Chutes namespace: init container 'cache-init' must not run as root (runAsUser: 0)"] with input as {"request": req}
+}
+
+test_deny_job_with_cache_init_root if {
+	deny["Chutes namespace: init container 'cache-init' must not run as root (runAsUser: 0)"] with input as job_with_cache_init_user(0)
+}
+
+test_allow_job_with_cache_init_non_root if {
+	req_input := job_with_cache_init_user(1000)
+	not deny["Chutes namespace: init container 'cache-init' must not run as root (runAsUser: 0)"] with input as req_input
 	# Chute workload is exempt from runAsNonRoot
-	not deny["Chutes namespace: pod spec must set securityContext.runAsNonRoot: true (chute workloads excepted)"] with input as {"request": req}
+	not deny["Chutes namespace: pod spec must set securityContext.runAsNonRoot: true (chute workloads excepted)"] with input as req_input
 }
 
 # =============================================================================

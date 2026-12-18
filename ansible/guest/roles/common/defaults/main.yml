@@ -35,4 +35,4 @@ system_packages:
 # MUST stay >= 6.16 (RTMR3 depends on the tsm-mr sysfs interface merged in 6.16).
 # Expires: the pocket keeps only the newest HWE ABI, so a superseded pin stops resolving. Current
 # version: people.canonical.com/~ubuntu-archive/madison.cgi?package=linux-image-generic-hwe-24.04
-guest_hwe_kernel_version: "7.0.0-31.31~24.04.1"
+guest_hwe_kernel_version: "7.0.0-44.44~24.04.1"

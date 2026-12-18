@@ -1,7 +1,7 @@
 import logging
 from typing import Dict
 
-from sek8s.image_utils import extract_registry
+from sek8s.image_utils import extract_registry, is_registry_allowed
 from sek8s.validators.base import ValidationResult, ValidatorBase
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ class RegistryValidator(ValidatorBase):
         violations = []
         for image in images:
             registry = extract_registry(image)
-            if not self._is_registry_allowed(registry):
+            if not self.is_registry_allowed(registry):
                 violations.append(f"Image {image} uses disallowed registry {registry}")
 
         if violations:
@@ -71,16 +71,11 @@ class RegistryValidator(ValidatorBase):
 
         return ValidationResult.allow()
 
-    def _is_registry_allowed(self, registry: str) -> bool:
+    def is_registry_allowed(self, registry: str) -> bool:
         """Check if registry is in allowlist."""
-        # Handle wildcards
-        for allowed in self.config.allowed_registries:
-            if allowed.endswith("*"):
-                prefix = allowed[:-1]
-                if registry.startswith(prefix):
-                    return True
-            elif allowed.lower() == registry.lower():
-                return True
-
-        logger.warning(f"Registry {registry} not in {self.config.allowed_registries}")
-        return False
+        allowed = is_registry_allowed(registry, self.config.allowed_registries)
+        if not allowed:
+            logger.warning(
+                f"Registry {registry} not in {self.config.allowed_registries}"
+            )
+        return allowed

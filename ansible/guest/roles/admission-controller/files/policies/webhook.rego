@@ -27,9 +27,7 @@ deny contains msg if {
     input.request.operation == "CREATE"
     not input.request.name in [
         "admission-controller-webhook",
-        "admission-controller-mutating-webhook",
-        "gatekeeper-validating-webhook-configuration",
-        "gatekeeper-mutating-webhook-configuration"
+        "admission-controller-mutating-webhook"
     ]
     not helpers.is_bootstrap_operation
     not helpers.is_k3s_system_operation

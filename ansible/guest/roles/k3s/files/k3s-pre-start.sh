@@ -62,7 +62,15 @@ log "Starting k3s configuration generation..."
 
 # Get current hostname and local IP
 HOSTNAME=$(hostname)
-NODE_IP=$(ip -4 addr show scope global | grep -E "inet .* (eth|ens|enp)" | head -1 | awk '{print $2}' | cut -d'/' -f1)
+# The address the initramfs range-checked and netplan was required to apply; detected otherwise
+# (only where the initramfs did not run, as in the image build).
+NODE_IP=""
+if [ -s /run/chutes/guest-address ]; then
+    NODE_IP=$(cut -d'/' -f1 < /run/chutes/guest-address)
+fi
+if [ -z "$NODE_IP" ]; then
+    NODE_IP=$(ip -4 addr show scope global | grep -E "inet .* (eth|ens|enp)" | head -1 | awk '{print $2}' | cut -d'/' -f1)
+fi
 if [ -z "$NODE_IP" ]; then
     NODE_IP=$(ip -4 addr show scope global | grep inet | awk '{print $2}' | cut -d'/' -f1 | head -n 1)
 fi
@@ -124,7 +132,7 @@ for san in "${TLS_SANS[@]}"; do
 done
 
 # Continue with the rest of the config
-AUTHZ_WEBHOOK_CONFIG="/etc/admission-controller/authorization-webhook-config.yaml"
+AUTHZ_CONFIG="/etc/admission-controller/authorization-config.yaml"
 cat >> /etc/rancher/k3s/config.yaml << EOF
 write-kubeconfig-mode: "0600"
 disable:
@@ -147,32 +155,25 @@ ENCRYPTION_CONFIG="/run/chutes/k3s-encryption-config.yaml"
 
 KUBE_API_ARGS=()
 
-if [ -f "$ENCRYPTION_CONFIG" ]; then
-    KUBE_API_ARGS+=("encryption-provider-config=${ENCRYPTION_CONFIG}")
-    log "Secrets encryption enabled: $ENCRYPTION_CONFIG"
-else
-    log "WARNING: $ENCRYPTION_CONFIG not found — k3s will start without secrets encryption"
-fi
+# k3s starts only with both: Secrets encrypted at rest, and the authorization chain whose webhook
+# refuses chute pod logs (and refuses them too when it cannot answer). With authorization-config
+# set, k3s does not pass its own authorization-mode.
+for required in "$ENCRYPTION_CONFIG" "$AUTHZ_CONFIG"; do
+    if [ ! -f "$required" ]; then
+        log "ERROR: $required not found"
+        exit 1
+    fi
+done
+KUBE_API_ARGS+=(
+    "encryption-provider-config=${ENCRYPTION_CONFIG}"
+    "authorization-config=${AUTHZ_CONFIG}"
+)
+log "Secrets encryption: $ENCRYPTION_CONFIG; authorization: $AUTHZ_CONFIG"
 
-if [ -f "$AUTHZ_WEBHOOK_CONFIG" ]; then
-    KUBE_API_ARGS+=(
-        "authorization-mode=Node,Webhook,RBAC"
-        "authorization-webhook-config-file=${AUTHZ_WEBHOOK_CONFIG}"
-        "authorization-webhook-version=v1"
-        "authorization-webhook-cache-authorized-ttl=5m"
-        "authorization-webhook-cache-unauthorized-ttl=2m"
-    )
-    log "Authorization webhook enabled: $AUTHZ_WEBHOOK_CONFIG"
-else
-    log "Authorization webhook config not found, using default authorization (Node,RBAC)"
-fi
-
-if [ ${#KUBE_API_ARGS[@]} -gt 0 ]; then
-    echo "kube-apiserver-arg:" >> /etc/rancher/k3s/config.yaml
-    for arg in "${KUBE_API_ARGS[@]}"; do
-        echo "  - \"${arg}\"" >> /etc/rancher/k3s/config.yaml
-    done
-fi
+echo "kube-apiserver-arg:" >> /etc/rancher/k3s/config.yaml
+for arg in "${KUBE_API_ARGS[@]}"; do
+    echo "  - \"${arg}\"" >> /etc/rancher/k3s/config.yaml
+done
 
 # Kubelet graceful node shutdown. shutdownGracePeriod is a KubeletConfiguration
 # field with no equivalent CLI flag, so it's dropped into a config-dir that k3s
@@ -192,6 +193,15 @@ cat >> /etc/rancher/k3s/config.yaml << EOF
 kubelet-arg:
   - "config-dir=${KUBELET_CONF_DIR}"
 EOF
+
+# config-manager writes the registry config k3s reads (the image's registries.yaml plus the
+# miner's Docker Hub auth). Without it registry.chutes.ai has no client certificate: stop here.
+K3S_REGISTRIES="/run/rancher/k3s/registries.yaml"
+if [[ ! -f "$K3S_REGISTRIES" ]]; then
+    log "ERROR: $K3S_REGISTRIES not found (config-manager)"
+    exit 1
+fi
+echo "private-registry: ${K3S_REGISTRIES}" >> /etc/rancher/k3s/config.yaml
 log "Kubelet graceful shutdown configured (config-dir=$KUBELET_CONF_DIR, grace 30s)"
 
 # Log the configuration for debugging

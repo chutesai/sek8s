@@ -5,7 +5,7 @@ kind: Config
 clusters:
   - name: authz-webhook
     cluster:
-      server: https://127.0.0.1:{{ admission_port | default(8443) }}/authorize
+      server: https://127.0.0.1:{{ admission_port }}/authorize
       certificate-authority: /etc/admission-controller/certs/server.crt
 users:
   - name: apiserver

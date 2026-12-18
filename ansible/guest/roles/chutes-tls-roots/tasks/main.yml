@@ -1,0 +1,25 @@
+---
+# chutes-tls-roots — the root certificates that Chutes hosts (cvm.chutes.ai,
+# registry.chutes.ai, api.chutes.ai) chain to, installed under /etc/chutes (measured by RTMR3).
+#
+# files/roots/ holds one PEM file per root certificate, and every file there is joined into the
+# installed file. Connections to those hosts name that file as their trust store; every other
+# connection keeps using the system store. Roots only, so a renewed server certificate or
+# intermediate needs no change here.
+
+- name: Ensure /etc/chutes/tls directory exists
+  ansible.builtin.file:
+    path: /etc/chutes/tls
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the Chutes TLS root certificates
+  ansible.builtin.assemble:
+    src: roots
+    remote_src: false
+    dest: /etc/chutes/tls/chutes-roots.crt
+    owner: root
+    group: root
+    mode: '0644'

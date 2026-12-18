@@ -1,5 +1,5 @@
 # vim: ft=apparmor
-# sek8s-cache-deny — deny access to HF model cache volume
+# sek8s-cache-deny — deny access to HF model cache volume and to the guest's block devices
 # Included by profiles that must NOT access /var/snap/cache/.
 # Services that need cache access use their own named profile
 # (applied via systemd AppArmorProfile=) which does not include
@@ -8,3 +8,17 @@
 
   {{ deny_kw }} /var/snap/cache/ rwlk,
   {{ deny_kw }} /var/snap/cache/** rwlk,
+
+  # The block devices under the cache, storage and config filesystems, including the decrypted
+  # dm-crypt mappings: reading one gives the filesystem's contents without its paths, so the
+  # path denies above (and in sek8s-secrets-deny) would not apply. Symlinks such as
+  # /dev/mapper/cache and /dev/disk/by-label/* resolve to these names. mknod is denied so a new
+  # node for the same device cannot be made under another path.
+  {{ deny_kw }} /dev/vd* rw,
+  {{ deny_kw }} /dev/sd* rw,
+  {{ deny_kw }} /dev/nvme* rw,
+  {{ deny_kw }} /dev/dm-* rw,
+  {{ deny_kw }} /dev/mapper/** rw,
+  {{ deny_kw }} /dev/nbd* rw,
+  {{ deny_kw }} /dev/loop* rw,
+  {{ deny_kw }} capability mknod,

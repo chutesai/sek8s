@@ -46,7 +46,10 @@ FETCH_ATTEMPTS=0
 CA_DIR="/run/chutes/vm-root-ca"
 CLIENT_CERT="${CA_DIR}/ca.crt"
 CLIENT_KEY="${CA_DIR}/ca.key"
-API_CA_CERT="/etc/ssl/certs/ca-certificates.crt"
+API_CA_CERT="/etc/chutes/tls/chutes-roots.crt"
+# Every curl in the initramfs also passes --capath /etc/chutes/tls: without it curl trusts its
+# compiled-in CA directory as well as --cacert. That directory holds no hashed certificates, so
+# only the roots file is trusted.
 
 # Endpoints (paths are stable, not configurable). TDX_BASE_URL comes from /etc/tdx-luks.conf.
 API_ENDPOINT="${TDX_BASE_URL}/servers/boot/attestation"
@@ -146,6 +149,51 @@ unmount_config_volume() {
     fi
 }
 
+# The guest address (from the host-written config volume) must lie in private address space,
+# where the chute egress NetworkPolicy blocks traffic, and clear of the cluster's pod and service
+# ranges. Same lists as cluster_cidr / service_cidr in Ansible and the chutes-cvm launch config;
+# a test keeps them equal.
+GUEST_PRIVATE_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
+GUEST_CLUSTER_CIDRS="10.42.0.0/16 10.43.0.0/16"
+
+# ipv4_to_int <dotted quad>: the address as an integer; non-zero for anything else.
+ipv4_to_int() {
+    case "$1" in *[!0-9.]* | *..* | .* | *.) return 1 ;; esac
+    local IFS=. o
+    # shellcheck disable=SC2086
+    set -- $1
+    [ $# -eq 4 ] || return 1
+    for o in "$@"; do
+        case "$o" in 0?*) return 1 ;; esac  # no leading zeros (shell arithmetic reads octal)
+        [ "$o" -le 255 ] || return 1
+    done
+    echo $(( ($1 << 24) | ($2 << 16) | ($3 << 8) | $4 ))
+}
+
+prefix_mask() {
+    if [ "$1" -eq 0 ]; then echo 0; else echo $(( (0xFFFFFFFF << (32 - $1)) & 0xFFFFFFFF )); fi
+}
+
+# guest_address_allowed <address/prefix>
+guest_address_allowed() {
+    local addr="${1%/*}" plen="${1#*/}" a cidr base bl m
+    [ "$plen" != "$1" ] || return 1
+    case "$plen" in '' | *[!0-9]*) return 1 ;; esac
+    [ "$plen" -le 32 ] || return 1
+    a=$(ipv4_to_int "$addr") || return 1
+    for cidr in $GUEST_CLUSTER_CIDRS; do
+        base=$(ipv4_to_int "${cidr%/*}"); bl=${cidr#*/}
+        m=$(prefix_mask $(( plen < bl ? plen : bl )))
+        [ $(( a & m )) -eq $(( base & m )) ] && return 1
+    done
+    for cidr in $GUEST_PRIVATE_CIDRS; do
+        base=$(ipv4_to_int "${cidr%/*}"); bl=${cidr#*/}
+        m=$(prefix_mask "$bl")
+        [ "$plen" -ge "$bl" ] && [ $(( a & m )) -eq "$base" ] && return 0
+    done
+    return 1
+}
+
 setup_network() {
     local cfg_mount="/run/tdx-config"
     local netconfig="$cfg_mount/network-config.yaml"
@@ -167,6 +215,18 @@ setup_network() {
         log_failure_msg "Failed to detect interface or parse network-config.yaml"
         return 1
     fi
+    # Fatal on debug builds too (not handle_failure): the cluster cannot run correctly on such
+    # an address, so there is nothing to diagnose by booting on.
+    if ! guest_address_allowed "$ip_addr"; then
+        log_end_msg 1
+        log_failure_msg "Guest address $ip_addr is not in a private range clear of the cluster ranges ($GUEST_CLUSTER_CIDRS) — powering off"
+        echo "GUEST-ADDRESS-REFUSED: $ip_addr" > /dev/kmsg 2>/dev/null || true
+        poweroff -f
+        exit 1
+    fi
+    # The ranges are checked here only: on the root filesystem, process-config.py requires the
+    # address netplan applies to be exactly this one.
+    printf '%s\n' "$ip_addr" > /run/chutes/guest-address
     log_end_msg 0
 
     log_begin_msg "Configuring $iface with $ip_addr"
@@ -252,6 +312,7 @@ fetch_nonce() {
         --max-time $TIMEOUT \
         --retry 0 \
         --cacert "$API_CA_CERT" \
+        --capath /etc/chutes/tls \
         --cert "$CLIENT_CERT" \
         --key "$CLIENT_KEY" \
         -o "$response_file" \
@@ -331,6 +392,7 @@ fetch_luks_key() {
             --max-time $TIMEOUT \
             --retry 0 \
             --cacert "$API_CA_CERT" \
+            --capath /etc/chutes/tls \
             --cert "$CLIENT_CERT" \
             --key "$CLIENT_KEY" \
             -d "$body" \

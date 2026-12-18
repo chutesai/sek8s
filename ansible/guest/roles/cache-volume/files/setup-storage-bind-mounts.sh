@@ -21,6 +21,22 @@ fi
 
 # --- Helpers ---
 
+# Exit unless every existing component of $STORAGE_BASE/<rel> is a real directory, not a link.
+# Files on the volume are written at runtime (a hostPath pod mounts chutes-agent), and each
+# step below would follow a link off it: mkdir -p, find -delete, rsync --delete, mount --bind,
+# chown/chmod -R.
+require_real_dirs() {
+    local rel="$1" path="$STORAGE_BASE" part
+    local IFS=/
+    for part in $rel; do
+        path="$path/$part"
+        if [[ -L "$path" ]] || { [[ -e "$path" ]] && [[ ! -d "$path" ]]; }; then
+            log "ERROR: $path is not a directory; refusing to use the storage volume"
+            exit 1
+        fi
+    done
+}
+
 # One-time sync from root filesystem to storage, protected by a completion marker.
 # If no marker exists the storage dir is wiped first to handle partially-interrupted syncs.
 # Args: $1 = root fs path (source), $2 = storage path (destination), $3 = marker name
@@ -39,25 +55,7 @@ sync_once() {
 
     log "No sync marker for $name, cleaning and syncing from $root_path"
     find "$storage_path" -mindepth 1 ! -name "lost+found" -delete 2>/dev/null || true
-    # The exclude is anchored (leading /) so it means this tree's own server/token and not any
-    # */server/token deeper in it. It is excluded because rsync is in @{confined_bins} and so auto-attaches to
-    # sek8s.deny-sensitive-default, whose sek8s-secrets-deny denies the k3s cluster token.
-    # That deny is aimed at shells and interpreters, not at this first-boot seed, but AppArmor
-    # attaches by binary so rsync cannot be excepted from it. Denied reads make rsync exit 23
-    # and, on an enforcing (production) build with a fresh storage volume, that failed the unit
-    # and took k3s down with it. Debug builds never saw it: complain mode does not enforce the
-    # deny, and a volume with a sync marker skips this path entirely.
-    if rsync -a --exclude='lost+found' --exclude='/server/token' "$root_path/" "$storage_path/"; then
-        # Placed separately with `install`, which is NOT in @{confined_bins} and so runs
-        # unconfined. The token must reach storage: k3s keys its bootstrap data to it, so a
-        # regenerated token would not match the database this same sync just copied.
-        if [[ -f "$root_path/server/token" ]]; then
-            mkdir -p "$storage_path/server"
-            if ! install -m 0600 -o root -g root "$root_path/server/token" "$storage_path/server/token"; then
-                log "ERROR: Failed to place k3s token into $storage_path/server"
-                exit 1
-            fi
-        fi
+    if rsync -a --exclude='lost+found' "$root_path/" "$storage_path/"; then
         touch "$marker"
         log "Synced $root_path -> $storage_path ($(du -sh "$storage_path" 2>/dev/null | cut -f1)), marker written"
     else
@@ -66,18 +64,25 @@ sync_once() {
     fi
 }
 
-# Always sync static files from image to storage so new VM images refresh manifests/registries
-# without deleting the storage volume.
-always_sync_manifests() {
-    local src="/var/lib/rancher/k3s/server/manifests"
-    local dest="${STORAGE_BASE}/k3s/server/manifests"
+# Image directories refreshed into storage on every boot ("<root path> <storage subdir>").
+# Each is RTMR3-measured from the root filesystem but read at runtime through a storage bind
+# mount, so the storage copy must equal the current image's or rootfs-verify fails.
+ALWAYS_SYNC_DIRS=(
+    "/var/lib/rancher/k3s/server/manifests k3s/server/manifests"
+    "/var/lib/kubelet/seccomp              kubelet/seccomp"
+)
+
+# Args: $1 = root fs path (source), $2 = storage subdir (destination)
+always_sync_dir() {
+    local src="$1"
+    local dest="${STORAGE_BASE}/$2"
     if [[ -d "$src" ]]; then
         mkdir -p "$dest"
         # --checksum (-c) forces content-based comparison rather than mtime/size
         if rsync -ac --delete "$src/" "$dest/"; then
-            log "Synced manifests: $src -> $dest"
+            log "Synced $src -> $dest"
         else
-            log "ERROR: Failed to sync manifests"
+            log "ERROR: Failed to sync $src"
             exit 1
         fi
     fi
@@ -93,67 +98,12 @@ always_sync_admission_certs() {
     local dest="${STORAGE_BASE}/admission-controller-certs"
     if [[ -d "$src" ]]; then
         mkdir -p "$dest"
-        if rsync -a --delete "$src/" "$dest/"; then
+        # --checksum (-c): a same-size, same-mtime openssl.cnf with other content is replaced too.
+        if rsync -ac --delete "$src/" "$dest/"; then
             log "Synced admission certs: $src -> $dest"
         else
             log "ERROR: Failed to sync admission certs"
             exit 1
-        fi
-    fi
-}
-
-# Evict admission webhooks from kine so k3s can bootstrap without the admission controller
-# blocking internal operations (the service isn't running yet at boot). k3s will re-create
-# them from the static manifests after startup completes.
-evict_stale_webhooks() {
-    local db="${STORAGE_BASE}/k3s/server/db/state.db"
-    if [[ -f "$db" ]]; then
-        if python3 - "$db" <<'PYEOF'
-import sqlite3
-import sys
-db = sys.argv[1]
-conn = sqlite3.connect(db)
-for resource_type, name in [
-    ("validatingwebhookconfigurations", "admission-controller-webhook"),
-    ("mutatingwebhookconfigurations", "admission-controller-mutating-webhook"),
-]:
-    key = f"/registry/{resource_type}/{name}"
-    cur = conn.execute("DELETE FROM kine WHERE name = ?", (key,))
-    if cur.rowcount:
-        print(f"Evicted {key}")
-conn.commit()
-conn.close()
-PYEOF
-        then
-            log "Evicted stale admission webhooks from kine"
-        else
-            log "WARNING: Failed to evict admission webhooks from kine"
-        fi
-    fi
-}
-
-# Evict k3s addon tracking entries from kine so the deploy controller re-applies all static
-# manifests on every boot. k3s tracks applied manifests via Addon CRs with content hashes;
-# deleting these forces a fresh apply on next start. Running unconditionally is safe because
-# re-applying manifests is idempotent, and it avoids edge cases where file sync completed on
-# a prior boot but addon tracking was never cleared.
-evict_stale_addons() {
-    local db="${STORAGE_BASE}/k3s/server/db/state.db"
-    if [[ -f "$db" ]]; then
-        if python3 - "$db" <<'PYEOF'
-import sqlite3
-import sys
-db = sys.argv[1]
-conn = sqlite3.connect(db)
-cur = conn.execute("DELETE FROM kine WHERE name LIKE '/registry/k3s.cattle.io/addons/%'")
-print(f"Evicted {cur.rowcount} addon tracking entries")
-conn.commit()
-conn.close()
-PYEOF
-        then
-            log "Evicted stale addon tracking from kine (k3s will re-apply all static manifests)"
-        else
-            log "WARNING: Failed to evict addon tracking from kine"
         fi
     fi
 }
@@ -216,6 +166,34 @@ MOUNT_ONLY=(
     "chutes-agent               /var/lib/chutes/agent"
 )
 
+# Every storage path used below, checked before any of them is touched.
+for entry in "${SYNC_MOUNTS[@]}" "${MOUNT_ONLY[@]}"; do
+    read -r storage_subdir _ <<< "$entry"
+    require_real_dirs "$storage_subdir"
+done
+for entry in "${ALWAYS_SYNC_DIRS[@]}"; do
+    read -r _ storage_subdir <<< "$entry"
+    require_real_dirs "$storage_subdir"
+done
+require_real_dirs ".sync-markers"
+require_real_dirs "k3s/init-markers"
+# A marker or registries.yaml that is anything but a regular file would be followed (a link),
+# block the boot (a FIFO), or make every boot re-sync (a directory as a marker).
+not_a_regular_file() {
+    [[ -L "$1" ]] || { [[ -e "$1" ]] && [[ ! -f "$1" ]]; }
+}
+for entry in "${SYNC_MOUNTS[@]}"; do
+    read -r storage_subdir _ <<< "$entry"
+    if not_a_regular_file "${MARKER_DIR}/${storage_subdir}.done"; then
+        log "ERROR: ${MARKER_DIR}/${storage_subdir}.done is a link or not a regular file; refusing to use the storage volume"
+        exit 1
+    fi
+done
+if not_a_regular_file "${STORAGE_BASE}/rancher-config/registries.yaml"; then
+    log "ERROR: ${STORAGE_BASE}/rancher-config/registries.yaml is a link or not a regular file; refusing to use the storage volume"
+    exit 1
+fi
+
 for entry in "${SYNC_MOUNTS[@]}"; do
     read -r storage_subdir root_path <<< "$entry"
     sync_once "$root_path" "${STORAGE_BASE}/${storage_subdir}" "$storage_subdir"
@@ -226,14 +204,14 @@ for entry in "${MOUNT_ONLY[@]}"; do
     mkdir -p "${STORAGE_BASE}/${storage_subdir}" "$root_path"
 done
 
-# Refresh static image files on every boot so new VM images update manifests/registries/certs.
-always_sync_manifests
+# Refresh static image files on every boot so new VM images update manifests, seccomp
+# profiles, registries and certs without deleting the storage volume.
+for entry in "${ALWAYS_SYNC_DIRS[@]}"; do
+    read -r root_path storage_subdir <<< "$entry"
+    always_sync_dir "$root_path" "$storage_subdir"
+done
 always_sync_registries
 always_sync_admission_certs
-
-# Evict webhooks so k3s can bootstrap, then evict addon tracking so it re-applies all manifests.
-evict_stale_webhooks
-evict_stale_addons
 
 for entry in "${SYNC_MOUNTS[@]}" "${MOUNT_ONLY[@]}"; do
     read -r storage_subdir root_path <<< "$entry"
@@ -244,10 +222,15 @@ done
 
 # k3s: ensure required subdirectories exist
 mkdir -p "${STORAGE_BASE}/k3s/init-markers"
-mkdir -p "${STORAGE_BASE}/k3s/credentials"
 mkdir -p "$MARKER_DIR"
 
-# chutes-agent: pod-friendly ownership (must match runAsUser/runAsGroup in pod spec)
+# chutes-agent: pod-friendly ownership (must match runAsUser/runAsGroup in pod spec). A hard link
+# here can be another name for a file elsewhere on the volume (an image blob, a k3s manifest), which
+# the chown would hand to the agent pod, so only directories and single-link regular files stay.
+find "${STORAGE_BASE}/chutes-agent" -mindepth 1 \( \( -type f -links +1 \) -o \( ! -type f ! -type d \) \) \
+    -print -delete | while IFS= read -r path; do
+    log "Removed ${path}: not a directory or a single-link regular file"
+done
 chown -R 1000:1000 "${STORAGE_BASE}/chutes-agent"
 chmod -R 755 "${STORAGE_BASE}/chutes-agent"
 

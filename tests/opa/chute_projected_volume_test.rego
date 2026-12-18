@@ -86,9 +86,7 @@ test_allow_chute_pod_hostpath_and_emptydir if {
 	count({m | deny[m]; contains(m, "projected volume")}) == 0 with input as {"request": req}
 }
 
-# --- serviceAccountName: the other half of the escalation --------------------------
-# The `agent` SA holds secrets get/list/watch in chutes, and miner-credentials (the seed) lives
-# there. A chute naming that SA plus a projected token source was a direct read of the seed.
+# --- serviceAccountName: chutes run as the default account --------------------------
 
 sa_msg(name) := sprintf(
 	"Chutes namespace: chute workload may not select serviceAccountName '%s'; chutes run as the unprivileged default account",

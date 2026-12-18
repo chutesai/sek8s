@@ -12,8 +12,8 @@ WantedBy=multi-user.target
 
 [Service]
 Type=notify
-EnvironmentFile=-/etc/default/%N
-EnvironmentFile=-/etc/sysconfig/%N
+# Only the measured env file (under /etc/systemd/system); /etc/default and /etc/sysconfig are not
+# read.
 EnvironmentFile=-/etc/systemd/system/k3s.service.env
 KillMode=process
 Delegate=yes
@@ -29,4 +29,4 @@ RestartSec=5s
 ExecStartPre=-/sbin/modprobe br_netfilter
 ExecStartPre=-/sbin/modprobe overlay
 ExecStartPre=/usr/bin/install -d -m 0755 -o root -g root {{ k3s_server_location }}
-ExecStart=/usr/local/bin/k3s server --data-dir {{ k3s_server_location }} {{ k3s_extra_server_args }}
+ExecStart=/usr/local/bin/k3s server --data-dir {{ k3s_server_location }} --pause-image {{ k3s_pause_image }} {{ k3s_extra_server_args }}

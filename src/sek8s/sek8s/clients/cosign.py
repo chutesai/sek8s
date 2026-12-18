@@ -34,6 +34,17 @@ _MTLS_CLIENT_CERT = Path(os.environ.get("SEK8S_MTLS_CLIENT_CERT", MTLS_CLIENT_CE
 _MTLS_CLIENT_KEY = Path(os.environ.get("SEK8S_MTLS_CLIENT_KEY", MTLS_CLIENT_KEY))
 
 
+def _cosign_env(config: CosignVerificationConfig) -> dict[str, str]:
+    """Environment for one cosign run: names the signature repository when configured.
+
+    cosign keeps the system trust store, including for registry.chutes.ai: it also fetches
+    Sigstore's TUF metadata for the Rekor key, which the Chutes roots do not cover.
+    """
+    if config.signature_repository:
+        return {**_COSIGN_ENV, "COSIGN_REPOSITORY": config.signature_repository}
+    return _COSIGN_ENV
+
+
 def _registry_mtls_args() -> list[str]:
     """`--registry-client-cert/key` flags for registry.chutes.ai mTLS, when the leaf exists."""
     if _MTLS_CLIENT_CERT.exists() and _MTLS_CLIENT_KEY.exists():
@@ -76,8 +87,25 @@ def _extract_verified_digest(stdout: str) -> Optional[str]:
 class CosignClient:
     """Client for verifying container image signatures via cosign subprocess."""
 
+    # Bound on remembered failure details.
+    _MAX_FAILURE_DETAILS = 512
+
     def __init__(self) -> None:
-        pass
+        self._failure_details: dict[str, str] = {}
+
+    def failure_detail(self, image: str) -> Optional[str]:
+        """Return why the last verify of *image* failed, if it did."""
+        return self._failure_details.get(image)
+
+    def _record(self, image: str, detail: Optional[str]) -> None:
+        if detail is None:
+            self._failure_details.pop(image, None)
+            return
+        if len(self._failure_details) >= self._MAX_FAILURE_DETAILS:
+            self._failure_details.clear()
+        # Last line of cosign's stderr carries the cause.
+        lines = [line for line in detail.strip().splitlines() if line.strip()]
+        self._failure_details[image] = (lines[-1] if lines else "cosign failed")[:300]
 
     async def verify(
         self,
@@ -109,6 +137,7 @@ class CosignClient:
         """Verify using public key."""
         if not config.public_key or not config.public_key.exists():
             logger.error("Cosign public key not found: %s", config.public_key)
+            self._record(image, f"cosign public key not found: {config.public_key}")
             return (False, None)
 
         cmd = [
@@ -126,10 +155,14 @@ class CosignClient:
         cmd.extend(_registry_mtls_args())
         cmd.append(image)
 
-        success, stdout, stderr = await self._run_cosign(cmd, timeout=timeout)
+        success, stdout, stderr = await self._run_cosign(
+            cmd, timeout=timeout, env=_cosign_env(config)
+        )
         if not success:
             logger.warning("Cosign verify failed for %s: %s", image, stderr)
+            self._record(image, stderr)
             return (False, None)
+        self._record(image, None)
         return (True, _extract_verified_digest(stdout))
 
     async def _verify_keyless(
@@ -159,7 +192,10 @@ class CosignClient:
             cmd.extend(["--fulcio-url", config.fulcio_url])
         cmd.extend(_registry_mtls_args())
 
-        success, stdout, _stderr = await self._run_cosign(cmd, timeout=timeout)
+        success, stdout, stderr = await self._run_cosign(
+            cmd, timeout=timeout, env=_cosign_env(config)
+        )
+        self._record(image, None if success else stderr)
         if success:
             try:
                 result = json.loads(stdout)
@@ -170,11 +206,11 @@ class CosignClient:
                 return (False, None)
         return (False, None)
 
+    # Every phrase holds a space, which an image reference cannot: a run's output names the
+    # image, and the name is the tenant's.
     _RATE_LIMIT_PATTERNS = [
-        re.compile(r"\brate\s*limit", re.IGNORECASE),
-        re.compile(r"\b429\b"),
+        re.compile(r"\brate limit", re.IGNORECASE),
         re.compile(r"too many requests", re.IGNORECASE),
-        re.compile(r"pull rate limit", re.IGNORECASE),
     ]
     _CONNECTION_FAILURE_INDICATORS = [
         "connection refused",
@@ -190,16 +226,18 @@ class CosignClient:
         self,
         cmd: list[str],
         timeout: float = 60.0,
+        env: Optional[dict[str, str]] = None,
     ) -> tuple[bool, str, str]:
         """Run cosign command. Returns (success, stdout, stderr).
-        Raises CosignRateLimitError or CosignVerificationUnavailableError when detected.
+        Raises CosignRateLimitError or CosignVerificationUnavailableError when a failed run's
+        errors show one, and CosignVerificationUnavailableError when the run times out.
         """
         try:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=_COSIGN_ENV,
+                env=env or _COSIGN_ENV,
             )
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
                 process.communicate(), timeout=timeout
@@ -207,9 +245,9 @@ class CosignClient:
             stdout = stdout_bytes.decode("utf-8", errors="replace")
             stderr = stderr_bytes.decode("utf-8", errors="replace")
 
-            combined = f"{stdout}\n{stderr}"
+            errors = stderr if process.returncode != 0 else ""
             matched_pattern = next(
-                (p.pattern for p in self._RATE_LIMIT_PATTERNS if p.search(combined)),
+                (p.pattern for p in self._RATE_LIMIT_PATTERNS if p.search(errors)),
                 None,
             )
             if matched_pattern:
@@ -226,9 +264,9 @@ class CosignClient:
                     "Cosign verification rate limited by upstream registry"
                 )
             if process.returncode != 0:
-                combined_lower = combined.lower()
+                errors_lower = errors.lower()
                 if any(
-                    ind in combined_lower for ind in self._CONNECTION_FAILURE_INDICATORS
+                    ind in errors_lower for ind in self._CONNECTION_FAILURE_INDICATORS
                 ):
                     raise CosignVerificationUnavailableError(
                         stderr or stdout or "Registry/network unavailable"
@@ -238,7 +276,12 @@ class CosignClient:
             raise
         except asyncio.TimeoutError:
             logger.error("Cosign timeout after %.0fs", timeout)
-            return (False, "", "timeout")
+            process.kill()
+            await process.wait()
+            # An unfinished run says nothing about the signature: retryable, not invalid.
+            raise CosignVerificationUnavailableError(
+                f"cosign timed out after {timeout:.0f}s"
+            )
         except FileNotFoundError:
             logger.error("Cosign binary not found")
             return (False, "", "cosign not found")

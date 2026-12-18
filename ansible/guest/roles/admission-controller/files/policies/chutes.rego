@@ -47,13 +47,10 @@ chutes_apply_pod_spec_rules if {
 	input.request.kind.kind != "Pod"
 }
 
-# In chutes namespace no pod/container may run as root (UID 0). There is exactly
-# one exception: the init container named "cache-init" with image parachutes/cache-cleaner*
-# may run as root to chmod the hostPath cache dir that kubelet may create as root.
-# To allow root anywhere else, the only place to change is chutes_is_cache_cleaner_init
-# and the logic in chutes_container_runs_root_denied below.
+# In chutes namespace no pod/container may run as root (UID 0), with no exception.
 
-# ONLY root exception: cache-init with parachutes/cache-cleaner (name + image).
+# The cache cleaner init container: cache-init with parachutes/cache-cleaner (name + image).
+# It is the one container that may mount the cache root, and it runs its entrypoint only.
 # Image from Docker Hub is e.g. parachutes/cache-cleaner:release-next-latest (no docker.io prefix in spec).
 chutes_is_cache_cleaner_init(container) if {
 	container.name == "cache-init"
@@ -70,18 +67,10 @@ chutes_effective_run_as_user(container, pod_spec) := uid if {
 	uid := pod_spec.securityContext.runAsUser
 }
 
-# True when this container runs as root and that is not allowed (deny).
-# Single place for root-denial logic: main/ephemeral always denied if root;
-# init denied if root unless chutes_is_cache_cleaner_init(container).
-chutes_container_runs_root_denied(container, pod_spec, is_init_container) if {
+# True when this container runs as root (deny). Single place for root-denial logic: main,
+# init and ephemeral containers alike.
+chutes_container_runs_root_denied(container, pod_spec, _) if {
 	chutes_effective_run_as_user(container, pod_spec) == 0
-	not is_init_container
-}
-
-chutes_container_runs_root_denied(container, pod_spec, is_init_container) if {
-	chutes_effective_run_as_user(container, pod_spec) == 0
-	is_init_container
-	not chutes_is_cache_cleaner_init(container)
 }
 
 # Deny chutes namespace if pod-level runAsUser is root
@@ -254,7 +243,8 @@ deny contains msg if {
 # CHUTES NAMESPACE: runAsNonRoot FOR NON-CHUTE WORKLOADS
 # =============================================================================
 # All pods in chutes must set runAsNonRoot: true except the chute workload: a Job
-# (and the Pod that Job creates) from build_chute_job, which uses cache-init with runAsUser: 0.
+# (and the Pod that Job creates) from build_chute_job, which sets runAsUser on the pod and its
+# containers instead; the rules above refuse UID 0 there.
 # Only Job and Pod with label chutes/chute: "true" are treated as chute workloads;
 # Deployment/StatefulSet/DaemonSet/ReplicaSet/CronJob with that label are not legitimate.
 
@@ -314,31 +304,12 @@ deny contains msg if {
 # =============================================================================
 # Defense-in-depth: the mutating webhook sets automountServiceAccountToken: false
 # before validation runs. These rules catch anything the mutator misses.
-#
-# Exception: the agent Deployment needs in-cluster API access. At the Pod level
-# we verify the request originates from a system controller (replicaset-controller),
-# not the miner, to prevent a miner from creating a bare pod that mimics the agent.
-
-chutes_agent_sa_token_exempt if {
-	input.request.kind.kind == "Pod"
-	helpers.is_system_or_controller_user
-	input.request.object.metadata.labels["app.kubernetes.io/name"] == "agent"
-	has_agent_image(input.request.object.spec)
-}
-
-chutes_agent_sa_token_exempt if {
-	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
-	helpers.is_system_or_controller_user
-	input.request.object.spec.template.metadata.labels["app.kubernetes.io/name"] == "agent"
-	has_agent_image(input.request.object.spec.template.spec)
-}
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
 	input.request.kind.kind == "Pod"
 	helpers.is_pod_resource
-	not chutes_agent_sa_token_exempt
 	not input.request.object.spec.automountServiceAccountToken == false
 	msg := "Chutes namespace: pod spec must set automountServiceAccountToken: false"
 }
@@ -348,7 +319,6 @@ deny contains msg if {
 	input.request.namespace == "chutes"
 	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
 	helpers.is_pod_resource
-	not chutes_agent_sa_token_exempt
 	not input.request.object.spec.template.spec.automountServiceAccountToken == false
 	msg := "Chutes namespace: pod spec must set automountServiceAccountToken: false"
 }
@@ -485,6 +455,48 @@ deny contains msg if {
 }
 
 # =============================================================================
+# CHUTES NAMESPACE: CONTAINER PRIVILEGES
+# =============================================================================
+# Every container of a Pod runs with allowPrivilegeEscalation: false and drops all
+# capabilities, so a non-root process holds none and cannot gain any. No container in the
+# namespace can then open a raw socket, and a pod sends only from the address the network
+# plugin gave it.
+#
+# The mutating webhook sets these fields on Pod CREATE; this is the check that it did.
+
+chutes_pod_containers(spec) := array.concat(
+	object.get(spec, "containers", []),
+	object.get(spec, "initContainers", []),
+)
+
+# The runtime treats only the word ALL (any case) as every capability; another spelling such as
+# CAP_ALL names no capability and drops nothing.
+chutes_drops_all(container) if {
+	some cap in object.get(container, ["securityContext", "capabilities", "drop"], [])
+	upper(cap) == "ALL"
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "Pod"
+	helpers.is_pod_resource
+	some container in chutes_pod_containers(input.request.object.spec)
+	object.get(container, ["securityContext", "allowPrivilegeEscalation"], true) != false
+	msg := sprintf("Chutes namespace: container '%s' must set allowPrivilegeEscalation: false", [container.name])
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "Pod"
+	helpers.is_pod_resource
+	some container in chutes_pod_containers(input.request.object.spec)
+	not chutes_drops_all(container)
+	msg := sprintf("Chutes namespace: container '%s' must drop its default capabilities", [container.name])
+}
+
+# =============================================================================
 # CHUTES NAMESPACE: NO envFrom
 # =============================================================================
 # envFrom bulk-injects all keys from a ConfigMap/Secret as env vars, bypassing
@@ -582,86 +594,44 @@ deny contains msg if {
 }
 
 # =============================================================================
-# CHUTES NAMESPACE: SECCOMP PROFILE ENFORCEMENT
+# CHUTES NAMESPACE: SECCOMP PROFILE
 # =============================================================================
-# Containerd defaults to user-workload.json (set at VM build time). Any
-# explicit seccompProfile override — even RuntimeDefault or Localhost —
-# would weaken or replace it. Deny all seccompProfile specifications.
+# Every chutes Pod runs under user-workload.json from the kubelet's seccomp directory. The
+# mutating webhook sets it at pod level on Pod CREATE (CHUTES_SECCOMP_PROFILE in
+# admission_controller.py); a Pod without it is refused, and no other profile is accepted at pod
+# or container level, in a Pod or in a pod template.
 
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind == "Pod"
-	helpers.is_pod_resource
-	input.request.object.spec.securityContext.seccompProfile
-	msg := "Chutes namespace: seccompProfile must not be specified (containerd default is enforced at build time)"
+chutes_seccomp_profile := {"type": "Localhost", "localhostProfile": "user-workload.json"}
+
+chutes_seccomp_other(security_context) if {
+	profile := object.get(security_context, "seccompProfile", null)
+	profile != null
+	profile != chutes_seccomp_profile
 }
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
 	input.request.kind.kind == "Pod"
-	helpers.is_pod_resource
-	container := input.request.object.spec.containers[_]
-	container.securityContext.seccompProfile
-	msg := sprintf("Chutes namespace: container '%s' must not specify seccompProfile", [container.name])
+	object.get(input.request.object.spec, ["securityContext", "seccompProfile"], null) != chutes_seccomp_profile
+	msg := "Chutes namespace: pod securityContext.seccompProfile must be Localhost user-workload.json"
 }
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
-	input.request.kind.kind == "Pod"
 	helpers.is_pod_resource
-	container := input.request.object.spec.initContainers[_]
-	container.securityContext.seccompProfile
-	msg := sprintf("Chutes namespace: init container '%s' must not specify seccompProfile", [container.name])
+	chutes_seccomp_other(object.get(chute_pod_spec, "securityContext", {}))
+	msg := "Chutes namespace: pod securityContext.seccompProfile may only be Localhost user-workload.json"
 }
 
 deny contains msg if {
 	chutes_apply_pod_spec_rules
 	input.request.namespace == "chutes"
-	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
 	helpers.is_pod_resource
-	input.request.object.spec.template.spec.securityContext.seccompProfile
-	msg := "Chutes namespace: seccompProfile must not be specified (containerd default is enforced at build time)"
-}
-
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
-	helpers.is_pod_resource
-	container := input.request.object.spec.template.spec.containers[_]
-	container.securityContext.seccompProfile
-	msg := sprintf("Chutes namespace: container '%s' must not specify seccompProfile", [container.name])
-}
-
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind == "Job"
-	helpers.is_pod_resource
-	input.request.object.spec.template.spec.securityContext.seccompProfile
-	msg := "Chutes namespace: seccompProfile must not be specified (containerd default is enforced at build time)"
-}
-
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind == "Job"
-	helpers.is_pod_resource
-	container := input.request.object.spec.template.spec.containers[_]
-	container.securityContext.seccompProfile
-	msg := sprintf("Chutes namespace: container '%s' must not specify seccompProfile", [container.name])
-}
-
-deny contains msg if {
-	chutes_apply_pod_spec_rules
-	input.request.namespace == "chutes"
-	input.request.kind.kind == "CronJob"
-	helpers.is_pod_resource
-	input.request.object.spec.jobTemplate.spec.template.spec.securityContext.seccompProfile
-	msg := "Chutes namespace: seccompProfile must not be specified (containerd default is enforced at build time)"
+	some container in chute_spec_containers(chute_pod_spec)
+	chutes_seccomp_other(object.get(container, "securityContext", {}))
+	msg := sprintf("Chutes namespace: container '%s' securityContext.seccompProfile may only be Localhost user-workload.json", [container.name])
 }
 
 # =============================================================================
@@ -885,6 +855,51 @@ deny contains msg if {
 }
 
 # =============================================================================
+# CHUTES NAMESPACE: THE ROOT INIT CONTAINER RUNS ITS IMAGE ENTRYPOINT ONLY
+# =============================================================================
+# cache-init is the one container that may run as root, on the basis that it runs its signed
+# image's entrypoint and nothing else. `command` is refused for every init container above; this
+# refuses `args` for it as well, in any pod of the namespace and not only in chute workloads.
+
+chutes_cache_init_args_msg(container) := sprintf(
+	"Chutes namespace: init container '%s' must not set args (it runs its image entrypoint only)",
+	[container.name],
+)
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "Pod"
+	helpers.is_pod_resource
+	some container in object.get(input.request.object.spec, "initContainers", [])
+	chutes_is_cache_cleaner_init(container)
+	container.args
+	msg := chutes_cache_init_args_msg(container)
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
+	helpers.is_pod_resource
+	some container in object.get(input.request.object.spec.template.spec, "initContainers", [])
+	chutes_is_cache_cleaner_init(container)
+	container.args
+	msg := chutes_cache_init_args_msg(container)
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	input.request.kind.kind == "CronJob"
+	helpers.is_pod_resource
+	some container in object.get(input.request.object.spec.jobTemplate.spec.template.spec, "initContainers", [])
+	chutes_is_cache_cleaner_init(container)
+	container.args
+	msg := chutes_cache_init_args_msg(container)
+}
+
+# =============================================================================
 # CHUTES NAMESPACE: NO LIFECYCLE HOOKS
 # =============================================================================
 # The command rules exist so only the signed image's code runs. A lifecycle hook voids that: it
@@ -1000,6 +1015,61 @@ deny contains msg if {
 }
 
 # =============================================================================
+# CHUTES NAMESPACE: NO SECRET OR CONFIGMAP KEYS IN ENV, NO IMAGE PULL SECRETS
+# =============================================================================
+# The volume type allowlist and the envFrom rule keep Secrets and ConfigMaps out of a pod's
+# filesystem and bulk env. An env entry with valueFrom.secretKeyRef or valueFrom.configMapKeyRef
+# reads one key the same way, and imagePullSecrets hands a Secret to the kubelet for the pull, so
+# all three are refused: a user who may create pods here needs none of them. System and controller
+# users are exempt.
+
+chutes_key_ref_kinds := ["secretKeyRef", "configMapKeyRef"]
+
+chutes_key_ref_env_msg(entry) := sprintf(
+	"Chutes namespace: container '%s' env '%s' must not use valueFrom.%s",
+	[entry[0].name, entry[1].name, entry[2]],
+)
+
+chutes_key_ref_env(spec) := [[container, env, kind] |
+	some container in chutes_all_containers(spec)
+	some env in object.get(container, "env", [])
+	some kind in chutes_key_ref_kinds
+	object.get(object.get(env, "valueFrom", {}), kind, null) != null
+]
+
+chutes_pull_secrets_msg := "Chutes namespace: imagePullSecrets is not allowed"
+
+# The pod spec of a chute-namespace workload request, for the kinds the rules above cover.
+chutes_request_pod_spec := input.request.object.spec if {
+	input.request.kind.kind == "Pod"
+}
+
+chutes_request_pod_spec := input.request.object.spec.template.spec if {
+	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
+}
+
+chutes_request_pod_spec := input.request.object.spec.jobTemplate.spec.template.spec if {
+	input.request.kind.kind == "CronJob"
+}
+
+deny contains msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	helpers.is_pod_resource
+	not helpers.is_system_or_controller_user
+	some entry in chutes_key_ref_env(chutes_request_pod_spec)
+	msg := chutes_key_ref_env_msg(entry)
+}
+
+deny contains chutes_pull_secrets_msg if {
+	chutes_apply_pod_spec_rules
+	input.request.namespace == "chutes"
+	helpers.is_pod_resource
+	not helpers.is_system_or_controller_user
+	count(object.get(chutes_request_pod_spec, "imagePullSecrets", [])) > 0
+}
+
+# =============================================================================
 # CHUTES NAMESPACE: NO PROJECTED VOLUMES ON CHUTE WORKLOADS
 # =============================================================================
 # `projected` is a container for exactly the source types the volume allowlist denies: secret,
@@ -1045,13 +1115,9 @@ deny contains msg if {
 # =============================================================================
 # CHUTES NAMESPACE: CHUTE WORKLOADS MAY NOT CHOOSE A SERVICE ACCOUNT
 # =============================================================================
-# Nothing restricted spec.serviceAccountName, so a chute could name any SA in the namespace. The
-# `agent` SA holds secrets get/list/watch in chutes, and 03-k3s-miner-credentials.sh reconciles
-# miner-credentials -- which contains the miner seed -- into that namespace. Combined with a
-# projected serviceAccountToken source (denied above) that was a direct read of the seed over the
-# kube API. Denying both independently means neither step alone suffices.
-#
-# Real chute specs set no serviceAccountName, so they run as `default`, which has no RoleBinding.
+# A chute workload runs as the namespace's `default` service account, which has no RoleBinding.
+# This rule and the projected serviceAccountToken rule above each keep a chute from holding the
+# token of any other account. Real chute specs set no serviceAccountName.
 
 chutes_sa_msg(name) := sprintf(
 	"Chutes namespace: chute workload may not select serviceAccountName '%s'; chutes run as the unprivileged default account",

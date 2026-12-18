@@ -258,7 +258,7 @@ async def _run(repo_id: str, revision: str, path: Path) -> None:
         cache_dir=str(path),
     )
 
-    chmod_tree(path, 0o2775)  # nosec B103
+    chmod_tree(path, 0o2770)  # nosec B103
 
     (path / CACHE_COMPLETE_MARKER).write_text(
         f"{repo_id}\n{revision}", encoding="utf-8"

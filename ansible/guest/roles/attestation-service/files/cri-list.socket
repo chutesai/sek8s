@@ -1,0 +1,21 @@
+[Unit]
+Description=Container runtime view of the chute pods, for the attestation service and admission
+
+[Socket]
+ListenStream=/run/cri-list/list.sock
+# One helper run per connection; the helper reads nothing from the connection.
+Accept=yes
+SocketUser=root
+SocketGroup=cri-list-clients
+SocketMode=0660
+DirectoryMode=0755
+MaxConnections=8
+# No trigger rate limit: reaching systemd's default (200 connections in 2 s) would fail the socket
+# until it is restarted. MaxConnections bounds the helpers running at once. The attestation
+# service connects once per request it serves from a pod; the attestation proxy runs those
+# requests one at a time (EVIDENCE_CONCURRENCY, default 1). The admission controller connects once
+# per chute Pod CREATE it checks; it serves webhook requests concurrently.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

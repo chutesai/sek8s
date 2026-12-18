@@ -662,3 +662,47 @@ class TestCosignValidator:
             gate.set()
             await asyncio.gather(t1, t2)
         assert len(calls) == 2
+
+
+def _launch_key_validator(key_path):
+    config = AdmissionConfig(
+        OPA_URL="http://localhost:8181",
+        ENFORCEMENT_MODE="enforce",
+        LAUNCH_TOKEN_PUBLIC_KEY_PATH=str(key_path),
+    )
+    validator = OPAValidator(config)
+    validator.session = object()  # _ensure_session leaves an existing session alone
+    validator._query_opa = AsyncMock(return_value=[])
+    return validator
+
+
+def _sent_input(validator):
+    return validator._query_opa.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_opa_input_carries_the_launch_token_public_key(
+    tmp_path, valid_admission_review
+):
+    key = tmp_path / "launch-token.pub"
+    key.write_text("-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----\n")
+    validator = _launch_key_validator(key)
+
+    await validator.validate(valid_admission_review)
+
+    assert _sent_input(validator)["launch_token_public_key"] == key.read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_missing_launch_token_key_is_sent_empty_and_read_once_it_appears(
+    tmp_path, valid_admission_review
+):
+    key = tmp_path / "launch-token.pub"
+    validator = _launch_key_validator(key)
+
+    await validator.validate(valid_admission_review)
+    assert _sent_input(validator)["launch_token_public_key"] == ""
+
+    key.write_text("PEM")
+    await validator.validate(valid_admission_review)
+    assert _sent_input(validator)["launch_token_public_key"] == "PEM"

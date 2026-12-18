@@ -3,6 +3,11 @@
 Operational tooling changes: `ansible/host/`, `host-tools/`, `.github/workflows/`.
 Versioned with CalVer `YYYY.MM.PATCH` via `changelogs/ops/VERSION`. Run `make promote-changelogs` to aggregate fragments into the current version section.
 
+## [2026.12.0] - 2026-12-17
+
+### Changed
+- `make lint-local` and `make lint` also lint `tools/`.
+
 ## [2026.10.0] - 2026-10-10
 
 ### Added

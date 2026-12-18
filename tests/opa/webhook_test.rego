@@ -35,3 +35,17 @@ test_allow_system_controller_update_k3s_config if {
 	}
 	not deny["K3s configuration cannot be modified at runtime"] with input as {"request": req}
 }
+
+test_deny_miner_create_gatekeeper_named_webhook if {
+	every kind in ["ValidatingWebhookConfiguration", "MutatingWebhookConfiguration"] {
+		name := "gatekeeper-validating-webhook-configuration"
+		req := {
+			"operation": "CREATE",
+			"kind": {"kind": kind},
+			"name": name,
+			"object": {"metadata": {"name": name}},
+			"userInfo": {"username": "miner"},
+		}
+		deny[sprintf("Creation of new admission webhooks is not allowed: %s", [name])] with input as {"request": req}
+	}
+}

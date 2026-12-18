@@ -74,7 +74,10 @@ deny contains msg if {
 # practice — it's defense-in-depth against hypothetical bypass.
 is_path_traversal(path) if contains(path, "..")
 
-# Cache path: /var/snap/cache exactly or /var/snap/cache/... (not /var/snap/cache-evil)
+# Cache path: /var/snap/cache exactly, or one directory directly below it (a chute's own cache
+# directory). Nothing deeper: a chute writes inside its directory, so every path component
+# below that level is content the chute controls, and a host path is resolved on the host
+# before it is mounted. The cache root itself is mounted only by cache-init (see below).
 is_cache_hostpath(path) if {
 	not is_path_traversal(path)
 	path == "/var/snap/cache"
@@ -82,7 +85,7 @@ is_cache_hostpath(path) if {
 
 is_cache_hostpath(path) if {
 	not is_path_traversal(path)
-	startswith(path, "/var/snap/cache/")
+	regex.match(`^/var/snap/cache/[A-Za-z0-9][A-Za-z0-9._-]*$`, path)
 }
 
 # Image from the validator registry (cosign-verified chute images).
@@ -126,13 +129,13 @@ is_allowed_hostpath(path, obj) if {
 }
 
 # =============================================================================
-# AGENT HOSTPATH: agent label + parachutes/chutes-agent image + chutes namespace
+# AGENT HOSTPATH: agent label + parachutes/chutes-agent image + chutes-system namespace
 # =============================================================================
 
 # Pod
 is_allowed_hostpath(path, obj) if {
 	path == "/var/lib/chutes/agent"
-	input.request.namespace == "chutes"
+	input.request.namespace == "chutes-system"
 	obj.metadata.labels["app.kubernetes.io/name"] == "agent"
 	has_agent_image(obj.spec)
 }
@@ -140,7 +143,7 @@ is_allowed_hostpath(path, obj) if {
 # Deployment/etc: agent label on template
 is_allowed_hostpath(path, obj) if {
 	path == "/var/lib/chutes/agent"
-	input.request.namespace == "chutes"
+	input.request.namespace == "chutes-system"
 	obj.spec.template.metadata.labels["app.kubernetes.io/name"] == "agent"
 	has_agent_image(obj.spec.template.spec)
 }
@@ -225,24 +228,59 @@ deny contains msg if {
 }
 
 # =============================================================================
-# PER-CHUTE CACHE MOUNT MUST MATCH THE LAUNCH TOKEN'S chute_id
+# PER-CHUTE CACHE MOUNT MUST MATCH A VERIFIED LAUNCH TOKEN
 # =============================================================================
-# Stops the per-chute path being pointed at a co-resident chute's directory.
+# The per-chute path must be /var/snap/cache/<chute_id> for the chute_id of the pod's launch token
+# (CHUTES_LAUNCH_JWT in the container named "chute", so a second token elsewhere cannot be selected
+# instead). The token's claims are read only once it verifies: ES256 under the launch-token public
+# key the admission controller passes as input.launch_token_public_key (from the signing-key bundle
+# the initramfs verifies at boot), issuer "chutes". Without the key nothing verifies (fail closed).
 #
-# The signature is not checked here: aegis verifies it at runtime (set_secure_fs, pid 1), so a
-# forged token yields a mount with nothing able to read it. That holds only while nothing executes
-# outside the signed entrypoint -- lifecycle hooks, probe exec, kubectl exec and command overrides
-# are all denied. If any is relaxed, verify here with io.jwt.verify_es256.
-# exp is unchecked: a controller re-creating a pod from an unchanged spec must not be denied.
+# On a new chute Pod the mutating webhook exchanges that token for one bound to this VM, stores it
+# in a Secret the pod reads through valueFrom.secretKeyRef, and records the original in the Pod's
+# chutes.ai/launch-token annotation; the original is what these rules check. Only that webhook
+# writes a secretKeyRef here (cluster users may not, see chutes.rego), so the annotation is read
+# only for a Pod whose token env is one.
+#
+# Images are pinned to a digest only when a Pod is created, so the check is in two parts:
+# - workloads created or updated by a cluster user: the token has not expired;
+# - every Pod created, including by a controller from a template, with or without a cache mount:
+#   the token's image_oci_digest is the digest the chute container is pinned to, so the pod the
+#   exchanged token reaches runs the chute's own image. Expiry is not checked there, so a controller
+#   re-creating a pod from an unchanged template is not refused.
 
-# Read from the container named "chute" so a second token elsewhere cannot be selected instead.
-chutes_declared_chute_id(spec) := chute_id if {
+chutes_launch_tokens(spec) := {token |
 	some container in object.get(spec, "containers", [])
 	container.name == "chute"
 	some env_var in object.get(container, "env", [])
 	env_var.name == "CHUTES_LAUNCH_JWT"
-	[_, payload, _] := io.jwt.decode(object.get(env_var, "value", ""))
-	chute_id := payload.chute_id
+	token := chutes_launch_token(env_var)
+}
+
+chutes_launch_token(env_var) := object.get(env_var, "value", "") if {
+	not chutes_launch_token_exchanged(env_var)
+}
+
+chutes_launch_token(env_var) := annotations["chutes.ai/launch-token"] if {
+	chutes_launch_token_exchanged(env_var)
+	input.request.kind.kind == "Pod"
+	annotations := object.get(input.request.object.metadata, "annotations", {})
+}
+
+chutes_launch_token_exchanged(env_var) if {
+	object.get(object.get(env_var, "valueFrom", {}), "secretKeyRef", null) != null
+}
+
+chutes_launch_claims(spec) := payload if {
+	some token in chutes_launch_tokens(spec)
+	key := object.get(input, "launch_token_public_key", "")
+	key != ""
+	io.jwt.verify_es256(token, key)
+	[header, payload, _] := io.jwt.decode(token)
+	header.alg == "ES256"
+	payload.iss == "chutes"
+	is_string(payload.chute_id)
+	payload.chute_id != ""
 }
 
 # Cache-tree mounts, excluding the root itself (covered above).
@@ -252,15 +290,47 @@ chutes_per_chute_cache_paths(spec) := {path |
 	startswith(path, "/var/snap/cache/")
 }
 
-# Either a different chute, or no readable token (fail closed).
+# Either a different chute, or no token that verifies.
 chutes_cache_path_unverified(spec) := path if {
 	some path in chutes_per_chute_cache_paths(spec)
-	path != sprintf("/var/snap/cache/%s", [chutes_declared_chute_id(spec)])
+	path != sprintf("/var/snap/cache/%s", [chutes_launch_claims(spec).chute_id])
 }
 
 chutes_cache_path_unverified(spec) := path if {
 	some path in chutes_per_chute_cache_paths(spec)
-	not chutes_declared_chute_id(spec)
+	not chutes_launch_claims(spec)
+}
+
+# A verified token whose exp is absent or past.
+chutes_launch_token_expired(spec) if {
+	count(chutes_per_chute_cache_paths(spec)) > 0
+	not is_number(chutes_launch_claims(spec).exp)
+}
+
+chutes_launch_token_expired(spec) if {
+	count(chutes_per_chute_cache_paths(spec)) > 0
+	chutes_launch_claims(spec).exp * 1000000000 <= time.now_ns()
+}
+
+# The digest after "@" in the chute container's image; "" for a tag-only reference.
+chutes_chute_image_digest(spec) := digest if {
+	some container in object.get(spec, "containers", [])
+	container.name == "chute"
+	parts := split(object.get(container, "image", ""), "@")
+	count(parts) == 2
+	digest := parts[1]
+} else := ""
+
+# A verified token, and a chute container not pinned to a digest or pinned to another image than
+# the token's image_oci_digest (absent counts as another).
+chutes_launch_image_unbound(spec) if {
+	chutes_launch_claims(spec)
+	chutes_chute_image_digest(spec) == ""
+}
+
+chutes_launch_image_unbound(spec) if {
+	claims := chutes_launch_claims(spec)
+	object.get(claims, "image_oci_digest", "") != chutes_chute_image_digest(spec)
 }
 
 chutes_cache_binding_msg(path) := sprintf(
@@ -268,24 +338,120 @@ chutes_cache_binding_msg(path) := sprintf(
 	[path],
 )
 
+chutes_launch_expired_msg := "Chutes namespace: the launch token has expired"
+
+chutes_launch_image_msg := "Chutes namespace: the launch token's image_oci_digest is not the chute container's pinned image"
+
+chutes_cluster_user_workload_spec := input.request.object.spec if {
+	input.request.kind.kind == "Pod"
+}
+
+chutes_cluster_user_workload_spec := input.request.object.spec.template.spec if {
+	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
+}
+
+# Workloads from cluster users: path and expiry.
 deny contains msg if {
 	input.request.operation in ["CREATE", "UPDATE"]
 	helpers.is_pod_resource
 	not helpers.is_system_or_controller_user
 	not helpers.is_rollout_restart
 	input.request.namespace == "chutes"
+	msg := chutes_cache_binding_msg(chutes_cache_path_unverified(chutes_cluster_user_workload_spec))
+}
 
+deny contains chutes_launch_expired_msg if {
+	input.request.operation in ["CREATE", "UPDATE"]
+	helpers.is_pod_resource
+	not helpers.is_system_or_controller_user
+	not helpers.is_rollout_restart
+	input.request.namespace == "chutes"
+	chutes_launch_token_expired(chutes_cluster_user_workload_spec)
+}
+
+# Every Pod created, whoever creates it: path and pinned image.
+deny contains msg if {
+	input.request.operation == "CREATE"
 	input.request.kind.kind == "Pod"
+	input.request.namespace == "chutes"
 	msg := chutes_cache_binding_msg(chutes_cache_path_unverified(input.request.object.spec))
+}
+
+deny contains chutes_launch_image_msg if {
+	input.request.operation == "CREATE"
+	input.request.kind.kind == "Pod"
+	input.request.namespace == "chutes"
+	chutes_launch_image_unbound(input.request.object.spec)
+}
+
+# The mutating webhook moves every chute Pod's token into a Secret or denies the Pod; one created
+# with the token still in plain skipped the exchange.
+chutes_launch_plain_msg := "Chutes namespace: the chute container's launch token was not exchanged"
+
+deny contains chutes_launch_plain_msg if {
+	input.request.operation == "CREATE"
+	input.request.kind.kind == "Pod"
+	input.request.namespace == "chutes"
+	some container in object.get(input.request.object.spec, "containers", [])
+	container.name == "chute"
+	some env_var in object.get(container, "env", [])
+	env_var.name == "CHUTES_LAUNCH_JWT"
+	object.get(env_var, "value", "") != ""
+}
+
+# The log shipper and the API know a pod's launch by its chutes/config-id label (required by
+# chutes.rego), and the attestation service binds it into the pod's quote, so it must be the
+# config of the pod's verified launch token.
+chutes_launch_config_label_msg := "Chutes namespace: the pod's config-id label is not the config of its launch token"
+
+chutes_launch_config_labelled(pod) if {
+	chutes_launch_claims(pod.spec).sub == object.get(pod.metadata, ["labels", "chutes/config-id"], "")
+}
+
+deny contains chutes_launch_config_label_msg if {
+	input.request.operation == "CREATE"
+	input.request.kind.kind == "Pod"
+	input.request.namespace == "chutes"
+	not chutes_launch_config_labelled(input.request.object)
+}
+
+# The attestation service binds a chute pod's chutes/chute-id label into its quote, so it must be
+# the chute of the pod's verified launch token.
+chutes_launch_chute_label_msg := "Chutes namespace: the pod's chute-id label is not the chute of its launch token"
+
+chutes_launch_chute_labelled(pod) if {
+	chutes_launch_claims(pod.spec).chute_id == object.get(pod.metadata, ["labels", "chutes/chute-id"], "")
+}
+
+deny contains chutes_launch_chute_label_msg if {
+	input.request.operation == "CREATE"
+	input.request.kind.kind == "Pod"
+	input.request.namespace == "chutes"
+	not chutes_launch_chute_labelled(input.request.object)
+}
+
+# =============================================================================
+# IMAGE VOLUMES
+# =============================================================================
+# An image volume names an OCI reference outside the container lists, so it is
+# neither signature-checked nor pinned to a digest. No workload here uses one;
+# refused for every user and namespace.
+
+image_volume_pod_spec := input.request.object.spec if {
+	input.request.kind.kind == "Pod"
+}
+
+image_volume_pod_spec := input.request.object.spec.template.spec if {
+	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
+}
+
+image_volume_pod_spec := input.request.object.spec.jobTemplate.spec.template.spec if {
+	input.request.kind.kind == "CronJob"
 }
 
 deny contains msg if {
 	input.request.operation in ["CREATE", "UPDATE"]
-	helpers.is_pod_resource
-	not helpers.is_system_or_controller_user
-	not helpers.is_rollout_restart
-	input.request.namespace == "chutes"
-
-	input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
-	msg := chutes_cache_binding_msg(chutes_cache_path_unverified(input.request.object.spec.template.spec))
+	volume := image_volume_pod_spec.volumes[_]
+	object.get(volume, "image", null) != null
+	msg := sprintf("Image volume '%s' is not allowed.", [volume.name])
 }

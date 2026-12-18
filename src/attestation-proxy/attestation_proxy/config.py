@@ -21,6 +21,11 @@ class AttestationProxyConfig(AuthConfig):
     # latest image) -> no signing, unchanged pass-through, so older VMs keep working.
     miner_private_key: Optional[str] = Field(default=None, alias="MINER_PRIVATE_KEY")
     miner_seed: Optional[str] = Field(default=None, alias="MINER_SEED")
+    # The validator user's kubeconfig, mounted from the validator-kubeconfig Secret. Unset on
+    # images that do not mint one; the route then answers 503.
+    validator_kubeconfig_path: Optional[str] = Field(
+        default=None, alias="VALIDATOR_KUBECONFIG_PATH"
+    )
     # Each evidence request forks a chutes-nvevidence run over every GPU; a validator burst
     # of one request per GPU OOM-kills the attestation-service under its MemoryMax. Queued
     # requests past the timeout get a 503 rather than holding the caller indefinitely.

@@ -12,3 +12,4 @@ lock_accounts_preserve:
   - nobody
   - system-manager      # uid 10150, home /opt/sek8s
   - chute-log-shipper   # uid 10151, home /opt/sek8s
+  - cri-list    # uid 10154, no home

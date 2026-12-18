@@ -20,14 +20,45 @@ abi <abi/4.0>,
 include <tunables/global>
 
 # Staged: k3s-encryption-config.yaml — confidential (holds the secretbox key).
-profile sek8s.k3s-init.00-reencrypt-secrets flags=(enforce) {
+profile sek8s.k3s-init.00-verify-secrets-encrypted flags=(enforce) {
   include <abstractions/sek8s-shell-base>
   include <abstractions/sek8s-cache-deny>
   include <abstractions/sek8s-secrets-deny>
 
   # Redundant today (shell-base grants /** rwlkm); kept explicit in case that is narrowed.
-  /run/k3s-init/00-reencrypt-secrets.sh/ r,
-  /run/k3s-init/00-reencrypt-secrets.sh/** r,
+  /run/k3s-init/00-verify-secrets-encrypted.sh/ r,
+  /run/k3s-init/00-verify-secrets-encrypted.sh/** r,
+}
+
+# Staged: miner-credentials.json — confidential (the miner hotkey). The values generators under
+# /etc/chutes/charts/values.d run as `bash <generator>` and inherit this profile via ix.
+profile sek8s.k3s-init.02-chart-values flags=(enforce) {
+  include <abstractions/sek8s-shell-base>
+  include <abstractions/sek8s-cache-deny>
+  include <abstractions/sek8s-secrets-deny>
+
+  /run/k3s-init/02-chart-values.sh/ r,
+  /run/k3s-init/02-chart-values.sh/** r,
+}
+
+# Staged: helm-pubkey.gpg — a public key; helm opens it itself and inherits this profile via ix.
+profile sek8s.k3s-init.02-helm-chart-install flags=(enforce) {
+  include <abstractions/sek8s-shell-base>
+  include <abstractions/sek8s-cache-deny>
+  include <abstractions/sek8s-secrets-deny>
+
+  /run/k3s-init/02-helm-chart-install.sh/ r,
+  /run/k3s-init/02-helm-chart-install.sh/** r,
+}
+
+# Staged: miner-credentials.json — confidential (the miner hotkey).
+profile sek8s.k3s-init.03-k3s-miner-credentials flags=(enforce) {
+  include <abstractions/sek8s-shell-base>
+  include <abstractions/sek8s-cache-deny>
+  include <abstractions/sek8s-secrets-deny>
+
+  /run/k3s-init/03-k3s-miner-credentials.sh/ r,
+  /run/k3s-init/03-k3s-miner-credentials.sh/** r,
 }
 
 # Staged: validator-ss58 — a public address; integrity-critical, not confidential.
@@ -38,14 +69,4 @@ profile sek8s.k3s-init.03-k3s-validator-auth flags=(enforce) {
 
   /run/k3s-init/03-k3s-validator-auth.sh/ r,
   /run/k3s-init/03-k3s-validator-auth.sh/** r,
-}
-
-# Staged: helm-pubkey.gpg — a public key; helm opens it itself and inherits this profile via ix.
-profile sek8s.k3s-init.04-helm-chart-upgrade flags=(enforce) {
-  include <abstractions/sek8s-shell-base>
-  include <abstractions/sek8s-cache-deny>
-  include <abstractions/sek8s-secrets-deny>
-
-  /run/k3s-init/04-helm-chart-upgrade.sh/ r,
-  /run/k3s-init/04-helm-chart-upgrade.sh/** r,
 }

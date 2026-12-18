@@ -37,9 +37,14 @@ The build process creates a hardened Ubuntu VM image with:
 ### Prerequisites
 
 ```bash
-# Ubuntu 22.04/24.04 host with KVM support
+# Ubuntu 26.04 host with KVM support. Its ansible package provides exactly the ansible-core and
+# collections the build requires (ansible_core_version and ansible_collection_versions in
+# ansible/guest/playbooks/group_vars/all.yml).
 sudo apt install ansible libvirt-daemon-system qemu-utils
-ansible-galaxy collection install community.general kubernetes.core ansible.posix
+# On another host, install them for root and use /opt/ansible-core/bin/ansible-playbook:
+sudo python3 -m venv /opt/ansible-core
+sudo /opt/ansible-core/bin/pip install ansible-core==2.20.1
+sudo env HOME=/root /opt/ansible-core/bin/ansible-galaxy collection install -r ansible/guest/requirements.yml
 ```
 
 ### Environment Setup
