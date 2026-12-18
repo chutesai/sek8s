@@ -1,6 +1,7 @@
 [Unit]
 Description=GPU Verification Service
-After=network.target
+# nvidia-smi runs once nvidia-persistenced holds the GPUs (see nvidia-persistenced-config.service).
+After=network.target nvidia-persistenced.service
 ConditionPathExists={{ gpu_verify_script_path }}
 
 [Service]

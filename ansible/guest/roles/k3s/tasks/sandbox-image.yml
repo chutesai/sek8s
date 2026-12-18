@@ -1,0 +1,53 @@
+---
+# The containerd config template is a copy of the config k3s rendered during the build, so the
+# sandbox image is set in the template as well as on the k3s command line.
+- name: Set the sandbox image in the containerd config template
+  ansible.builtin.lineinfile:
+    path: /var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl
+    regexp: '^(\s*)sandbox\s*=.*$'
+    line: '\1sandbox = "{{ k3s_pause_image }}"'
+    backrefs: true
+  register: k3s_sandbox_image
+
+- name: Check the containerd config template carries the sandbox image
+  ansible.builtin.command:
+    cmd: grep -Fq 'sandbox = "{{ k3s_pause_image }}"' /var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl
+  changed_when: false
+
+- name: Restart k3s to apply the sandbox image
+  ansible.builtin.systemd:
+    name: k3s
+    state: restarted
+  when: k3s_sandbox_image.changed
+
+# k3s imports every archive under agent/images at start; k3s-sync-containerd-assets.sh puts this
+# one there at boot. The archive names the image by tag; k3s adds the digest name on import.
+# Pulling by digest makes the runtime check the content.
+- name: Pull the sandbox image by digest
+  ansible.builtin.command:
+    cmd: k3s ctr -n k8s.io images pull --platform linux/amd64 {{ k3s_pause_image }}
+  register: k3s_sandbox_pull
+  retries: 30
+  delay: 5
+  until: k3s_sandbox_pull.rc == 0
+  changed_when: false
+
+- name: Name the sandbox image by tag for the archive
+  ansible.builtin.command:
+    cmd: k3s ctr -n k8s.io images tag --force {{ k3s_pause_image }} {{ k3s_pause_image_tag }}
+  changed_when: false
+
+- name: Create the image archive directory
+  ansible.builtin.file:
+    path: "{{ k3s_pause_image_archive | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Export the sandbox image archive
+  ansible.builtin.command:
+    cmd: >-
+      k3s ctr -n k8s.io images export --platform linux/amd64
+      {{ k3s_pause_image_archive }} {{ k3s_pause_image_tag }}
+  changed_when: true

@@ -55,10 +55,10 @@ def test_graceful_posts_signed_request(tmp_path, miner):
     with patch(
         "chutes_cvm.guest.shutdown.urllib.request.urlopen", side_effect=_urlopen
     ):
-        ip = graceful_shutdown(_write_cfg(tmp_path, miner=miner, vm_ip="10.0.0.9"))
+        ip = graceful_shutdown(_write_cfg(tmp_path, miner=miner, vm_ip="192.168.100.9"))
 
-    assert ip == "10.0.0.9"
-    assert captured["url"] == "http://10.0.0.9:8080/status/system/shutdown"
+    assert ip == "192.168.100.9"
+    assert captured["url"] == "http://192.168.100.9:8080/status/system/shutdown"
     assert captured["method"] == "POST"
     h = captured["headers"]
     assert h["x-chutes-hotkey"] == hk.SS58

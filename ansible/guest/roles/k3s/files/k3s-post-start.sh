@@ -34,12 +34,13 @@ fail_terminal() {
 # tamper. /run/chutes is blanket-denied because it holds the miner seed and mTLS private keys;
 # these files are denied only because they share that directory:
 #   k3s-encryption-config.yaml  SECRET  — contains the secretbox key; confidentiality matters
+#   miner-credentials.json      SECRET  — the miner hotkey, as validated by process-config.py
 #   validator-ss58              public  — an allowlist ADDRESS; only its integrity matters, since
 #                                         altering it would allowlist an attacker's validator
 #   signing-keys/helm-pubkey.gpg public  — the key chart signatures verify AGAINST; likewise
 #                                         integrity-critical, confidentiality irrelevant
 # The staging grant is read-only and the blanket profile denies this tree outright, so integrity
-# holds for all three regardless of which are confidential.
+# holds for all of them regardless of which are confidential.
 #
 # Declared here, with a matching profile in /etc/apparmor.d/sek8s.k3s-init and a matching entry in
 # verify-apparmor-profiles.sh. A script absent from this map needs no profile and gets no
@@ -47,9 +48,11 @@ fail_terminal() {
 # loud boot failure, never a silent grant — without a profile the staged file is denied, and
 # without a map entry nothing is staged at all.
 declare -A INIT_SCRIPT_STAGED_FILES=(
-    ["00-reencrypt-secrets.sh"]="/run/chutes/k3s-encryption-config.yaml"
+    ["00-verify-secrets-encrypted.sh"]="/run/chutes/k3s-encryption-config.yaml"
+    ["02-chart-values.sh"]="/run/chutes/miner-credentials.json"
+    ["02-helm-chart-install.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
+    ["03-k3s-miner-credentials.sh"]="/run/chutes/miner-credentials.json"
     ["03-k3s-validator-auth.sh"]="/run/chutes/validator-ss58"
-    ["04-helm-chart-upgrade.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
 )
 
 # True if the named AppArmor profile is loaded in the kernel.
@@ -88,8 +91,7 @@ stage_script_files() {
     # so root-only modes still satisfy both layers. A wider mode buys the mechanism nothing,
     # because AppArmor mediates paths and not modes, and costs a real widening: the sources are
     # 0600 root in a 0700 /run/chutes, and 0444 exposed them to everything else on the guest for
-    # the life of the step -- long enough to matter, since 00-reencrypt-secrets rewrites every
-    # secret and configmap through the apiserver.
+    # the life of the step.
     chmod 0700 "$STAGE_ROOT" "$dir"
 
     local f
@@ -115,6 +117,11 @@ unstage_script_files() {
 }
 LOG_FILE="${LOG_FILE:-/var/log/k3s-post-start.log}"
 MAX_SCRIPT_TIMEOUT="${MAX_SCRIPT_TIMEOUT:-300}"  # 5 minutes per script
+# Per-script limits that replace MAX_SCRIPT_TIMEOUT. The chart install retries each chart with a
+# 35s delay, so it needs more room than the default.
+declare -A INIT_SCRIPT_TIMEOUTS=(
+    ["02-helm-chart-install.sh"]=600
+)
 # How often to feed the systemd watchdog while a step script is running. Must stay
 # well under WatchdogSec in k3s-post-start.service.
 WATCHDOG_PING_INTERVAL="${WATCHDOG_PING_INTERVAL:-30}"
@@ -124,7 +131,7 @@ export MARKER_DIR  # Scripts may use this for run-once behavior
 # Failure of these scripts leaves the cluster in an unsafe state (e.g.
 # admin credentials on disk, plaintext secrets in the DB, or the validator
 # unable to authenticate to this VM).
-SECURITY_CRITICAL_SCRIPTS="00-reencrypt-secrets.sh 03-k3s-validator-auth.sh 99-purge-kubeconfig.sh"
+SECURITY_CRITICAL_SCRIPTS="00-verify-secrets-encrypted.sh 03-k3s-validator-auth.sh 99-purge-kubeconfig.sh"
 
 is_security_critical() {
     local name="$1"
@@ -185,7 +192,8 @@ run_script() {
     local exit_code=0
     local start_time=$(date +%s)
     
-    log "Executing: $script_path (timeout: ${MAX_SCRIPT_TIMEOUT}s)"
+    local step_timeout="${INIT_SCRIPT_TIMEOUTS[$script_name]:-$MAX_SCRIPT_TIMEOUT}"
+    log "Executing: $script_path (timeout: ${step_timeout}s)"
     
     # Run the step in the background and keep feeding the watchdog while it runs.
     # Blocking here without pings means the quiet window equals the script's runtime,
@@ -202,7 +210,7 @@ run_script() {
     # profile — no change for them.
     stage_script_files "$script_name"
 
-    local -a runner=(timeout "$MAX_SCRIPT_TIMEOUT")
+    local -a runner=(timeout "$step_timeout")
     if [ -n "${INIT_SCRIPT_STAGED_FILES[$script_name]:-}" ]; then
         local profile="sek8s.k3s-init.${script_name%.sh}"
         if command -v aa-exec >/dev/null 2>&1 && aa_profile_loaded "$profile"; then
@@ -257,7 +265,7 @@ run_script() {
         local duration=$((end_time - start_time))
         
         if [ $exit_code -eq 124 ]; then
-            log "ERROR: Script $script_name timed out after ${MAX_SCRIPT_TIMEOUT}s"
+            log "ERROR: Script $script_name timed out after ${step_timeout}s"
         else
             log "ERROR: Script $script_name failed with exit code $exit_code after ${duration}s"
         fi

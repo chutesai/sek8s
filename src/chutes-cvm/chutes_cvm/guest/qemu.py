@@ -67,6 +67,11 @@ class PcieRootPinning:
         return f",bus=pcie.0,addr=0x{addr:x}"
 
 
+#: Every root port takes no hotplug: the DSDT then carries no hotplug methods for it, so RTMR0
+#: attests that the host cannot add a device to a running guest.
+ROOT_PORT_OPTS = ",hotplug=off"
+
+
 class PciTopologyState:
     """Tracks PCIe root port allocation across GPUs, NVSwitches, and IB devices."""
 
@@ -99,12 +104,12 @@ class PciTopologyState:
         if self.func == 0:
             cmd.devices.append(
                 f"pcie-root-port,port={self.port},chassis={chassis},id={rp_id},"
-                f"bus=pcie.0,multifunction=on,addr={self.slot:#x}"
+                f"bus=pcie.0,multifunction=on,addr={self.slot:#x}{ROOT_PORT_OPTS}"
             )
         else:
             cmd.devices.append(
                 f"pcie-root-port,port={self.port},chassis={chassis},id={rp_id},"
-                f"bus=pcie.0,addr={self.slot:#x}.{self.func:#x}"
+                f"bus=pcie.0,addr={self.slot:#x}.{self.func:#x}{ROOT_PORT_OPTS}"
             )
 
         cmd.devices.append(endpoint)
@@ -170,7 +175,8 @@ class NumaPciTopologyState:
         rp_addr = f"0x{port_idx + 1:x}"
         self.pxb_port_idx[numa_node] = port_idx + 1
         cmd.devices.append(
-            f"pcie-root-port,port={self.port},chassis={chassis},id={rp_id},bus={pxb_bus},addr={rp_addr}"
+            f"pcie-root-port,port={self.port},chassis={chassis},id={rp_id},bus={pxb_bus},"
+            f"addr={rp_addr}{ROOT_PORT_OPTS}"
         )
         cmd.devices.append(endpoint)
         self.port += 1

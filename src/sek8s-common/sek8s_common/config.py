@@ -11,6 +11,10 @@ class ServerConfig(BaseSettings):
     bind_address: str = Field(default="127.0.0.1")
     port: int = Field(default=8443, ge=1, le=65535)
     uds_path: Optional[Path] = Field(default=None)
+    # Octal permission bits for the unix socket (e.g. "0660"). Unset: the server's default.
+    uds_mode: Optional[str] = Field(
+        default=None, alias="UDS_MODE", pattern=r"^0?[0-7]{3}$"
+    )
     require_tls: bool = Field(default=True, alias="REQUIRE_TLS")
 
     tls_cert_path: Optional[Path] = Field(default=None, alias="TLS_CERT_PATH")

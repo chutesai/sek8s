@@ -134,9 +134,9 @@ deny contains msg if {
 #   NET_BIND_SERVICE  -- bind below port 1024; the sole addition Kubernetes' restricted PSS permits
 allowed_capabilities := {"IPC_LOCK", "NET_BIND_SERVICE"}
 
-# Kubernetes accepts "SYS_ADMIN", "CAP_SYS_ADMIN" and lowercase spellings, and containerd
-# normalises before applying them. Compare on the canonical bare-uppercase form so no spelling
-# reaches the container unchecked.
+# Kubernetes accepts "SYS_ADMIN", "CAP_SYS_ADMIN" and lowercase spellings. Compare added
+# capabilities on the canonical bare-uppercase form so no spelling reaches the container
+# unchecked; for an allowlist this can only refuse more, never less.
 normalized_capability(cap) := trim_prefix(upper(cap), "CAP_")
 
 has_dangerous_capability(container) if {
@@ -193,6 +193,34 @@ deny contains msg if {
     input.request.kind.kind == "CronJob"
     input.request.object.spec.jobTemplate.spec.template.spec.hostNetwork == true
     msg := "CronJob template uses host network which is not allowed"
+}
+
+# A hostPort mapping receives node traffic for that port, which on this node includes the
+# loopback ports the admission controller and the API server rely on.
+host_port_spec := input.request.object.spec if {
+    input.request.kind.kind == "Pod"
+}
+
+host_port_spec := input.request.object.spec.template.spec if {
+    input.request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"]
+}
+
+host_port_spec := input.request.object.spec.jobTemplate.spec.template.spec if {
+    input.request.kind.kind == "CronJob"
+}
+
+deny contains msg if {
+    input.request.operation in ["CREATE", "UPDATE"]
+    not helpers.is_rollout_restart
+    helpers.is_pod_resource
+    not helpers.is_system_or_controller_user
+
+    some field in ["containers", "initContainers"]
+    some container in object.get(host_port_spec, field, [])
+    some port in object.get(container, "ports", [])
+    some key in ["hostPort", "hostIP"]
+    object.get(port, key, null) != null
+    msg := sprintf("Container '%s' sets %s, which is not allowed", [container.name, key])
 }
 
 deny contains msg if {

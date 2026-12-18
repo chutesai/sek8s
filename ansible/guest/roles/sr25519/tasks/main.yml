@@ -46,7 +46,7 @@
 
     - name: Build sr25519 (release, static musl — honors the pinned rust-toolchain.toml)
       ansible.builtin.command:
-        cmd: cargo build --release --target {{ sr25519_musl_target }}
+        cmd: cargo build --locked --release --target {{ sr25519_musl_target }}
         chdir: "{{ sr25519_src_dir }}"
       changed_when: true
 

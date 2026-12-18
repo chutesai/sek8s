@@ -6,12 +6,12 @@
       - ansible_distribution == "Ubuntu"
     msg: "This playbook is only designed for Ubuntu systems"
 
-- name: Enforce minimum Ansible version
+- name: Require the pinned ansible-core
   tags: always
   ansible.builtin.assert:
     that:
-      - ansible_version.full is version('2.15', '>=')
-    msg: Minimum ansible-core version required is 2.15
+      - ansible_version.full == ansible_core_version
+    msg: "The image build needs ansible-core {{ ansible_core_version }}, not {{ ansible_version.full }}"
 
 - name: Setup system
   ansible.builtin.include_tasks: system.yml

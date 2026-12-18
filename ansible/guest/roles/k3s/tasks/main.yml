@@ -43,3 +43,7 @@
 - name: Setup seccomp profiles
   ansible.builtin.include_tasks: seccomp-profiles.yml
   tags: seccomp-profiles
+
+- name: Set the sandbox image by digest
+  ansible.builtin.include_tasks: sandbox-image.yml
+  tags: k3s-sandbox-image

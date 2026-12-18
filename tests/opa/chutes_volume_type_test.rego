@@ -170,69 +170,6 @@ test_chutes_allow_chute_pod_live_volumes if {
 }
 
 # =============================================================================
-# ALLOW: Agent pod — hostPath + projected (matches live agent pod)
-# =============================================================================
-
-test_chutes_allow_agent_pod_live_volumes if {
-	req := {
-		"operation": "CREATE",
-		"kind": {"kind": "Pod", "group": ""},
-		"namespace": "chutes",
-		"object": {
-			"metadata": {
-				"labels": {"app.kubernetes.io/name": "agent"},
-				"ownerReferences": [{"kind": "ReplicaSet", "name": "agent-6f886cb54d"}],
-			},
-			"spec": {
-				"automountServiceAccountToken": false,
-				"securityContext": {"runAsUser": 1000, "runAsNonRoot": true},
-				"containers": [{"name": "agent", "image": "parachutes/chutes-agent:k3s-latest"}],
-				"volumes": [
-					{"name": "chutes-agent-state", "hostPath": {"path": "/var/lib/chutes/agent", "type": "DirectoryOrCreate"}},
-					{"name": "kube-api-access-q6kwb", "projected": {"sources": [
-						{"serviceAccountToken": {"expirationSeconds": 3607, "path": "token"}},
-						{"configMap": {"name": "kube-root-ca.crt", "items": [{"key": "ca.crt", "path": "ca.crt"}]}},
-					]}},
-				],
-			},
-		},
-	}
-	count({msg | deny[msg]; startswith(msg, "Chutes namespace: volume")}) == 0 with input as {"request": req}
-}
-
-# =============================================================================
-# ALLOW: Registry pod — system controller user, configMap volume exempt
-# =============================================================================
-# The DaemonSet controller creates registry pods as a kube-system service account.
-# userInfo.username is set by the API server and cannot be forged.
-
-test_chutes_allow_registry_pod_system_controller if {
-	req := {
-		"operation": "CREATE",
-		"kind": {"kind": "Pod", "group": ""},
-		"namespace": "chutes",
-		"userInfo": {"username": "system:serviceaccount:kube-system:daemon-set-controller"},
-		"object": {
-			"metadata": {
-				"labels": {"app.kubernetes.io/name": "chutes-registry"},
-				"ownerReferences": [{"kind": "DaemonSet", "name": "registry"}],
-			},
-			"spec": {
-				"securityContext": {"runAsUser": 1000, "runAsNonRoot": true},
-				"containers": [{"name": "registry", "image": "parachutes/nginx-proxy:latest"}],
-				"volumes": [
-					{"name": "registry-nginx-config", "configMap": {"name": "registry-nginx-config"}},
-					{"name": "kube-api-access-jbvfl", "projected": {"sources": [
-						{"serviceAccountToken": {"expirationSeconds": 3607, "path": "token"}},
-					]}},
-				],
-			},
-		},
-	}
-	count({msg | deny[msg]; startswith(msg, "Chutes namespace: volume")}) == 0 with input as {"request": req}
-}
-
-# =============================================================================
 # DENY: Miner fakes DaemonSet ownerReference to bypass volume check
 # =============================================================================
 # Regression test: ownerReferences are user-settable metadata. A miner could
@@ -262,34 +199,6 @@ test_chutes_deny_fake_daemonset_owner_with_configmap if {
 		},
 	}
 	deny["Chutes namespace: volume 'evil-overlay' uses a forbidden type (only hostPath, emptyDir, and projected allowed)"] with input as {"request": req}
-}
-
-# =============================================================================
-# ALLOW: Failed-chute-cleanup pod — projected only (matches live cleanup pod)
-# =============================================================================
-
-test_chutes_allow_cleanup_pod_projected_only if {
-	req := {
-		"operation": "CREATE",
-		"kind": {"kind": "Pod", "group": ""},
-		"namespace": "chutes",
-		"object": {
-			"metadata": {
-				"ownerReferences": [{"kind": "Job", "name": "failed-chute-cleanup-29577390"}],
-			},
-			"spec": {
-				"securityContext": {"runAsUser": 1000, "runAsNonRoot": true},
-				"containers": [{"name": "cleanup", "image": "parachutes/failed-chute-cleanup:latest"}],
-				"volumes": [
-					{"name": "kube-api-access-bfm8f", "projected": {"sources": [
-						{"serviceAccountToken": {"expirationSeconds": 3607, "path": "token"}},
-						{"configMap": {"name": "kube-root-ca.crt", "items": [{"key": "ca.crt", "path": "ca.crt"}]}},
-					]}},
-				],
-			},
-		},
-	}
-	count({msg | deny[msg]; startswith(msg, "Chutes namespace: volume")}) == 0 with input as {"request": req}
 }
 
 # =============================================================================

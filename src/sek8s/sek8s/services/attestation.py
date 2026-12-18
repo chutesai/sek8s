@@ -2,17 +2,26 @@ import base64
 import logging
 from typing import Optional
 
-from fastapi import HTTPException, Query, status
+from fastapi import HTTPException, Query, Request, status
 from loguru import logger
+from sek8s_common.constants import CHUTE_POD_IP_HEADER
 
 from sek8s.config import AttestationServiceConfig
-from sek8s.exceptions import AttestationException, NonceError, NvmlException
+from sek8s.exceptions import (
+    AttestationException,
+    NonceError,
+    NvmlException,
+    WorkloadDigestError,
+)
 from sek8s.models import DeviceInfo
+from sek8s.nonce import validate_quote_nonce
 from sek8s.providers.base import QuoteProvider
 from sek8s.providers.gpu import GpuDeviceProvider
 from sek8s.providers.nvtrust import NvEvidenceProvider
-from sek8s.responses import AttestationResponse
+from sek8s.responses import AttestationResponse, Workload
 from sek8s.server import WebServer
+from sek8s.workload.digest import bind_nonce
+from sek8s.workload.runtime import caller_workload
 
 
 def _normalize_gpu_ids(gpu_ids: Optional[list[str]]) -> Optional[list[str]]:
@@ -43,46 +52,81 @@ class AttestationServer(WebServer):
     def _setup_routes(self):
         """Setup web routes."""
         self.app.add_api_route("/health", self.ping, methods=["GET"])
-        self.app.add_api_route("/attest", self.attest, methods=["GET"])
-        self.app.add_api_route("/devices", self.get_device_info, methods=["GET"])
-        # Aliases onto one handler, not two formats: both return the same unqualified
-        # base64 blob. /tdx/quote predates AMD support and its name is now a misnomer on
-        # an SEV-SNP guest, but the proxy wildcards /server/{path} so it is externally
-        # reachable and no caller can be ruled out. /quote is the name to prefer.
-        self.app.add_api_route("/tdx/quote", self.get_quote, methods=["GET"])
-        self.app.add_api_route("/quote", self.get_quote, methods=["GET"])
         self.app.add_api_route(
-            "/nvtrust/evidence", self.get_nvtrust_evidence, methods=["GET"]
+            "/attest",
+            self.attest,
+            methods=["GET"],
+            response_model=AttestationResponse,
+            response_model_exclude_none=True,
         )
+        self.app.add_api_route("/devices", self.get_device_info, methods=["GET"])
 
     async def ping(self):
         return "pong"
 
+    async def _caller(
+        self, request: Request, gpu_ids: Optional[list[str]]
+    ) -> tuple[Optional[Workload], Optional[list[str]]]:
+        """The workload a caller stands for and the GPUs its evidence covers.
+
+        A request the proxy marked with a chute pod's address is that pod's chute container:
+        its image digest, chute, launch config, and exactly the GPUs the runtime gave it, which
+        no other chute container may also hold. Any other request has no workload and gets the
+        GPUs it asked for (every GPU by default).
+        """
+        pod_ip = request.headers.get(CHUTE_POD_IP_HEADER)
+        if pod_ip is None:
+            return None, gpu_ids
+
+        caller = await caller_workload(
+            pod_ip,
+            self.config.cri_list_socket,
+            self.config.cri_list_timeout_seconds,
+        )
+        workload = Workload(
+            image_digest=caller.image_digest,
+            chute_id=caller.chute_id,
+            config_id=caller.config_id,
+        )
+        return workload, caller.gpus
+
     async def attest(
         self,
+        request: Request,
         nonce: str = Query(..., description="Nonce to include in the quote"),
         gpu_ids: Optional[list[str]] = Query(
             None,
-            description="List of GPU IDs to use.  If not provided gets evidence for all devices.",
+            description="GPU IDs to use; every GPU when omitted. Ignored for a chute pod, "
+            "whose evidence covers exactly its own GPUs.",
         ),
     ):
         try:
-            gpu_ids = _normalize_gpu_ids(gpu_ids)
-            quote_provider = QuoteProvider.create()
-            with NvEvidenceProvider() as nvtrust_provider:
-                quote_content = await quote_provider.get_quote(nonce)
-                nvtrust_evidence = await nvtrust_provider.get_evidence(
-                    self.config.hostname, nonce, gpu_ids
+            validate_quote_nonce(nonce)
+            workload, gpus = await self._caller(request, _normalize_gpu_ids(gpu_ids))
+            # Evidence first: the quote binds the exact evidence strings returned with it.
+            with NvEvidenceProvider(
+                self.config.nvevidence_timeout_seconds
+            ) as nvtrust_provider:
+                evidence = await nvtrust_provider.get_evidence(
+                    self.config.hostname, nonce, gpus
                 )
+            quote_nonce = bind_nonce(nonce, workload, evidence.gpu, evidence.nvswitch)
+            quote_content = await QuoteProvider.create().get_quote(quote_nonce)
 
             encoded_quote = base64.b64encode(quote_content).decode("utf-8")
             return AttestationResponse(
-                quote=encoded_quote, nvtrust_evidence=nvtrust_evidence
+                quote=encoded_quote,
+                gpu_evidence=evidence.gpu,
+                nvswitch_evidence=evidence.nvswitch,
+                workload=workload,
             )
 
         except NonceError as e:
             logger.warning(f"Rejected attestation request with invalid nonce: {e}")
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        except WorkloadDigestError as e:
+            logger.warning(f"Rejected attestation request from a pod: {e}")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
         except AttestationException as e:
             logger.error(f"Error generating attestation evidence: {e}")
             raise HTTPException(
@@ -99,17 +143,22 @@ class AttestationServer(WebServer):
 
     async def get_device_info(
         self,
+        request: Request,
         gpu_ids: Optional[list[str]] = Query(
             None,
-            description="List of GPU IDs to use.  If not provided gets all devices.",
+            description="GPU IDs to describe; every GPU when omitted. Ignored for a chute pod, "
+            "which is described its own GPUs.",
         ),
     ) -> list[DeviceInfo]:
         try:
-            gpu_ids = _normalize_gpu_ids(gpu_ids)
+            _, gpu_ids = await self._caller(request, _normalize_gpu_ids(gpu_ids))
             gpu_provider = GpuDeviceProvider()
             device_info = gpu_provider.get_device_info(gpu_ids)
 
             return device_info
+        except WorkloadDigestError as e:
+            logger.warning(f"Rejected device info request from a pod: {e}")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
         except NvmlException as e:
             logger.error(f"Exception getting device info: {e}")
             raise HTTPException(
@@ -121,63 +170,6 @@ class AttestationServer(WebServer):
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Unexpected exception encountered getting device info.",
-            )
-
-    async def get_quote(
-        self, nonce: str = Query(..., description="Nonce to include in the quote")
-    ):
-        """A nonce-bound quote as bare base64, with no indication of which TEE made it.
-
-        As with /attest's ``quote``, the blob is unqualified: a TDX quote and an SEV-SNP
-        report are told apart by their bytes.
-
-        Intended for periodic health checks. Note what that can mean per platform: a TDX
-        runtime quote carries RTMR3 and so can show drift since boot, whereas SEV-SNP has
-        no runtime register -- its report repeats the launch measurement byte for byte, so
-        polling it proves liveness, key possession and freshness, but NOT that nothing
-        inside the guest changed.
-        """
-        try:
-            provider = QuoteProvider.create()
-            quote_content = await provider.get_quote(nonce)
-
-            return base64.b64encode(quote_content).decode("utf-8")
-        except HTTPException:
-            raise
-        except NonceError as e:
-            logger.warning(f"Rejected quote request with invalid nonce: {e}")
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-        except Exception as e:
-            logger.error(f"Unexpected error generating attestation evidence:{e}")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Unexpected error generating attestation evidence.",
-            )
-
-    async def get_nvtrust_evidence(
-        self,
-        name: str = Query(
-            None, description="Name of the node to include in the evidence"
-        ),
-        nonce: str = Query(None, description="Nonce to include in the evidence"),
-        gpu_ids: Optional[list[str]] = Query(
-            None,
-            description="List of GPU IDs to use.  If not provided gets evidence for all devices.",
-        ),
-    ):
-        try:
-            gpu_ids = _normalize_gpu_ids(gpu_ids)
-            with NvEvidenceProvider() as provider:
-                evidence = await provider.get_evidence(name, nonce, gpu_ids)
-
-            return evidence
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error(f"Unexpected error gathering GPU evidence:{e}")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Unexpected error gathering GPU evidence.",
             )
 
 

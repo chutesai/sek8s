@@ -22,8 +22,8 @@
 #   then confirms the storage copy still matches the measured root copy.  ONLY
 #   AFTER that check passes do we mint an ephemeral CA and substitute the real
 #   base64(ca.crt) into the storage copy — the one k3s actually applies.
-#   setup-storage-bind-mounts has already evicted the k3s addon tracking from
-#   kine, so k3s re-applies the (now real-CA) manifest on start.  Injecting any
+#   The cluster starts empty each boot (k3s-cluster-reset.sh), so k3s applies
+#   the (now real-CA) manifest on start.  Injecting any
 #   earlier would make rootfs-verify hash a manifest that diverges from the
 #   measurement and power the VM off.
 #

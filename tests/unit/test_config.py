@@ -402,6 +402,7 @@ class TestCosignConfig:
                     "verification_method": "key",
                     "public_key": "/test/key.pub",
                 },
+                {"registry": "*", "require_signature": True},
             ]
         }
 
@@ -413,7 +414,7 @@ class TestCosignConfig:
             with patch("pathlib.Path.exists", return_value=True):
                 config = CosignConfig(cosign_registries_file=Path(config_file))
 
-                assert len(config.registry_configs) == 2
+                assert len(config.registry_configs) == 3
 
                 # Check keyless config
                 gcr_config = None

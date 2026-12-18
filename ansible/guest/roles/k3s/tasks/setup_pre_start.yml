@@ -9,6 +9,30 @@
     group: root
     mode: '0755'
 
+- name: Create k3s-cluster-reset script
+  ansible.builtin.copy:
+    src: files/k3s-cluster-reset.sh
+    dest: /usr/local/bin/k3s-cluster-reset.sh
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create k3s-image-store-reset script
+  ansible.builtin.copy:
+    src: files/k3s-image-store-reset.sh
+    dest: /usr/local/bin/k3s-image-store-reset.sh
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create k3s-sync-containerd-assets script
+  ansible.builtin.copy:
+    src: files/k3s-sync-containerd-assets.sh
+    dest: /usr/local/bin/k3s-sync-containerd-assets.sh
+    owner: root
+    group: root
+    mode: '0755'
+
 - name: Create k3s-pre-start systemd service
   ansible.builtin.copy:
     src: files/k3s-pre-start.service

@@ -167,6 +167,15 @@ def test_compute_measurements_puts_each_class_on_its_own_platform(monkeypatch):
     assert list(entry["snp"].keys()) == ["hardware"]
 
 
+def test_each_entry_records_the_switches_its_class_passes_through(monkeypatch):
+    """The API requires a 1.6.0+ quote's switch evidence to cover exactly this many: the H200
+    class attaches its four NVSwitches, the RTX class has none."""
+    entry = _compute(monkeypatch, [_intel_class(), _amd_class()])
+
+    assert entry["tdx"]["hardware"][0]["nvswitch_count"] == 4
+    assert entry["snp"]["hardware"][0]["nvswitch_count"] == 0
+
+
 def test_compute_measurements_writes_no_section_for_a_platform_without_classes(
     monkeypatch,
 ):

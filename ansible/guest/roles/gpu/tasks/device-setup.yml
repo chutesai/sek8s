@@ -118,6 +118,14 @@
           Pin-Priority: 1001
         mode: "0644"
 
+    - name: Pin every other package taken from the CUDA repository
+      ansible.builtin.copy:
+        src: nvidia-repo-pins
+        dest: /etc/apt/preferences.d/nvidia-repo-pins
+        owner: root
+        group: root
+        mode: "0644"
+
     - name: GPU Setup Tasks
       when:
         - manage_nvidia_drivers | default(true) | bool
@@ -175,9 +183,9 @@
             DEBIAN_FRONTEND: noninteractive
             NEEDRESTART_SUSPEND: "y"
 
-        # 595 uses unversioned package names from the CUDA repo. All libs and driver
+        # The driver uses unversioned package names from the CUDA repo. All libs and driver
         # packages are pinned to nvidia_pkg_version. No prebuilt kernel modules exist
-        # for 595; DKMS compiles them at install time.
+        # for this driver; DKMS compiles them at install time.
         - name: Install NVIDIA {{ nvidia_version }} libraries (unversioned, CUDA repo)
           ansible.builtin.apt:
             name:
@@ -238,15 +246,38 @@
             NEEDRESTART_SUSPEND: "y"
           failed_when: false
 
-        - name: Install NVIDIA Container Toolkit
+        - name: Install NVIDIA Container Toolkit {{ nvidia_container_toolkit_version }}
           ansible.builtin.apt:
-            name: nvidia-container-toolkit
+            name:
+              - nvidia-container-toolkit={{ nvidia_container_toolkit_version }}
+              - nvidia-container-toolkit-base={{ nvidia_container_toolkit_version }}
+              - libnvidia-container-tools={{ nvidia_container_toolkit_version }}
+              - libnvidia-container1={{ nvidia_container_toolkit_version }}
             install_recommends: false
             state: present
             update_cache: true
           environment:
             DEBIAN_FRONTEND: noninteractive
             NEEDRESTART_SUSPEND: "y"
+
+        # jit-cdi is what "auto" resolves to on this toolkit version. Pinned because the
+        # attestation service reads a container's GPUs from its OCI spec, which legacy mode
+        # leaves without them.
+        - name: Pin the NVIDIA container runtime mode to jit-cdi
+          ansible.builtin.command:
+            argv:
+              - nvidia-ctk
+              - config
+              - --config-file=/etc/nvidia-container-runtime/config.toml
+              - --in-place
+              - --set
+              - nvidia-container-runtime.mode=jit-cdi
+          changed_when: true
+
+        - name: Verify the NVIDIA container runtime mode is jit-cdi
+          ansible.builtin.command:
+            argv: [grep, -qx, 'mode = "jit-cdi"', /etc/nvidia-container-runtime/config.toml]
+          changed_when: false
 
         - name: Verify DKMS module is built for running kernel
           ansible.builtin.shell:
@@ -302,6 +333,22 @@
           ansible.builtin.copy:
             src: nvidia-persistenced-dropin.conf
             dest: /etc/systemd/system/nvidia-persistenced.service.d/override.conf
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Create nvidia-cdi-refresh drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/system/nvidia-cdi-refresh.service.d
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Order nvidia-cdi-refresh after nvidia-persistenced
+          ansible.builtin.copy:
+            src: nvidia-cdi-refresh-ordering.conf
+            dest: /etc/systemd/system/nvidia-cdi-refresh.service.d/10-after-persistenced.conf
             owner: root
             group: root
             mode: '0644'
@@ -465,7 +512,7 @@
     dest: /etc/modprobe.d/blacklist-gpu-guest.conf
     content: |
       # On kernel 7.0+ the in-tree Rust nova_core (and nvidiafb/nouveau) match the
-      # GPU PCI class and claim the passthrough GPUs before the 595 nvidia driver,
+      # GPU PCI class and claim the passthrough GPUs before the nvidia driver,
       # leaving them unbound (no /dev/nvidia0) so the NVLink fabric never completes
       # SOE/TNVL training. Mirror of the host blacklist (chutes_cvm.host.setup).
       blacklist nova_core
@@ -532,32 +579,11 @@
         enabled: true
         state: stopped
 
-- name: Configure Docker NVIDIA Container Runtime
-  tags:
-    - gpu-device-setup
-  block:
-    # Defensive: guards against residual state on a REUSED build node, not a bug in
-    # this pipeline. On a clean rootfs nothing creates an empty daemon.json — docker.io
-    # ships none, and nvidia-ctk happily starts from an absent file. But nvidia-ctk
-    # reads daemon.json before editing and aborts with "unable to load config for
-    # runtime docker: EOF" when the file is 0 bytes / invalid JSON. That happens when a
-    # prior run on the same long-lived build VM was interrupted mid-write (a shell
-    # redirect truncates the target to 0 bytes before the writer runs). Normalize to
-    # valid JSON here so the step is idempotent across rebuilds. TODO: revisit — the
-    # real ordering smell is that admission-controller (which guarantees a valid
-    # daemon.json) runs after the gpu role that first depends on it.
-    - name: Ensure /etc/docker/daemon.json is valid JSON before nvidia-ctk
-      ansible.builtin.shell: |
-        mkdir -p /etc/docker
-        if [ ! -s /etc/docker/daemon.json ] || ! python3 -c "import json,sys; json.load(open('/etc/docker/daemon.json'))" 2>/dev/null; then
-          printf '{}\n' > /etc/docker/daemon.json
-        fi
-      changed_when: false
-
-    - name: Configure NVIDIA Container Toolkit for Docker
-      ansible.builtin.shell: |
-        nvidia-ctk runtime configure --runtime=docker --set-as-default
-      register: docker_runtime_configure
-      changed_when: >
-        docker_runtime_configure.stdout is search('changed|updated|modified') or
-        docker_runtime_configure.stderr is search('changed|updated|modified')
+# Last, so a package any task above pulled in from the CUDA repository is covered.
+- name: Check every package from the CUDA repository is at its pinned version
+  ansible.builtin.script:
+    cmd: >-
+      check-nvidia-repo-pins.sh /etc/apt/preferences.d/nvidia-repo-pins
+      {{ nvidia_pkg_version }} {{ nvidia_container_toolkit_version }} {{ nvlsm_version }}
+    executable: /bin/bash
+  changed_when: false

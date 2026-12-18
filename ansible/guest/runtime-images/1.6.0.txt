@@ -1,0 +1,29 @@
+# Upstream images the 1.6.0 guest pulls at runtime: one `<registry>/<repository>:<tag>@<digest>`
+# per line, the digest being the one the tag named when it was reviewed.
+# Each supported guest version has its own file in this directory. sign-runtime-images.sh signs
+# the digests of every file into a separate signature repository (the images stay at their own
+# registries), and refuses to sign anything if a tag no longer resolves to its recorded digest.
+# revoke-runtime-image-signatures.sh removes every signature whose digest is in no file, so
+# deleting a version's file retires its images. `crane digest <registry>/<repository>:<tag>`
+# gives the value to review.
+
+# k3s v1.35.11+k3s1 system images
+docker.io/rancher/local-path-provisioner:v0.0.37@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f
+docker.io/rancher/mirrored-coredns-coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
+docker.io/rancher/mirrored-metrics-server:v0.9.1@sha256:9b0ba1926e1d3089673f45461c3c1416109dea33b3ba3434048defd380df329b
+
+# GPU Operator chart v26.3.2
+nvcr.io/nvidia/gpu-operator:v26.3.2@sha256:eed1414216317f900ab36fc440b4ba5c532b632ad9f2b663b5e28a12c3b6ad6f
+registry.k8s.io/nfd/node-feature-discovery:v0.18.3@sha256:f9ef2ebee55141a1758d3c0a87bb701f5db2adf6856f7218b11bc2bac7b63862
+nvcr.io/nvidia/k8s-device-plugin:v0.19.2@sha256:32e1bdf5b45f6ccf7389d9e3ff98f569fa7063c562f5376f478bd4b1fe1a4aa6
+nvcr.io/nvidia/k8s/dcgm-exporter:4.5.3-4.8.2-distroless@sha256:60d3b00ac80b4ae77f94dae2f943685605585ad9e92fdccda3154d009ae317cc
+nvcr.io/nvidia/cloud-native/k8s-mig-manager:v0.14.2@sha256:313586bfa5c07601a83f310dd700db0007d489df2ad42bb52c611802cbb7a278
+nvcr.io/nvidia/cloud-native/k8s-cc-manager:v0.4.0@sha256:4e3bfe3fe9e0bb2d2dca89af3eb8c1437a98739c86a255d1730a80211312be75
+
+# Prometheus chart 29.12.0
+quay.io/prometheus/prometheus:v3.12.0@sha256:69f5241418838263316593f7274a304b095c40bcf22e57272865da91bd60a8ac
+quay.io/prometheus/alertmanager:v0.33.0@sha256:af26fbe4dd1886ac0efd7bd55cd9027da262e105b137a376522b7c14c3626e4a
+quay.io/prometheus/node-exporter:v1.11.1@sha256:0f422f62c15f154af8d8572b23d623aebfb10cec73a5c654d18f911f3f9df241
+quay.io/prometheus/pushgateway:v1.11.3@sha256:74fa117cef2d7e383112d25139ff1c2d2e309c35389a9e0554a47136a1482e48
+quay.io/prometheus-operator/prometheus-config-reloader:v0.91.0@sha256:7d9e4eea5f1139e602508871f422b0116c60e87c662f3dcd234d5ab60cd0d8c1
+registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.19.1@sha256:85108987d044b18a098126732f98602df408888c0f7d456241f5abefb9744bc1

@@ -1,0 +1,59 @@
+# AppArmor profile for cri-list-helper
+# Applied via systemd AppArmorProfile= directive (not auto-attached).
+# Confines the helper to running `k3s crictl {inspectp,ps,images}` against the CRI socket,
+# reading the device fields of each container's OCI bundle with jq, and writing the result to the
+# connection it was started for.
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+# attach_disconnected: the helper runs in a systemd sandbox mount namespace (see
+# sek8s.chute-log-shipper).
+profile sek8s.cri-list flags=(enforce, attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+
+  # The helper is a #! script: both it and its interpreter must be reachable here.
+  /usr/local/bin/cri-list-helper r,
+  /usr/bin/dash mrix,
+  /bin/dash mrix,
+
+  # /usr/local/bin/k3s is a symlink into the versioned data dir and AppArmor mediates the
+  # resolved path.
+  /usr/local/bin/k3s mrix,
+  /var/lib/rancher/k3s/data/*/bin/k3s mrix,
+
+  # The k3s multi-call binary shells out to the iptables backend on invocation, even for
+  # `crictl`.
+  /usr/sbin/xtables-nft-multi mrix,
+
+  # Each container's OCI bundle, read with jq. The directories are root-only; the unit grants
+  # CAP_DAC_READ_SEARCH, which the file rules here still bound. (A jq child profile holding the
+  # capability alone is refused under NoNewPrivileges.)
+  capability dac_read_search,
+  /usr/bin/jq mrix,
+  /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/*/config.json r,
+
+  # The CRI socket, and the config that tells crictl where to find it.
+  /run/k3s/containerd/containerd.sock rw,
+  /etc/cri-list/crictl.yaml r,
+  /etc/rancher/k3s/config.yaml r,
+  /etc/machine-id r,
+
+  /usr/lib/** rm,
+  /usr/local/lib/** rm,
+  /etc/ld.so.cache r,
+  /etc/ld.so.conf r,
+  /etc/ld.so.conf.d/** r,
+
+  @{PROC}/** r,
+  @{sys}/** r,
+  /dev/null rw,
+  /dev/urandom r,
+  owner @{PROC}/@{pid}/fd/ r,
+
+  # The containerd socket, and the accepted connection the result is written to.
+  network unix stream,
+  network unix dgram,
+}

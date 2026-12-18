@@ -60,6 +60,14 @@ sudo apt-get install -y \
     genisoimage cloud-image-utils cryptsetup aria2 docker.io
 
 sudo systemctl enable --now libvirtd
+
+# The build needs exactly ansible-core 2.20.1 (ansible_core_version in
+# ansible/guest/playbooks/group_vars/all.yml). Ubuntu 26.04's ansible package provides it;
+# elsewhere install it for root and use /opt/ansible-core/bin/ansible-playbook and ansible-galaxy,
+# with the collection versions in ansible/guest/requirements.yml:
+sudo python3 -m venv /opt/ansible-core
+sudo /opt/ansible-core/bin/pip install ansible-core==2.20.1
+sudo env HOME=/root /opt/ansible-core/bin/ansible-galaxy collection install -r ansible/guest/requirements.yml
 ```
 
 Two more that are easy to miss, because both are needed **as root** — the build is invoked with

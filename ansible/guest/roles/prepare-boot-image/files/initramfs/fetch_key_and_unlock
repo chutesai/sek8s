@@ -67,6 +67,7 @@ clear_luks_key() {
         rm -f "$CLIENT_CERT" "$CLIENT_KEY"
     fi
     rm -f /tmp/api_response /tmp/nonce_response
+    luks_header_discard_all
 
     if [ "$SUCCESS_FLAG" -ne 1 ]; then
         log_failure_msg "TDX unlock failed - VM will shut down in 5 seconds..."
@@ -108,14 +109,19 @@ detect_first_boot() {
 
 # Function to unlock LUKS device
 unlock_device() {
+    local rc
     log_begin_msg "Unlocking LUKS device $DEVICE_PATH"
-    if printf '%s' "$LUKS_KEY" | cryptsetup luksOpen "$DEVICE_PATH" "$LUKS_NAME" --key-file=-; then
+    luks_open_checked "$DEVICE_PATH" "$LUKS_NAME" "$LUKS_KEY" chutes-first-boot
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
         log_end_msg 0
         return 0
-    else
-        log_end_msg 1
-        return 1
     fi
+    log_end_msg 1
+    if [ "$rc" -eq 2 ]; then
+        log_failure_msg "Root LUKS header on $DEVICE_PATH is not an allowed configuration"
+    fi
+    return 1
 }
 
 # Main execution
@@ -148,15 +154,15 @@ main() {
         return 1
     fi
 
-    # Remove the first-boot token now that luksOpen succeeded.
+    # Remove the first-boot token now that luksOpen succeeded. Every header change below is
+    # made to the header copy luksOpen used and written back (luks-helpers).
     # Best-effort: absence on subsequent boots is the expected normal-reboot state.
-    cryptsetup token remove "$DEVICE_PATH" --token-id 15 2>/dev/null || true
+    luks_header_remove_token "$LUKS_NAME" "$DEVICE_PATH" 15 || true
 
     # Capture all currently-enabled slot numbers before adding the new one.
     # After confirm these slots are killed by number, cleaning up any stale slots
     # from previous failed removals in addition to the one being rotated.
-    OLD_ROOT_SLOTS=$(cryptsetup luksDump --dump-json-metadata "$DEVICE_PATH" 2>/dev/null \
-        | jq -r '.keyslots | keys[]' 2>/dev/null | tr '\n' ' ')
+    OLD_ROOT_SLOTS=$(luks_header_slots "$LUKS_NAME")
     if [ -z "$OLD_ROOT_SLOTS" ]; then
         handle_failure "could not enumerate root LUKS key slots"
         return 1
@@ -165,7 +171,7 @@ main() {
     # Root passphrase rotation: add new key slot, confirm with API, then kill all old
     # slots by number. At least one valid slot exists at all times.
     log_begin_msg "Adding next root key slot (rotation)"
-    if luks_add_key "$DEVICE_PATH" "$LUKS_KEY" "$ROOT_NEXT"; then
+    if luks_header_add_key "$LUKS_NAME" "$DEVICE_PATH" "$LUKS_KEY" "$ROOT_NEXT"; then
         log_end_msg 0
 
         log_begin_msg "Confirming root passphrase rotation with API"
@@ -188,6 +194,7 @@ main() {
             --max-time "$TIMEOUT" \
             --retry 0 \
             --cacert "$API_CA_CERT" \
+            --capath /etc/chutes/tls \
             --cert "$CLIENT_CERT" \
             --key "$CLIENT_KEY" \
             -d "$body" \
@@ -199,22 +206,15 @@ main() {
             # Kill every pre-existing slot by number, authorising with the new
             # passphrase. This removes the rotated-away slot and any stale slots
             # left over from previous incomplete rotations.
-            local f_auth
-            f_auth=$(write_key_file "$ROOT_NEXT")
-            for slot in $OLD_ROOT_SLOTS; do
-                if ! cryptsetup luksKillSlot --key-file="$f_auth" \
-                        "$DEVICE_PATH" "$slot" 2>/dev/null; then
-                    shred_key_file "$f_auth"
-                    handle_failure "root key slot cleanup failed"
-                    return 1
-                fi
-            done
-            shred_key_file "$f_auth"
+            if ! luks_header_kill_slots "$LUKS_NAME" "$DEVICE_PATH" "$ROOT_NEXT" $OLD_ROOT_SLOTS; then
+                handle_failure "root key slot cleanup failed"
+                return 1
+            fi
             log_success_msg "Root key rotation complete"
         else
             log_end_msg 1
             # Confirm failed: remove the newly-added slot to restore single-slot state.
-            luks_remove_key "$DEVICE_PATH" "$ROOT_NEXT" \
+            luks_header_remove_key "$LUKS_NAME" "$DEVICE_PATH" "$ROOT_NEXT" \
                 || { handle_failure "root key slot rollback failed"; return 1; }
         fi
     else

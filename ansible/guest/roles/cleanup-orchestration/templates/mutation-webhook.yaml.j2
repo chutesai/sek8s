@@ -1,16 +1,17 @@
+# A k3s static manifest, not a chart: the admission webhooks must be registered when the API
+# server starts, before any chart is installed, since every install goes through them.
 ---
-# MutatingWebhookConfiguration - loaded by K3s at startup
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
   name: admission-controller-mutator
   namespace: kube-system
   annotations:
-    config.hash: "{{ (mutation_webhook_config | to_json | hash('sha256'))[:16] }}"
+    config.hash: "{{ (mutation_webhook_config | combine({'port': mutation_webhook_config.port | int}) | to_json | hash('sha256'))[:16] }}"
 webhooks:
   - name: mutate.admission.local
     clientConfig:
-      url: https://127.0.0.1:{{ admission_port | default(8443) }}/mutate
+      url: https://127.0.0.1:{{ admission_port }}/mutate
       # Deterministic placeholder baked into the measured root image; the real
       # base64(ca.crt) is injected into the storage copy at boot by
       # generate-admission-cert, after rootfs-verify passes. Do not template a
@@ -31,5 +32,7 @@ webhooks:
     failurePolicy: Ignore
     reinvocationPolicy: IfNeeded
     admissionReviewVersions: ["v1", "v1beta1"]
-    sideEffects: None
-    timeoutSeconds: 5
+    # A chute Pod's launch token is exchanged and stored as a Secret on CREATE; skipped on dry runs.
+    sideEffects: NoneOnDryRun
+    # Pod image pinning runs cosign here; COSIGN_VERIFY_TIMEOUT stays below this.
+    timeoutSeconds: {{ admission_webhook_timeout_seconds | default(30) }}

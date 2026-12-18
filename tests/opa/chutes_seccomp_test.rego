@@ -1,173 +1,114 @@
-# OPA tests for seccomp profile enforcement in chutes namespace.
-# No seccompProfile may be specified — containerd default is
-# user-workload.json set at VM build time. Any override weakens it.
+# OPA tests for the seccomp profile in chutes namespace.
+# Every chutes Pod runs under Localhost user-workload.json (set by the mutating webhook); no other
+# profile is accepted at pod or container level, in a Pod or a pod template.
 # Run locally: make test-opa-policies (or: opa test <policies-dir> tests/opa -v)
 package kubernetes.admission
 
+import future.keywords.every
 import future.keywords.if
 import future.keywords.in
 
-# =============================================================================
-# Pod-level seccomp: any specification must be denied
-# =============================================================================
+sc_profile := {"type": "Localhost", "localhostProfile": "user-workload.json"}
 
-test_deny_pod_with_unconfined_seccomp if {
-	req := {
-		"operation": "CREATE",
-		"namespace": "chutes",
-		"kind": {"kind": "Pod"},
-		"object": {
-			"metadata": {"labels": {"chutes/chute": "true"}},
-			"spec": {
-				"securityContext": {
-					"runAsUser": 1000,
-					"seccompProfile": {"type": "Unconfined"},
-				},
-				"automountServiceAccountToken": false,
-				"containers": [{"name": "app", "image": "busybox", "resources": {"limits": {"memory": "1Gi"}}}],
-			},
+sc_pod(pod_sc, container_sc) := {
+	"operation": "CREATE",
+	"namespace": "chutes",
+	"kind": {"kind": "Pod"},
+	"object": {
+		"metadata": {"labels": {"chutes/chute": "true"}},
+		"spec": {
+			"securityContext": object.union({"runAsUser": 1000}, pod_sc),
+			"automountServiceAccountToken": false,
+			"containers": [object.union({"name": "chute", "image": "busybox"}, {"securityContext": container_sc})],
 		},
-		"userInfo": {"username": "miner"},
-	}
-	count({m | deny[m]; contains(m, "seccompProfile")}) > 0 with input as {"request": req}
+	},
+	"userInfo": {"username": "system:serviceaccount:kube-system:job-controller"},
 }
 
-test_deny_pod_with_runtime_default_seccomp if {
-	req := {
-		"operation": "CREATE",
-		"namespace": "chutes",
-		"kind": {"kind": "Pod"},
-		"object": {
-			"metadata": {"labels": {"chutes/chute": "true"}},
-			"spec": {
-				"securityContext": {
-					"runAsUser": 1000,
-					"seccompProfile": {"type": "RuntimeDefault"},
-				},
-				"automountServiceAccountToken": false,
-				"containers": [{"name": "app", "image": "busybox", "resources": {"limits": {"memory": "1Gi"}}}],
-			},
+sc_job(pod_sc, container_sc) := {
+	"operation": "CREATE",
+	"namespace": "chutes",
+	"kind": {"kind": "Job"},
+	"object": {"spec": {"template": {
+		"metadata": {"labels": {"chutes/chute": "true"}},
+		"spec": {
+			"securityContext": object.union({"runAsUser": 1000}, pod_sc),
+			"containers": [{"name": "chute", "image": "busybox", "securityContext": container_sc}],
 		},
-		"userInfo": {"username": "miner"},
-	}
-	count({m | deny[m]; contains(m, "seccompProfile")}) > 0 with input as {"request": req}
+	}}},
+	"userInfo": {"username": "miner"},
 }
 
-test_deny_pod_with_localhost_seccomp if {
-	req := {
-		"operation": "CREATE",
-		"namespace": "chutes",
-		"kind": {"kind": "Pod"},
-		"object": {
-			"metadata": {"labels": {"chutes/chute": "true"}},
-			"spec": {
-				"securityContext": {
-					"runAsUser": 1000,
-					"seccompProfile": {"type": "Localhost", "localhostProfile": "user-workload.json"},
-				},
-				"automountServiceAccountToken": false,
-				"containers": [{"name": "app", "image": "busybox", "resources": {"limits": {"memory": "1Gi"}}}],
-			},
-		},
-		"userInfo": {"username": "miner"},
-	}
-	count({m | deny[m]; contains(m, "seccompProfile")}) > 0 with input as {"request": req}
+sc_denies(req) := result if {
+	result := {m | deny[m]; contains(m, "seccompProfile")} with input as {"request": req}
 }
 
-# =============================================================================
-# Container-level seccomp: any specification must be denied
-# =============================================================================
+others := [
+	{"type": "Unconfined"},
+	{"type": "RuntimeDefault"},
+	{"type": "Localhost", "localhostProfile": "other.json"},
+]
 
-test_deny_container_with_seccomp_override if {
-	req := {
-		"operation": "CREATE",
-		"namespace": "chutes",
-		"kind": {"kind": "Pod"},
-		"object": {
-			"metadata": {"labels": {"chutes/chute": "true"}},
-			"spec": {
-				"securityContext": {"runAsUser": 1000},
-				"automountServiceAccountToken": false,
-				"containers": [{
-					"name": "app",
-					"image": "busybox",
-					"resources": {"limits": {"memory": "1Gi"}},
-					"securityContext": {"seccompProfile": {"type": "Unconfined"}},
-				}],
-			},
-		},
-		"userInfo": {"username": "miner"},
-	}
-	count({m | deny[m]; contains(m, "seccompProfile")}) > 0 with input as {"request": req}
+# ── Pods ─────────────────────────────────────────────────────────────────────
+
+test_allow_pod_with_the_profile if {
+	count(sc_denies(sc_pod({"seccompProfile": sc_profile}, {}))) == 0
 }
 
-# =============================================================================
-# Job template: any specification must be denied
-# =============================================================================
-
-test_deny_job_with_seccomp_override if {
-	req := {
-		"operation": "CREATE",
-		"namespace": "chutes",
-		"kind": {"kind": "Job"},
-		"object": {
-			"metadata": {"labels": {"chutes/chute": "true"}},
-			"spec": {"template": {"metadata": {"labels": {"chutes/chute": "true"}}, "spec": {
-				"securityContext": {
-					"runAsUser": 1000,
-					"seccompProfile": {"type": "RuntimeDefault"},
-				},
-				"automountServiceAccountToken": false,
-				"containers": [{"name": "app", "image": "busybox", "resources": {"limits": {"memory": "1Gi"}}}],
-			}}},
-		},
-		"userInfo": {"username": "miner"},
-	}
-	count({m | deny[m]; contains(m, "seccompProfile")}) > 0 with input as {"request": req}
+test_allow_container_repeating_the_profile if {
+	count(sc_denies(sc_pod({"seccompProfile": sc_profile}, {"seccompProfile": sc_profile}))) == 0
 }
 
-# =============================================================================
-# Allowed: only when seccompProfile is completely omitted
-# =============================================================================
-
-test_allow_pod_without_seccomp_specified if {
-	req := {
-		"operation": "CREATE",
-		"namespace": "chutes",
-		"kind": {"kind": "Pod"},
-		"object": {
-			"metadata": {"labels": {"chutes/chute": "true"}},
-			"spec": {
-				"securityContext": {"runAsUser": 1000, "runAsNonRoot": true},
-				"automountServiceAccountToken": false,
-				"containers": [{"name": "app", "image": "busybox", "resources": {"limits": {"memory": "1Gi"}}}],
-			},
-		},
-		"userInfo": {"username": "miner"},
-	}
-	count({m | deny[m]; contains(m, "seccompProfile")}) == 0 with input as {"request": req}
+test_deny_pod_without_a_profile if {
+	sc_denies(sc_pod({}, {}))["Chutes namespace: pod securityContext.seccompProfile must be Localhost user-workload.json"]
 }
 
-# =============================================================================
-# System namespace: no enforcement
-# =============================================================================
-
-test_allow_seccomp_in_system_namespace if {
-	req := {
-		"operation": "CREATE",
-		"namespace": "kube-system",
-		"kind": {"kind": "Pod"},
-		"object": {
-			"metadata": {},
-			"spec": {
-				"securityContext": {
-					"runAsUser": 0,
-					"seccompProfile": {"type": "Unconfined"},
-				},
-				"containers": [{"name": "coredns", "image": "rancher/coredns:latest"}],
-			},
-		},
-		"userInfo": {"username": "system:serviceaccount:kube-system:coredns"},
+test_deny_pod_with_another_profile if {
+	every profile in others {
+		count(sc_denies(sc_pod({"seccompProfile": profile}, {}))) > 0
 	}
-	count({m | deny[m]; contains(m, "seccompProfile")}) == 0 with input as {"request": req}
+}
+
+test_deny_container_with_another_profile if {
+	every profile in others {
+		sc_denies(sc_pod({"seccompProfile": sc_profile}, {"seccompProfile": profile}))["Chutes namespace: container 'chute' securityContext.seccompProfile may only be Localhost user-workload.json"]
+	}
+}
+
+test_deny_init_container_with_another_profile if {
+	req := json.patch(sc_pod({"seccompProfile": sc_profile}, {}), [{
+		"op": "add",
+		"path": "/object/spec/initContainers",
+		"value": [{"name": "cache-init", "image": "parachutes/cache-cleaner:1", "securityContext": {"seccompProfile": {"type": "Unconfined"}}}],
+	}])
+	sc_denies(req)["Chutes namespace: container 'cache-init' securityContext.seccompProfile may only be Localhost user-workload.json"]
+}
+
+# ── pod templates (the Pod they create gets the profile from the webhook) ────
+
+test_allow_job_template_without_a_profile if {
+	count(sc_denies(sc_job({}, {}))) == 0
+}
+
+test_allow_job_template_with_the_profile if {
+	count(sc_denies(sc_job({"seccompProfile": sc_profile}, {"seccompProfile": sc_profile}))) == 0
+}
+
+test_deny_job_template_with_another_profile if {
+	every profile in others {
+		count(sc_denies(sc_job({"seccompProfile": profile}, {}))) > 0
+		count(sc_denies(sc_job({}, {"seccompProfile": profile}))) > 0
+	}
+}
+
+# ── outside chutes namespace ─────────────────────────────────────────────────
+
+test_allow_any_profile_in_a_system_namespace if {
+	req := object.union(sc_pod({"seccompProfile": {"type": "Unconfined"}}, {}), {"namespace": "monitoring"})
+	count(sc_denies(req)) == 0
+}
+
+test_pod_update_is_not_checked if {
+	req := object.union(sc_pod({}, {}), {"operation": "UPDATE"})
+	count(sc_denies(req)) == 0
 }

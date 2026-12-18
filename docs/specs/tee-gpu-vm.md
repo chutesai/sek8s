@@ -245,7 +245,7 @@ Two modes — measurement dump and full verification:
   values provided out-of-band.
 
 **Full remote verification** (requires internet):
-- GPU attestation: gather evidence via `chutes-nvevidence gather-evidence`, verify via
+- GPU attestation: gather evidence via `chutes-nvevidence gpus` (and `switches`), verify via
   `nv_attestation_sdk` `Attestation.attest()` against NVIDIA remote service (same pattern
   as `nvevidence/` for evidence + external `nv-attest` package for verification).
 - TDX attestation: invoke `trustauthority-cli token --config /etc/tdx-attest-config.json`

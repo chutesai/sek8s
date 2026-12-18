@@ -1,3 +1,5 @@
+# A k3s static manifest, not a chart: these policies protect the webhook configurations without
+# depending on the webhook, so they must exist from API server start.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

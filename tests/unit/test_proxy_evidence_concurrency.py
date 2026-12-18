@@ -23,7 +23,7 @@ from attestation_proxy.service import (
 )
 from fastapi import FastAPI, HTTPException, Response
 
-EVIDENCE_ROUTES = ["/server/attest", "/server/nvtrust/evidence"]
+EVIDENCE_ROUTES = ["/server/attest", "/server/devices"]
 
 
 @pytest.fixture
@@ -81,6 +81,7 @@ def _external(shared):
     srv.app = FastAPI()
     srv._setup_routes()
     for handler in (
+        srv.proxy_devices_authenticated,
         srv.proxy_evidence_authenticated,
         srv.proxy_to_host_service_authenticated,
         srv.proxy_to_service_authenticated,
@@ -97,6 +98,22 @@ def _client(app, raise_app_exceptions=True):
         ),
         base_url="http://proxy",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_app", [_internal, _external])
+@pytest.mark.parametrize(
+    "route", ["/server/nvtrust/evidence", "/server/nvtrust/evidence?nonce=n"]
+)
+async def test_refused_routes_never_reach_the_socket(upstream, make_app, route):
+    """Older guests still serve these; the proxy refuses them on every guest."""
+    shared = _shared(1)
+    async with _client(make_app(shared)) as c:
+        response = await c.get(route)
+
+    assert response.status_code == 404
+    assert upstream["paths"] == []
+    assert not shared.evidence_semaphore.locked()
 
 
 @pytest.mark.asyncio
@@ -176,9 +193,7 @@ async def test_slot_is_released_when_upstream_fails(upstream):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "route", ["/server/attest", "/server/nvtrust/evidence", "/server/quote"]
-)
+@pytest.mark.parametrize("route", ["/server/attest", "/server/quote"])
 async def test_internal_port_ignores_expose_errors_query_param(upstream, route):
     """The flag used to be a handler kwarg, which FastAPI let any caller set."""
     async with _client(_internal(_shared())) as c:
@@ -205,7 +220,7 @@ async def test_external_non_validator_routes_do_not_expose(upstream, route):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "route",
-    ["/server/attest", "/server/nvtrust/evidence", "/server/quote", "/service/x/y"],
+    ["/server/attest", "/server/quote", "/service/x/y"],
 )
 async def test_external_validator_routes_expose(upstream, route):
     async with _client(_external(_shared())) as c:
@@ -262,3 +277,107 @@ def test_config_rejects_non_positive(monkeypatch, env):
 
     with pytest.raises(ValueError):
         AttestationProxyConfig()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_app", [_internal, _external])
+@pytest.mark.parametrize(
+    "route",
+    [
+        "/server//attest",
+        "/server/nvtrust//evidence",
+        "/server/attest/",
+        "/server//health",
+    ],
+)
+async def test_paths_with_empty_segments_are_refused(upstream, make_app, route):
+    async with _client(make_app(_shared(1))) as c:
+        response = await c.get(route)
+
+    assert response.status_code in (401, 403, 404)
+    assert upstream["paths"] == []
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("attest", "/attest"),
+        ("nvtrust/evidence", "/nvtrust/evidence"),
+        ("tdx/quote", "/tdx/quote"),
+    ],
+)
+def test_upstream_path_is_one_absolute_path(path, expected):
+    assert BaseProxyServer._upstream_path(path) == expected
+
+
+@pytest.mark.parametrize(
+    "path", ["", "/attest", "attest/", "a//b", "./attest", "a/../attest", ".."]
+)
+def test_upstream_path_refuses_empty_dot_and_dotdot_segments(path):
+    with pytest.raises(HTTPException) as exc:
+        BaseProxyServer._upstream_path(path)
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["attest", "devices"])
+async def test_an_evidence_path_takes_a_slot_whichever_handler_reached_it(
+    upstream, path
+):
+    """The catch-all handler, not only the dedicated evidence routes, waits for a slot."""
+    shared = _shared(1, 0.01)
+    await shared.evidence_semaphore.acquire()
+    srv = InternalProxyServer.__new__(InternalProxyServer)
+    srv.shared = shared
+
+    request = type("R", (), {})()
+    with pytest.raises(HTTPException) as exc:
+        await srv.proxy_to_host_service(path, request)
+
+    assert exc.value.status_code == 503
+    assert upstream["paths"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target, path, url",
+    [
+        ("http://localhost", "/attest", "http://localhost/attest"),
+        (
+            "http://svc.ns.svc.cluster.local:8080",
+            "/x/y",
+            "http://svc.ns.svc.cluster.local:8080/x/y",
+        ),
+        (
+            "http://localhost",
+            "//evil.example/attest",
+            "http://localhost//evil.example/attest",
+        ),
+    ],
+)
+async def test_upstream_url_is_the_base_followed_by_the_path(
+    monkeypatch, target, path, url
+):
+    seen = {}
+
+    class _Client:
+        async def request(self, *, method, url, **kwargs):
+            seen["url"] = url
+            return httpx.Response(200, content=b"{}")
+
+    shared = _shared()
+    shared.unix_client = _Client()
+    shared.http_client = _Client()
+    srv = InternalProxyServer.__new__(InternalProxyServer)
+    srv.shared = shared
+
+    await BaseProxyServer.proxy_request.__wrapped__(
+        srv,
+        target_url=target,
+        method="GET",
+        path=path,
+        headers={},
+        use_unix_socket=True,
+    )
+
+    assert seen["url"] == url

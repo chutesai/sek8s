@@ -4,6 +4,8 @@ Covers precedence (CLI > env > config.yaml > defaults) with nested per-area sect
 the config.yaml, cross-source deep-merge, removed-key errors, and template generation.
 """
 
+import re
+
 import pytest
 import yaml
 from chutes_cvm.guest import config as cfgmod
@@ -52,8 +54,8 @@ def test_env_overrides_yaml_and_deep_merges(tmp_path, monkeypatch):
 
 def test_cli_overrides_env_and_yaml(tmp_path, monkeypatch):
     monkeypatch.setenv("CHUTES_CVM_NETWORK__VM_IP", "172.16.0.9")
-    cfg = LaunchConfig.from_file(_write(tmp_path, _YAML), network={"vm_ip": "1.2.3.4"})
-    assert cfg.network.vm_ip == "1.2.3.4"  # CLI (init) beats env and YAML
+    cfg = LaunchConfig.from_file(_write(tmp_path, _YAML), network={"vm_ip": "10.0.0.7"})
+    assert cfg.network.vm_ip == "10.0.0.7"  # CLI (init) beats env and YAML
 
 
 def test_yaml_loads_into_nested_model(tmp_path):
@@ -112,3 +114,54 @@ def test_config_init_command_writes_file(tmp_path):
     assert cfg.network.type == "tap"
     # Refuses to overwrite without --force.
     assert cfgmod.main(["init", "--output", str(out)]) == 1
+
+
+@pytest.mark.parametrize(
+    "network",
+    [
+        {},  # defaults: 192.168.100.2 on 192.168.100.1/24
+        {"vm_ip": "172.20.0.2", "bridge_ip": "172.20.0.1/24"},
+        {"vm_ip": "10.10.0.2", "bridge_ip": "10.10.0.1/24"},
+        {"vm_ip": "100.64.5.2", "bridge_ip": "100.64.5.1/24"},
+        {"type": "user", "vm_ip": "10.0.2.15"},
+    ],
+)
+def test_network_ranges_that_fit_the_guest_load(tmp_path, network):
+    LaunchConfig.from_file(_write(tmp_path, {"network": network}))
+
+
+@pytest.mark.parametrize(
+    "network, fragment",
+    [
+        (
+            {"vm_ip": "10.42.0.2", "bridge_ip": "10.42.0.1/24"},
+            "overlaps the guest's cluster range 10.42.0.0/16",
+        ),
+        (
+            {"vm_ip": "10.43.7.2", "bridge_ip": "10.43.7.1/24"},
+            "overlaps the guest's cluster range 10.43.0.0/16",
+        ),
+        (
+            {"vm_ip": "10.0.0.2", "bridge_ip": "10.0.0.1/8"},
+            "network.bridge_ip (10.0.0.0/8) overlaps",
+        ),
+        (
+            {"vm_ip": "203.0.113.2", "bridge_ip": "203.0.113.1/24"},
+            "must be inside a private range",
+        ),
+        (
+            {"type": "user", "vm_ip": "8.8.4.4"},
+            "network.vm_ip (8.8.4.4/32) must be inside a private range",
+        ),
+        ({"vm_ip": "192.168.50.2"}, "is not in the bridge network 192.168.100.0/24"),
+        ({"vm_ip": "192.168.100.1"}, "must differ from the bridge address"),
+        ({"vm_ip": "not-an-ip"}, "network.vm_ip must be an IPv4 address"),
+        (
+            {"bridge_ip": "192.168.100.1"},
+            "network.bridge_ip must be an IPv4 address with a prefix",
+        ),
+    ],
+)
+def test_network_ranges_that_do_not_fit_the_guest_raise(tmp_path, network, fragment):
+    with pytest.raises(ConfigError, match=re.escape(fragment)):
+        LaunchConfig.from_file(_write(tmp_path, {"network": network}))

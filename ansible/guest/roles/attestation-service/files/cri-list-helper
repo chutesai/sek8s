@@ -1,0 +1,77 @@
+#!/bin/sh
+# cri-list-helper: writes the container runtime's view of the chute pods to stdout.
+#
+# Run per connection by cri-list@.service. It takes no arguments and reads no input,
+# so a client chooses nothing about what is asked of the runtime: every connection gets the
+# ready pod sandboxes in the chutes namespace (with their IPs), the running containers, the
+# images, and for each running chutes container the device nodes and device cgroup rules it was
+# created with.
+#
+# POSIX sh, not bash: bash sources $BASH_ENV before the script body runs.
+
+set -eu
+
+K3S_BIN="/usr/local/bin/k3s"
+# k3s crictl forces its own root-only config; --config points at a readable copy instead.
+CRICTL_CONFIG="/etc/cri-list/crictl.yaml"
+# Each container's OCI bundle. Its config.json is the spec runc created the container from, after
+# the NVIDIA runtime added the GPU device nodes and cgroup rules (crictl inspect shows the spec
+# before that). The directories are root-only: the unit grants CAP_DAC_READ_SEARCH.
+BUNDLES="/run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io"
+JQ_BIN="/usr/bin/jq"
+
+# inspectp prints one object for one pod, an array for several and usage text for none.
+pods="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+    inspectp --namespace '^chutes$' --state ready --quiet -o json 2>/dev/null || true)"
+case "$pods" in
+    "{"*) pods="[$pods]" ;;
+    "["*) ;;
+    *) pods="[]" ;;
+esac
+
+# crictl warns about k3s's own config on every run; report a failure once instead.
+if ! containers="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+    ps --state running -o json 2>/dev/null)"; then
+    echo "error: crictl ps failed" >&2
+    exit 1
+fi
+if ! images="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+    images -o json 2>/dev/null)"; then
+    echo "error: crictl images failed" >&2
+    exit 1
+fi
+
+# Only these fields leave the bundle (it also holds the container's environment). A container
+# that exits between ps and the read is left out, and a caller in it is refused. One still running
+# whose bundle cannot be read fails the run: its GPUs would otherwise go unseen.
+DEVICE_FILTER='{id: $id,
+    devices: [.linux.devices[]? | {path, type, major, minor}],
+    cgroup: [.linux.resources.devices[]? | {allow, type, major, minor, access}]}'
+if ! ids="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+    ps --namespace '^chutes$' --state running -q 2>/dev/null)"; then
+    echo "error: crictl ps failed" >&2
+    exit 1
+fi
+container_devices=""
+for id in $ids; do
+    case "$id" in
+        *[!0-9a-f]*) echo "error: unexpected container id" >&2; exit 1 ;;
+    esac
+    if ! entry="$("$JQ_BIN" -e -c --arg id "$id" "$DEVICE_FILTER" \
+        "$BUNDLES/$id/config.json" 2>/dev/null)"; then
+        if ! running="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+            ps --id "$id" --state running -q 2>/dev/null)"; then
+            echo "error: crictl ps failed" >&2
+            exit 1
+        fi
+        if [ -n "$running" ]; then
+            echo "error: unreadable device record for running container $id" >&2
+            exit 1
+        fi
+        continue
+    fi
+    container_devices="${container_devices:+$container_devices,}$entry"
+done
+
+printf '{"pods":%s,"containers":%s,"images":%s,"container_devices":[%s]}\n' \
+    "$pods" "$containers" "$images" "$container_devices"

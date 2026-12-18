@@ -4,15 +4,15 @@
 # packages are verified against.
 intel_sgx_key_sha256: "92f96f84281031d889deb81060c44325f0481aee621ae47a15ae1df4431b4a23"
 
-# Attestation Service settings
-admission_bind_address: "0.0.0.0"
-admission_port: 8080
-
 # Sek8s image configuration
 # Override via inventory to use dev/test images (e.g., sek8s_image_tag: "dev-latest")
 sek8s_image_tag: "latest"
 
-# Busybox image for the attestation-proxy wait-for-socket init container
-# (parachutes/busybox — a signed shell image, cosign-signed with dockerhub.pub).
-# Override via inventory to pin to a specific built+signed tag (e.g., busybox_image_tag: "1.37")
-busybox_image_tag: "latest"
+# cri-list account (runs cri-list-helper). Pinned: /etc/passwd is measured.
+# Next free slot after system-manager 10150, chute-log-shipper 10151, vm-tls 10152 and the
+# containerd group 10153.
+cri_list_uid: 10154
+cri_list_gid: 10154
+# The cri-list socket's clients (the attestation service and the admission controller). Pinned:
+# /etc/group is measured.
+cri_list_clients_gid: 10155

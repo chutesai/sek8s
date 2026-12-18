@@ -67,6 +67,7 @@ SEV_GUEST_DEVICE = Path("/dev/sev-guest")
 CONF             = Path("/etc/tee-measure.conf")
 SYSFS_RTMR3      = "/sys/class/misc/tdx_guest/measurements/rtmr3:sha384"
 SNP_VERIFIED     = Path("/run/sek8s/rootfs-digest")
+FILE_LIST        = Path("/run/sek8s/rootfs-verify-files.txt")
 QUOTE_GENERATOR  = Path("/usr/bin/tdx-quote-generator")
 QUOTE_RTMR3_OFF  = 520
 QUOTE_RTMR3_LEN  = 48
@@ -223,6 +224,23 @@ def read_hardware_rtmr3() -> bytes:
 
 # ── main ─────────────────────────────────────────────────────────────────────
 
+def write_file_list(files: list[tuple[str, str]]) -> None:
+    """Write the per-file hashes to FILE_LIST for diffing against the build's list.
+
+    Not printed: this unit's output also goes to the serial console, where tens of
+    thousands of lines take over ten minutes to drain under TDX.
+    """
+    try:
+        FILE_LIST.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        fd = os.open(FILE_LIST, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.writelines(f"{digest}  {path}\n" for digest, path in files)
+    except OSError as exc:
+        print(f"rootfs-verify: cannot write {FILE_LIST}: {exc}", file=sys.stderr)
+        return
+    print(f"rootfs-verify: per-file hashes ({len(files)} files) written to {FILE_LIST}", file=sys.stderr)
+
+
 def verify_tdx() -> None:
     """The live root, post-bind-mount, against hardware RTMR3."""
     print("rootfs-verify: measuring via tee-measure ...")
@@ -248,9 +266,7 @@ def verify_tdx() -> None:
     print(f"rootfs-verify: {label} — RTMR3 mismatch", file=sys.stderr)
     print(f"  computed: {expected.hex()}", file=sys.stderr)
     print(f"  hardware: {hardware.hex()}", file=sys.stderr)
-    print("\nrootfs-verify: per-file hashes (current filesystem):", file=sys.stderr)
-    for digest, path in files:
-        print(f"  {digest}  {path}", file=sys.stderr)
+    write_file_list(files)
     fatal("storage or runtime tampering detected — RTMR3 does not match expected value")
 
 

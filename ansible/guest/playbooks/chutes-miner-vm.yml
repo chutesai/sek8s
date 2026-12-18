@@ -5,6 +5,22 @@
   tags:
     - always
   tasks:
+    - name: Require the pinned ansible-core
+      ansible.builtin.assert:
+        that:
+          - ansible_version.full == ansible_core_version
+        msg: "The image build needs ansible-core {{ ansible_core_version }}, not {{ ansible_version.full }}"
+
+    - name: Require the pinned Ansible collections
+      ansible.builtin.assert:
+        that:
+          - lookup('community.general.collection_version', item.key) == item.value
+        msg: >-
+          The image build needs {{ item.key }} {{ item.value }}, not
+          {{ lookup('community.general.collection_version', item.key) }}
+          (ansible-galaxy collection install -r requirements.yml)
+      loop: "{{ ansible_collection_versions | dict2items }}"
+
     # The sr25519 role resolves rustup from the PLAYBOOK PROCESS's $HOME (sr25519/tasks/main.yml:18),
     # not the target user's. `sudo -E` keeps the invoking user's HOME while running as root, so rustup
     # is searched for in the wrong home and the build dies -- but only once sr25519 runs, ~30 minutes
@@ -268,6 +284,19 @@
         apply:
           tags: signing-keys
 
+- name: Install the Chutes TLS root certificates
+  hosts: vm
+  become: true
+  tags:
+    - chutes-tls-roots
+    - build
+  tasks:
+    - name: Chutes TLS roots
+      ansible.builtin.include_role:
+        name: chutes-tls-roots
+        apply:
+          tags: chutes-tls-roots
+
 - name: Install VM mTLS initramfs cert lifecycle
   hosts: vm
   become: true
@@ -376,6 +405,29 @@
       ansible.builtin.include_role:
         name: lock-accounts
       when: not (debug_build | default(false))
+
+# Debug and production alike, so a debug guest runs the same network stack. ipv6.disable=1
+# removes IPv6 from the kernel: the cluster is IPv4-only, and its network policies would not
+# cover IPv6 link-local traffic between pods and the node. A grub.d file is read after
+# /etc/default/grub, so it appends to whatever GRUB_CMDLINE_LINUX disable-console sets.
+# Measured — the cmdline reaches <image>.cmdline.
+- name: Disable IPv6
+  hosts: vm
+  become: true
+  tags:
+    - disable-ipv6
+    - build
+  handlers:
+    - name: Global handlers
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../handlers/main.yml"
+  tasks:
+    - name: Disable IPv6 on the kernel command line
+      ansible.builtin.copy:
+        dest: /etc/default/grub.d/60-disable-ipv6.cfg
+        content: |
+          GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX} ipv6.disable=1"
+        mode: "0644"
+      notify: update grub
 
 - name: Disable console access
   hosts: vm

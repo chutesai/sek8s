@@ -9,20 +9,14 @@
           - prometheus_chart_version | length > 0
         fail_msg: >-
           prometheus_chart_version must be set to an exact chart version (no "latest").
-          Find one with `helm search repo prometheus-community/prometheus --versions`.
 
-    - name: Add Prometheus Community Helm repository
-      kubernetes.core.helm_repository:
-        name: prometheus-community
-        repo_url: https://prometheus-community.github.io/helm-charts
-
-    - name: Add Metrics Server Helm repository
-      kubernetes.core.helm_repository:
-        name: metrics-server
-        repo_url: https://kubernetes-sigs.github.io/metrics-server/
-
-    - name: Update Helm repositories
-      shell: helm repo update
+    - name: Pull Prometheus chart archive
+      ansible.builtin.import_tasks: pull_chart_archive.yml
+      vars:
+        chart_name: prometheus
+        chart_version: "{{ prometheus_chart_version }}"
+        chart_repo_url: "{{ prometheus_helm_repo_url }}"
+        chart_sha256: "{{ prometheus_chart_sha256 }}"
 
     - name: Create chart values directory
       ansible.builtin.file:
@@ -35,25 +29,24 @@
     - name: Install Prometheus values file
       ansible.builtin.copy:
         src: charts/values/prometheus.yaml
-        dest: /etc/chutes/charts/values/prometheus.yaml
+        dest: /etc/chutes/charts/values/20-prometheus.yaml
         owner: root
         group: root
         mode: '0644'
 
-    # Build-time install uses the same values file as the boot-time reconcile.
+    # Build-time install uses the same chart archive and values file as the
+    # boot-time install.
     - name: Install Prometheus
       shell: |
-        helm upgrade --install prometheus prometheus-community/prometheus \
+        helm upgrade --install prometheus \
+          {{ chart_archive_dir }}/prometheus-{{ prometheus_chart_version }}.tgz \
           --namespace monitoring \
-          --version {{ prometheus_chart_version | quote }} \
           --create-namespace \
-          --values /etc/chutes/charts/values/prometheus.yaml \
+          --values /etc/chutes/charts/values/20-prometheus.yaml \
           --kubeconfig=/etc/rancher/k3s/k3s.yaml
 
-    # Single source of truth for Prometheus, reconciled at boot by
-    # 04-helm-chart-upgrade.sh and measured into RTMR3. This is what reconciles the
-    # NodePort onto nodes whose persisted k3s storage predates it (the build-time
-    # install above never re-runs on a persisted node).
+    # Single source of truth for Prometheus, installed at boot by
+    # 02-helm-chart-install.sh and measured into RTMR3.
     - name: Ensure chart specs directory exists
       ansible.builtin.file:
         path: /etc/chutes/charts
@@ -65,7 +58,7 @@
     - name: Install Prometheus chart spec
       ansible.builtin.template:
         src: charts/prometheus.conf.j2
-        dest: /etc/chutes/charts/prometheus.conf
+        dest: /etc/chutes/charts/20-prometheus.conf
         owner: root
         group: root
         mode: '0644'

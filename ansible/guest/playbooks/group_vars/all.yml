@@ -20,7 +20,7 @@ cluster_cidr: 10.42.0.0/16
 service_cidr: 10.43.0.0/16
 
 # K3s Configuration
-k3s_version: v1.35.4+k3s1
+k3s_version: v1.35.11+k3s1
 
 # SHA-256 of the root RSA public key (root_signing_key_url only says where to fetch it). The key is
 # baked into the image and verifies everything signed after boot, so the build trusts these bytes
@@ -34,26 +34,40 @@ ubuntu_minor: "04"
 cuda_version: "13-2"
 # NVIDIA driver branch
 nvidia_version: "595"
-# Package version pin — 595 uses unversioned package names from the CUDA repo only
+# Package version pin — the driver uses unversioned package names from the CUDA repo only
 # (nvidia-dkms-open, libnvidia-compute, nvidia-firmware, etc.); all driver/lib
 # packages are pinned to this single version string.
-# Reverted from 610.43.02: 610 fails NVLink fabric registration under TNVL on HGX
-# H200 PPCIe (only 1/8 GPUs reach Fabric=Completed -> CUDA 802). Back to 595.71.05,
-# the driver the last *stable* release also shipped. The crash-after-hours on the
-# most recent 595.71.05 build is NOT a driver-version regression (the prior release
-# ran the same 595.71.05 fine) — it is being chased as an upstream package drift:
-# same version string, changed bytes / drifted unpinned dep from the CUDA repo.
-nvidia_pkg_version: "595.71.05-1ubuntu1"
-# 595 requires DKMS for kernel modules (no prebuilt linux-modules-nvidia-*-open).
+# 595.91.07 is the newest 595 driver on NVIDIA's Secure AI compatibility matrix. The 610 branch
+# is not used on HGX H200 in Protected PCIe mode: with 610.43.02 and 610.57.04 only 1 of 8 GPUs
+# reached Fabric=Completed (fabric manager's NVSwitch requests are refused while TNVL is locked).
+nvidia_pkg_version: "595.91.07-1ubuntu1"
+# NVIDIA Container Toolkit (the runtime handler chute pods run under), from the same CUDA repo.
+# Versioned separately from the driver, so the driver pin above does not cover it; all four
+# packages are installed at this exact version.
+nvidia_container_toolkit_version: "1.20.2-1"
+# The driver requires DKMS for kernel modules (no prebuilt linux-modules-nvidia-*-open).
 # linux-headers and dkms are installed automatically by the gpu role.
 # NVLSM (InfiniBand subnet manager) version pin from the CUDA repo. Pinned because
 # NVIDIA's "latest" entry can transiently 404 — its Packages index lists a version
 # before the matching .deb is uploaded. Bump to the newest version whose .deb resolves.
 nvlsm_version: "2025.10.12-1"
+# The admission controller's port: its service and the API server's webhook configs. Here rather
+# than in a role's defaults so every play that renders it sees the same value.
+admission_port: 8443
+# The ansible-core every image build runs on. Templating differs between versions (a templated
+# value can render as a string or an int), which changes files in the image, so the build refuses
+# any other. Ubuntu 26.04's ansible package provides it.
+ansible_core_version: "2.20.1"
+# The collections the build uses, at the versions Ubuntu 26.04's ansible package bundles
+# (ansible/guest/requirements.yml installs them elsewhere). Checked at the start of the build.
+ansible_collection_versions:
+  community.general: "12.1.0"
+  ansible.posix: "2.1.0"
+  kubernetes.core: "6.2.0"
+# Intel's SGX repository has no snapshots; libtdx-attest lands in RTMR3-measured /usr/lib.
+libtdx_attest_version: "1.28.100.1-noble1"
 # Flag to skip the cuda install entirely, if the provider already has cuda 12.x+ installed (note some chutes will not work unless 12.6+)
 skip_cuda: false
-# Flag to enable/disable IPv6. Some hosts may require IPv6 to be on.
-ipv6_enabled: true
 
 # Module Security Configuration
 enable_module_security: true
@@ -90,8 +104,8 @@ base_image_sha256: "{{ lookup('file', playbook_dir + '/../BASE_IMAGE_SHA256') | 
 # of that. MUST be a DATED respin: releases/24.04/release/ is rolling and Canonical repoints it
 # (observed moving within a day), which is what made the guest build unreproducible.
 # Hash comes from that respin's own SHA256SUMS, never the rolling one.
-canonical_image_url: "https://cloud-images.ubuntu.com/releases/24.04/release-20260911/ubuntu-24.04-server-cloudimg-amd64.img"
-canonical_image_sha256: "612b2c0cc1bc413a6cb8c38fd611794caf0f2b436c50013d8b3794db12ad7354"
+canonical_image_url: "https://cloud-images.ubuntu.com/releases/24.04/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img"
+canonical_image_sha256: "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94"
 
 # Point-in-time Ubuntu archive for the base image build. Pinned here rather than passed on the
 # command line so the repo records which archive state each published base image came from —
@@ -99,5 +113,5 @@ canonical_image_sha256: "612b2c0cc1bc413a6cb8c38fd611794caf0f2b436c50013d8b3794d
 # party rather than merely verifiable by inspection. Matches the dated respin above so both
 # halves of the image come from the same moment.
 # Empty = live mirror; package versions then float and the layer is not rebuildable.
-apt_snapshot: "20260911T000000Z"
+apt_snapshot: "20261205T000000Z"
 apt_snapshot_base_url: "https://snapshot.ubuntu.com/ubuntu"

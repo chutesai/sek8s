@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.rsa import (
     RSAPrivateKey,
     generate_private_key,
 )
+from starlette.datastructures import QueryParams
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -386,7 +387,7 @@ async def test_attach_hotkey_headers_signs_the_expected_message(rsa_key):
     request = MagicMock()
     request.method = "GET"
     request.body = AsyncMock(return_value=b"")
-    request.query_params = {}
+    request.query_params = QueryParams()
     request.headers = {}
 
     response = await server.proxy_to_host_service_authenticated(

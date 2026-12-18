@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import ssl
 from pathlib import Path
 from typing import Optional
 
@@ -41,6 +42,18 @@ def chmod_tree(path: Path, mode: int) -> None:
     chmod_if_owned(path, mode)
 
 
+def _validator_ssl_context() -> ssl.SSLContext:
+    """TLS context for validator calls: the server must chain to the Chutes root certificates."""
+    return ssl.create_default_context(cafile=str(cache_config.tls_roots_path))
+
+
+def _validator_session() -> aiohttp.ClientSession:
+    """A session for validator calls."""
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(ssl=_validator_ssl_context())
+    )
+
+
 # In-memory cache for /misc/hf_repo_info responses keyed by (repo_id, revision).
 _repo_info_cache: dict[tuple[str, str], dict] = {}
 _repo_info_cache_lock = asyncio.Lock()
@@ -62,7 +75,7 @@ async def fetch_repo_info(repo_id: str, revision: str) -> Optional[dict]:
         base = (cache_config.validator_base_url or "").strip().rstrip("/")
         repo_info_url = f"{base}/misc/hf_repo_info"
         try:
-            async with aiohttp.ClientSession() as session:
+            async with _validator_session() as session:
                 async with session.get(
                     repo_info_url,
                     params=params,
@@ -92,7 +105,7 @@ async def fetch_hf_info(chute_id: str) -> HfInfoResponse:
     url = f"{base}/chutes/{chute_id}/hf_info"
     headers, _ = sign_request(purpose="cache")
     try:
-        async with aiohttp.ClientSession() as session:
+        async with _validator_session() as session:
             async with session.get(
                 url,
                 headers=headers,

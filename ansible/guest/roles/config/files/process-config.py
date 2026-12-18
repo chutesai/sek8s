@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import yaml
 from datetime import datetime
@@ -31,8 +32,6 @@ EXPECTED_FILES = {
 
 # Target paths for configuration
 HOSTNAME_TARGET = "/etc/hostname"
-MINER_CREDS_DIR = "/var/lib/rancher/k3s/credentials"
-MINER_SS58_TARGET = os.path.join(MINER_CREDS_DIR, "miner-ss58")
 # Miner key files: the config volume carries exactly one. Each maps to the env var the services
 # read and its hex length. The private key (current hotkey files) is the 64-byte sr25519 key.
 MINER_KEYS = {
@@ -43,6 +42,11 @@ MINER_KEYS = {
 # systemd loads this in addition to /etc/system-manager/system-manager.env (build-time);
 # we never modify system-manager.env.
 SYSTEM_MANAGER_MINER_ENV = "/etc/system-manager/miner.env"
+# The validated credentials for the cluster-init steps that create the miner-credentials secret.
+# /run/chutes is root-only tmpfs; k3s-post-start stages this file to each step that needs it.
+MINER_CREDENTIALS_JSON = "/run/chutes/miner-credentials.json"
+# JSON field for each key file, named as in the miner-credentials secret.
+MINER_CREDENTIALS_FIELDS = {"miner-private-key": "privateKey", "miner-seed": "seed"}
 NETWORK_CONFIG_TARGET = "/etc/netplan/50-config-volume.yaml"
 
 # Optional Docker Hub credentials (config volume); guest applies to cosign + k3s registries
@@ -50,7 +54,10 @@ DOCKER_HUB_USER_FILE = os.path.join(CONFIG_MOUNT_DIR, "docker-hub-username")
 DOCKER_HUB_TOKEN_FILE = os.path.join(CONFIG_MOUNT_DIR, "docker-hub-token")
 DOCKER_CONFIG_DIR = "/etc/admission-controller/docker-config"
 DOCKER_CONFIG_JSON = os.path.join(DOCKER_CONFIG_DIR, "config.json")
-REGISTRIES_YAML = "/etc/rancher/k3s/registries.yaml"
+# The image's k3s registry config (RTMR3-measured, never written at boot) and the copy k3s
+# reads (k3s-pre-start sets private-registry), which adds the Docker Hub credentials.
+REGISTRIES_TEMPLATE = "/etc/rancher/k3s/registries.yaml"
+K3S_REGISTRIES_YAML = "/run/rancher/k3s/registries.yaml"
 DOCKER_HUB_AUTH_KEY = "https://index.docker.io/v1/"
 # k3s/containerd may match any of these hosts for Hub API traffic.
 HUB_REGISTRY_CONFIG_KEYS = (
@@ -148,41 +155,114 @@ def validate_hostname(hostname):
     
     return True, "Hostname is valid"
 
+# The address the initramfs range-checked (setup_network); netplan must apply exactly this one.
+GUEST_ADDRESS_FILE = "/run/chutes/guest-address"
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a repeated mapping key, which SafeLoader keeps the last of."""
+
+
+def _construct_unique_mapping(loader, node, deep=False):
+    mapping = loader.construct_mapping(node, deep=deep)
+    if len(mapping) != len(node.value):
+        raise yaml.constructor.ConstructorError(
+            None, None, "repeated mapping key", node.start_mark
+        )
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
+)
+
+
+def _printable(text):
+    return all(" " <= ch <= "~" for ch in text)
+
+
+def _strings(value):
+    """Every key and string value in a decoded YAML document."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _strings(key)
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _default_route(route):
+    """A route netplan can only use as the interface's default route."""
+    return (
+        isinstance(route, dict)
+        and set(route) <= {'to', 'via', 'metric', 'on-link'}
+        and route.get('to') in ('default', '0.0.0.0/0')
+        and 'via' in route
+    )
+
+
 def validate_network_config(network_config):
-    """Validate network configuration YAML"""
+    """One ethernet interface with one static address, which must be the address the initramfs
+    range-checked and recorded: netplan applies the whole file, so nothing in it may bring up
+    another."""
+    # Printable ASCII and newlines only: the initramfs (awk) and YAML then split lines alike.
+    if any(not (" " <= ch <= "~" or ch == "\n") for ch in network_config):
+        return False, "Network config may contain only printable ASCII and newlines"
     try:
-        content = yaml.safe_load(network_config)
+        # An explicit tag (e.g. `!!null true`) can make PyYAML read a value netplan reads otherwise.
+        events = yaml.parse(network_config, Loader=yaml.SafeLoader)
+        if any(getattr(e, 'tag', None) for e in events):
+            return False, "Network config may not use explicit YAML tags"
+        content = yaml.load(network_config, Loader=_UniqueKeyLoader)  # nosec B506
     except yaml.YAMLError as e:
         return False, f"Invalid YAML: {e}"
-    
-    if not isinstance(content, dict):
-        return False, "Network config must be a dictionary"
-    
+
+    # Escapes in double-quoted scalars decode to characters the raw-file check never sees, which an
+    # older netplan would write into the networkd files unescaped.
+    if not all(_printable(text) for text in _strings(content)):
+        return False, "Network config values may contain only printable ASCII"
+    if not isinstance(content, dict) or set(content) != {'network'}:
+        return False, "Network config must hold only a 'network' section"
+    if not isinstance(content['network'], dict):
+        return False, "Network config must have a 'network' section"
     config: dict = content['network']
-    # Check for required version
     if config.get('version') != 2:
         return False, "Network config must have version: 2"
-    
-    # Validate ethernets section
-    if 'ethernets' not in config:
-        return False, "Network config must have 'ethernets' section"
-    
-    ethernets = config['ethernets']
-    if not isinstance(ethernets, dict):
-        return False, "ethernets must be a dictionary"
-    
-    # For now, just validate structure - don't enforce specific interface names
-    for interface, settings in ethernets.items():
-        if not isinstance(settings, dict):
-            return False, f"Settings for interface {interface} must be a dictionary"
-        
-        # Allow either static config (addresses) or DHCP
-        has_addresses = 'addresses' in settings
-        has_dhcp = settings.get('dhcp4') is True or settings.get('dhcp6') is True
-        
-        if not has_addresses and not has_dhcp:
-            return False, f"Interface {interface} must have either addresses or DHCP enabled"
-    
+    other = sorted(set(config) - {'version', 'renderer', 'ethernets'})
+    if other:
+        return False, f"Network config may configure only ethernets, not {', '.join(other)}"
+
+    ethernets = config.get('ethernets')
+    if not isinstance(ethernets, dict) or len(ethernets) != 1:
+        return False, "Network config must configure exactly one ethernet interface"
+    (interface, settings), = ethernets.items()
+    if not isinstance(settings, dict):
+        return False, f"Settings for interface {interface} must be a dictionary"
+    if 'dhcp4' in settings or 'dhcp6' in settings:
+        return False, f"Interface {interface} must use a static address, not DHCP"
+    if 'routing-policy' in settings:
+        return False, f"Interface {interface} may not set a routing policy"
+    routes = settings.get('routes', [])
+    if not isinstance(routes, list) or not all(_default_route(r) for r in routes):
+        return False, f"Interface {interface} may set only a default route with a 'via' gateway"
+    addresses = settings.get('addresses')
+    if not isinstance(addresses, list) or len(addresses) != 1:
+        return False, f"Interface {interface} must have exactly one address"
+    try:
+        with open(GUEST_ADDRESS_FILE) as f:
+            checked = f.read().strip()
+    except OSError as e:
+        return False, f"No address was checked at boot: {e}"
+    if not checked:
+        return False, "No address was checked at boot: the record is empty"
+    if str(addresses[0]) != checked:
+        return False, (
+            f"Interface {interface} address {addresses[0]} is not the address checked at boot"
+        )
+
     return True, "Network config is valid"
 
 
@@ -231,9 +311,9 @@ def read_docker_hub_credentials():
     return user, token
 
 
-def apply_docker_hub_and_registries(username, token):
+def apply_docker_config(username, token):
     """
-    Write Docker config.json (always) and merge Docker Hub auth into registries.yaml.
+    Write Docker config.json for cosign (always).
     username and token are both set (str) for authenticated Hub, or both None for anonymous.
     """
     try:
@@ -273,45 +353,43 @@ def apply_docker_hub_and_registries(username, token):
         log(f"Failed to write {DOCKER_CONFIG_JSON}: {e}", "ERROR")
         return False
 
-    if not os.path.isfile(REGISTRIES_YAML):
-        log(f"{REGISTRIES_YAML} not found; skipping registries merge (docker config applied)", "WARNING")
-        return True
+    return True
 
+
+def write_k3s_registries(username, token):
+    """
+    Write the registry config k3s reads: the image's template plus Docker Hub auth when given.
+    The template itself is not written. The output is root-only on tmpfs.
+    """
     try:
-        with open(REGISTRIES_YAML, "r", encoding="utf-8") as f:
-            raw = f.read()
-        data = yaml.safe_load(raw) if raw.strip() else {}
-        if data is None:
-            data = {}
-        if not isinstance(data, dict):
-            log("registries.yaml root is not a mapping; skipping Hub merge", "WARNING")
-            return True
-
-        configs = data.get("configs")
-        if configs is None:
-            configs = {}
-            data["configs"] = configs
-        elif not isinstance(configs, dict):
-            log("registries.yaml 'configs' is not a mapping; skipping Hub merge", "WARNING")
-            return True
-
-        for key in HUB_REGISTRY_CONFIG_KEYS:
-            configs.pop(key, None)
-
-        if username is not None and token is not None:
-            for key in HUB_REGISTRY_CONFIG_KEYS:
-                configs[key] = {
-                    "auth": {"username": username, "password": token},
-                }
-
-        out = yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
-        with open(REGISTRIES_YAML, "w", encoding="utf-8") as f:
-            f.write(out)
-        log("Merged Docker Hub auth into registries.yaml", "INFO")
-    except (yaml.YAMLError, OSError) as e:
-        log(f"Failed to merge {REGISTRIES_YAML}: {e}", "ERROR")
+        with open(REGISTRIES_TEMPLATE, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError) as e:
+        log(f"Cannot read {REGISTRIES_TEMPLATE}: {e}", "ERROR")
+        return False
+    if not isinstance(data, dict) or not isinstance(data.get("configs", {}), dict):
+        log(f"{REGISTRIES_TEMPLATE} is not a registries mapping", "ERROR")
         return False
 
+    configs = data.setdefault("configs", {})
+    for key in HUB_REGISTRY_CONFIG_KEYS:
+        configs.pop(key, None)
+    if username is not None and token is not None:
+        for key in HUB_REGISTRY_CONFIG_KEYS:
+            configs[key] = {"auth": {"username": username, "password": token}}
+
+    out = yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    try:
+        os.makedirs(os.path.dirname(K3S_REGISTRIES_YAML), mode=0o700, exist_ok=True)
+        tmp = K3S_REGISTRIES_YAML + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(out)
+        os.replace(tmp, K3S_REGISTRIES_YAML)
+    except OSError as e:
+        log(f"Failed to write {K3S_REGISTRIES_YAML}: {e}", "ERROR")
+        return False
+    log(f"Wrote {K3S_REGISTRIES_YAML} (hub_auth={'yes' if username else 'no'})", "INFO")
     return True
 
 
@@ -325,9 +403,16 @@ def create_backup_dir():
         return False
 
 def read_config_file(filepath):
-    """Read and return contents of config file"""
+    """Read and return contents of a config file; only a regular file is read, never a link.
+
+    O_NONBLOCK so a FIFO on the volume cannot stall the boot; it has no effect on regular files.
+    """
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
+        fd = os.open(filepath, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'r', encoding='utf-8') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                log(f"{filepath} is not a regular file", "ERROR")
+                return None
             return f.read().strip()
     except Exception as e:
         log(f"Failed to read {filepath}: {e}", "ERROR")
@@ -413,28 +498,28 @@ def read_miner_credentials():
     log(f"{key_name} validation passed")
     return ss58, key_name, key
 
-def apply_miner_credentials(ss58, key_name, key):
-    """Write the ss58 + the one key to the credentials dir and system-manager's miner.env.
+def write_miner_credentials_json(ss58, key_name, key):
+    """Write the ss58 and the one key, as validated, to MINER_CREDENTIALS_JSON (root, 0600)."""
+    content = json.dumps({"ss58": ss58, MINER_CREDENTIALS_FIELDS[key_name]: key})
+    try:
+        tmp = MINER_CREDENTIALS_JSON + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content + "\n")
+        os.replace(tmp, MINER_CREDENTIALS_JSON)
+    except OSError as e:
+        log(f"Failed to write {MINER_CREDENTIALS_JSON}: {e}", "ERROR")
+        return False
+    log(f"Wrote {MINER_CREDENTIALS_JSON}")
+    return True
 
-    The credentials dir is on the storage volume, so the other key's copy from an earlier boot is
-    removed: the VM holds only the credential its config volume carries.
-    """
-    if not write_target_file(ss58 + "\n", MINER_SS58_TARGET, 0o600):
-        return False
-    if not write_target_file(key + "\n", os.path.join(MINER_CREDS_DIR, key_name), 0o600):
-        return False
-    for other in MINER_KEYS:
-        stale = os.path.join(MINER_CREDS_DIR, other)
-        if other != key_name and os.path.lexists(stale):
-            try:
-                os.remove(stale)
-                log(f"Removed {stale} (config volume now carries {key_name})")
-            except OSError as e:
-                log(f"Failed to remove {stale}: {e}", "ERROR")
-                return False
+def apply_miner_credentials(ss58, key_name, key):
+    """Write the ss58 and the one key to system-manager's miner.env and MINER_CREDENTIALS_JSON."""
     SYSTEM_MANAGER_GID = 10150
     miner_env_content = f"MINER_SS58={ss58}\n{MINER_KEYS[key_name][0]}={key}\n"
-    return write_target_file(miner_env_content, SYSTEM_MANAGER_MINER_ENV, 0o640, owner_uid=0, owner_gid=SYSTEM_MANAGER_GID)
+    if not write_target_file(miner_env_content, SYSTEM_MANAGER_MINER_ENV, 0o640, owner_uid=0, owner_gid=SYSTEM_MANAGER_GID):
+        return False
+    return write_miner_credentials_json(ss58, key_name, key)
 
 def validate_and_apply_config():
     """Main validation and configuration function"""
@@ -497,9 +582,11 @@ def validate_and_apply_config():
     if not write_target_file(network_content, NETWORK_CONFIG_TARGET, 0o600):
         return False
 
-    # Docker Hub (optional): always refresh config.json + Hub keys in registries.yaml
+    # Docker Hub (optional): always refresh config.json and the registry config k3s reads
     hub_user, hub_token = read_docker_hub_credentials()
-    if not apply_docker_hub_and_registries(hub_user, hub_token):
+    if not apply_docker_config(hub_user, hub_token):
+        return False
+    if not write_k3s_registries(hub_user, hub_token):
         return False
     
     # Set hostname immediately

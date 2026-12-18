@@ -1,0 +1,61 @@
+---
+# Pulls one chart archive into the measured chart directory at build time.
+# Vars: chart_name, chart_version, chart_repo_url, and exactly one of
+#   chart_keyring  - keyring path; the pull checks the chart signature and keeps
+#                    <archive>.prov beside the archive
+#   chart_sha256   - expected digest of the pulled archive
+- name: "Require a signature keyring or a digest for chart {{ chart_name }}"
+  ansible.builtin.assert:
+    that:
+      - (chart_keyring | default('') | length > 0) != (chart_sha256 | default('') | length > 0)
+    fail_msg: "Set exactly one of chart_keyring / chart_sha256 for {{ chart_name }}."
+
+- name: Create chart archive directory
+  ansible.builtin.file:
+    path: "{{ chart_archive_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# --repo pulls straight from the repo URL: no repo is registered in the image and
+# the throwaway cache keeps the repo index out of it.
+- name: "Pull chart archive {{ chart_name }}-{{ chart_version }}"
+  ansible.builtin.shell: |
+    set -euo pipefail
+    cache="$(mktemp -d)"
+    trap 'rm -rf "$cache"' EXIT
+    rm -f {{ (chart_archive_dir ~ '/' ~ chart_name ~ '-') | quote }}*.tgz \
+          {{ (chart_archive_dir ~ '/' ~ chart_name ~ '-') | quote }}*.tgz.prov
+    HELM_CACHE_HOME="$cache" helm pull {{ chart_name | quote }} \
+      --repo {{ chart_repo_url | quote }} \
+      --version {{ chart_version | quote }} \
+      {% if chart_keyring | default('') %}
+      --verify --keyring {{ chart_keyring | quote }} \
+      {% endif %}
+      --destination {{ chart_archive_dir | quote }}
+  args:
+    executable: /bin/bash
+  changed_when: true
+
+- name: "Read digest of {{ chart_name }}-{{ chart_version }}.tgz"
+  ansible.builtin.stat:
+    path: "{{ chart_archive_dir }}/{{ chart_name }}-{{ chart_version }}.tgz"
+    checksum_algorithm: sha256
+  register: chart_archive_stat
+
+- name: "Require the pinned digest for {{ chart_name }}-{{ chart_version }}.tgz"
+  ansible.builtin.assert:
+    that:
+      - chart_archive_stat.stat.checksum == chart_sha256
+    fail_msg: >-
+      {{ chart_name }}-{{ chart_version }}.tgz has sha256
+      {{ chart_archive_stat.stat.checksum }}, expected {{ chart_sha256 }}.
+  when: chart_sha256 | default('') | length > 0
+
+- name: "Require the provenance file for {{ chart_name }}-{{ chart_version }}.tgz"
+  ansible.builtin.stat:
+    path: "{{ chart_archive_dir }}/{{ chart_name }}-{{ chart_version }}.tgz.prov"
+  register: chart_prov_stat
+  failed_when: not chart_prov_stat.stat.exists
+  when: chart_keyring | default('') | length > 0

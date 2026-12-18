@@ -5,6 +5,7 @@ Configuration management for admission controller using Pydantic v2.
 import json
 import logging
 import os
+import ssl
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
@@ -12,6 +13,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sek8s_common.config import AuthConfig, ServerConfig
+from sek8s_common.constants import CHUTES_TLS_ROOTS, MTLS_CLIENT_CERT, MTLS_CLIENT_KEY
 from sek8s_common.hotkey import load_miner_keypair
 from substrateinterface import Keypair
 
@@ -28,6 +30,17 @@ class NamespacePolicy(BaseModel):
 class AttestationServiceConfig(ServerConfig):
 
     hostname: Optional[str] = os.getenv("HOSTNAME")
+
+    cri_list_socket: str = Field(
+        default="/run/cri-list/list.sock", alias="CRI_LIST_SOCKET"
+    )
+    cri_list_timeout_seconds: float = Field(
+        default=15.0, alias="CRI_LIST_TIMEOUT_SECONDS", gt=0.0, le=60.0
+    )
+    # Per chutes-nvevidence run; the child is killed when it is exceeded.
+    nvevidence_timeout_seconds: float = Field(
+        default=60.0, alias="NVEVIDENCE_TIMEOUT_SECONDS", gt=0.0, le=300.0
+    )
 
     model_config = SettingsConfigDict(
         env_file_encoding="utf-8", case_sensitive=False, extra="ignore"
@@ -92,6 +105,11 @@ class CacheConfig(AuthConfig):
         alias="VALIDATOR_BASE_URL",
         description="Base URL for validator API (e.g. GET /chutes/{chute_id}/hf_info, GET /misc/hf_repo_info)",
     )
+    tls_roots_path: Path = Field(
+        default=Path(CHUTES_TLS_ROOTS),
+        alias="CHUTES_TLS_ROOTS",
+        description="Root certificates the validator's server certificate must chain to",
+    )
 
     model_config = SettingsConfigDict(
         env_file_encoding="utf-8", case_sensitive=False, extra="ignore"
@@ -148,7 +166,47 @@ class ImageConfig(AuthConfig):
 image_config = ImageConfig()
 
 
-class AdmissionConfig(ServerConfig):
+class ValidatorMtlsConfig(BaseSettings):
+    """The validator API behind the CVM mTLS proxy, reached with the VM's mTLS client leaf.
+
+    The leaf is the VM's one identity for all CVM->Chutes mTLS; the API checks it against the
+    per-VM CA registered at /provision.
+    """
+
+    validator_base_url: str = Field(
+        default="https://cvm.chutes.ai",
+        alias="VALIDATOR_BASE_URL",
+        description="Base URL of the CVM mTLS proxy in front of the validator API",
+    )
+    mtls_cert_path: Path = Field(
+        default=Path(MTLS_CLIENT_CERT),
+        alias="SEK8S_MTLS_CLIENT_CERT",
+        description="Per-boot VM mTLS client leaf",
+    )
+    mtls_key_path: Path = Field(
+        default=Path(MTLS_CLIENT_KEY),
+        alias="SEK8S_MTLS_CLIENT_KEY",
+        description="Private key for the mTLS client leaf",
+    )
+    tls_roots_path: Path = Field(
+        default=Path(CHUTES_TLS_ROOTS),
+        alias="CHUTES_TLS_ROOTS",
+        description="Root certificates the validator's server certificate must chain to",
+    )
+
+    def ssl_context(self) -> ssl.SSLContext:
+        """TLS context presenting the VM's mTLS leaf; the server must chain to the Chutes roots.
+
+        Reads the files on each call: the leaf is re-minted every boot.
+        """
+        context = ssl.create_default_context(cafile=str(self.tls_roots_path))
+        context.load_cert_chain(
+            certfile=str(self.mtls_cert_path), keyfile=str(self.mtls_key_path)
+        )
+        return context
+
+
+class AdmissionConfig(ServerConfig, ValidatorMtlsConfig):
     """Main configuration for admission controller using Pydantic v2."""
 
     model_config = SettingsConfigDict(
@@ -157,6 +215,8 @@ class AdmissionConfig(ServerConfig):
 
     # OPA configuration
     opa_url: str = Field(default="http://localhost:8181", alias="OPA_URL")
+    # When set, OPA is reached over this unix socket and opa_url is not used.
+    opa_socket: Optional[Path] = Field(default=None, alias="OPA_SOCKET")
     opa_timeout: float = Field(default=5.0, alias="OPA_TIMEOUT", gt=0)
 
     # Policy configuration
@@ -192,14 +252,6 @@ class AdmissionConfig(ServerConfig):
     # Metrics configuration
     metrics_enabled: bool = Field(default=True, alias="METRICS_ENABLED")
 
-    # Authorization webhook: pod name prefixes the miner is allowed to read logs
-    # from in the chutes namespace. All other pod logs are denied for the miner.
-    authz_allowed_log_prefixes: List[str] = Field(
-        default=["agent-", "chutes-registry-", "failed-chute-cleanup-"],
-        alias="AUTHZ_ALLOWED_LOG_PREFIXES",
-        description="Pod name prefixes the miner may read logs from in chutes namespace",
-    )
-
     # Cosign public keys for chutes namespace enforcement.
     # Keys are fetched at boot by the fetch-signing-keys initramfs script,
     # RSA-verified against the attested root key, and written to tmpfs.
@@ -208,10 +260,49 @@ class AdmissionConfig(ServerConfig):
         alias="CHUTES_PUBLIC_KEY_PATH",
         description="Path to cosign public key for registry.chutes.ai image signing enforcement",
     )
-    dockerhub_public_key_path: Path = Field(
-        default=Path("/run/chutes/signing-keys/cosign/dockerhub.pub"),
-        alias="DOCKERHUB_PUBLIC_KEY_PATH",
-        description="Path to cosign public key for Docker Hub image signing enforcement",
+    system_public_key_path: Path = Field(
+        default=Path("/run/chutes/signing-keys/cosign/system.pub"),
+        alias="SYSTEM_PUBLIC_KEY_PATH",
+        description="Path to cosign public key for system images (Docker Hub parachutes and "
+        "the reviewed upstream images)",
+    )
+    # From the same verified bundle: the key chute launch tokens are signed with (ES256).
+    launch_token_public_key_path: Path = Field(
+        default=Path("/run/chutes/signing-keys/launch-token.pub"),
+        alias="LAUNCH_TOKEN_PUBLIC_KEY_PATH",
+        description="Path to the public key that verifies chute launch tokens at admission",
+    )
+
+    # Launch token exchange at chute Pod CREATE (sek8s.launch_token): the validator (via
+    # ValidatorMtlsConfig) and the local API server the exchanged token is stored through.
+    kube_api_url: str = Field(
+        default="https://127.0.0.1:6443",
+        alias="KUBE_API_URL",
+        description="Local API server",
+    )
+    kube_credentials_dir: Path = Field(
+        default=Path("/run/admission-k8s"),
+        alias="KUBE_CREDENTIALS_DIR",
+        description="Holds the launch-token-writer token and the cluster CA, minted each boot "
+        "by the 03-launch-token-writer cluster-init step",
+    )
+    launch_token_exchange_timeout: float = Field(
+        default=10.0,
+        alias="LAUNCH_TOKEN_EXCHANGE_TIMEOUT",
+        gt=0,
+        description="Seconds for each call of the exchange (validator, then API server); both "
+        "stay inside the webhook timeout",
+    )
+
+    # GPU exclusivity at chute Pod CREATE (sek8s.validators.gpu_exclusivity) reads cri-list.
+    cri_list_socket: str = Field(
+        default="/run/cri-list/list.sock", alias="CRI_LIST_SOCKET"
+    )
+    gpu_check_timeout: float = Field(
+        default=5.0,
+        alias="GPU_CHECK_TIMEOUT",
+        gt=0,
+        description="Seconds for the GPU check's cri-list read; stays inside the webhook timeout",
     )
 
     @field_validator("namespace_policies", mode="before")
@@ -300,6 +391,11 @@ class CosignVerificationConfig(BaseSettings):
     rekor_url: str = "https://rekor.sigstore.dev"
     fulcio_url: str = "https://fulcio.sigstore.dev"
 
+    # Repository holding the signatures for this registry's images, when they are
+    # not stored beside the image (cosign's COSIGN_REPOSITORY). The image itself is
+    # still resolved and pulled from its own registry.
+    signature_repository: Optional[str] = None
+
     model_config = SettingsConfigDict(case_sensitive=False)
 
 
@@ -328,10 +424,9 @@ class CosignRegistryConfig(CosignVerificationConfig):
 
 
 class DigestPinEntry(BaseModel):
-    """An image eligible for digest pinning by the mutating admission webhook.
+    """Per-image override of how long a verified tag -> digest mapping is reused.
 
-    Only whitelisted images get the TTL + digest-pin optimization. All other
-    images pass through the mutating webhook unmodified.
+    Images not listed use ``CosignConfig.pod_pin_ttl_seconds``.
     """
 
     image: str = Field(
@@ -353,11 +448,17 @@ class CosignConfig(BaseSettings):
       (``@sha256:…``) success/failure TTLs. Tag-only refs never cache success (tag may move).
     - ``tag_failure_cache_ttl_seconds`` — for tag-only refs, how long to remember
       invalid/missing signature so admission retries do not hammer the registry. ``0`` disables.
-    - ``digest_pin_whitelist`` — images whose tags can be pinned to a verified digest
-      by the mutating webhook (loaded from ``pin_digest_whitelist`` in cosign-registries.json).
+    - ``pod_pin_ttl_seconds`` — how long a verified tag -> digest mapping is reused when
+      the mutating webhook pins pod images; the longest a newly pushed tag takes to be
+      picked up.
+    - ``digest_pin_whitelist`` — per-image overrides of that TTL (loaded from
+      ``pin_digest_whitelist`` in cosign-registries.json).
+    - ``verify_timeout_seconds`` — limit for one cosign run; must stay below the
+      webhook ``timeoutSeconds`` (Kubernetes caps that at 30).
 
     Environment (one alias each): ``COSIGN_SUCCESS_CACHE_TTL``,
-    ``COSIGN_FAILURE_CACHE_TTL``, ``COSIGN_TAG_FAILURE_CACHE_TTL`` (TTL values are seconds).
+    ``COSIGN_FAILURE_CACHE_TTL``, ``COSIGN_TAG_FAILURE_CACHE_TTL``, ``COSIGN_POD_PIN_TTL``,
+    ``COSIGN_VERIFY_TIMEOUT`` (values are seconds).
     """
 
     success_cache_ttl_seconds: int = Field(
@@ -384,9 +485,22 @@ class CosignConfig(BaseSettings):
         description="Default TTL for digest pinning when a whitelist entry omits ttl.",
         validation_alias="COSIGN_TAG_PIN_DEFAULT_TTL",
     )
+    pod_pin_ttl_seconds: int = Field(
+        default=60,
+        ge=1,
+        description="Seconds a verified tag -> digest mapping is reused when pinning pod images.",
+        validation_alias="COSIGN_POD_PIN_TTL",
+    )
+    verify_timeout_seconds: float = Field(
+        default=25.0,
+        gt=0,
+        lt=30,
+        description="Seconds allowed for one cosign run (below the 30s webhook cap).",
+        validation_alias="COSIGN_VERIFY_TIMEOUT",
+    )
     digest_pin_whitelist: List[DigestPinEntry] = Field(
         default_factory=list,
-        description="Images eligible for mutating webhook digest pinning (whitelist-only).",
+        description="Per-image overrides of pod_pin_ttl_seconds.",
     )
 
     # Cosign config
@@ -458,10 +572,7 @@ class CosignConfig(BaseSettings):
                 elif isinstance(config_data, list):
                     registry_data = config_data
                 else:
-                    logger.warning(
-                        f"Invalid cosign config format in {config_file_path}"
-                    )
-                    registry_data = []
+                    raise ValueError("expected a list or an object with 'registries'")
 
                 # Parse registry configurations
                 configs = []
@@ -471,6 +582,10 @@ class CosignConfig(BaseSettings):
                         if "public_key" in item and item["public_key"]:
                             item["public_key"] = Path(item["public_key"])
                         configs.append(CosignRegistryConfig(**item))
+                # Every image must fall under some rule: the set needs one for registries it
+                # does not list. An empty set has none.
+                if not any(c.registry == "*" for c in configs):
+                    raise ValueError("no rule for unlisted registries (registry '*')")
 
                 self.registry_configs = configs
                 logger.info(
@@ -498,9 +613,11 @@ class CosignConfig(BaseSettings):
                         )
 
             except Exception as e:
-                logger.error(
+                # No partial or empty rule set: without its config the cosign validator would
+                # have no rules outside chutes, so the service does not start.
+                raise ValueError(
                     f"Failed to load cosign config from {config_file_path}: {e}"
-                )
+                ) from e
         else:
             # Fall back to default configuration
             logger.info("Using default cosign registry configuration")
@@ -516,8 +633,8 @@ class CosignConfig(BaseSettings):
                 )
             ]
 
-    def get_pin_ttl(self, image_no_tag: str) -> Optional[int]:
-        """Return the TTL if *image_no_tag* is whitelisted for digest pinning, else ``None``.
+    def get_pin_ttl(self, image_no_tag: str) -> int:
+        """Return how long a verified digest for *image_no_tag* is reused, in seconds.
 
         *image_no_tag* must be the fully-qualified image name without tag
         (e.g. ``docker.io/parachutes/failed-chute-cleanup``).
@@ -525,7 +642,7 @@ class CosignConfig(BaseSettings):
         for entry in self.digest_pin_whitelist:
             if entry.image == image_no_tag:
                 return entry.ttl
-        return None
+        return self.pod_pin_ttl_seconds
 
     def get_verification_config(
         self, registry: str, organization: str = "", repository: str = ""

@@ -176,8 +176,8 @@ class Ubuntu2604Recipe(HostRecipe):
         return [
             # NVIDIA CUDA repo — the ONLY source of a Fabric Manager matching the guest
             # driver. FM must be the same x.y.z as the guest's NVIDIA driver, and the guest
-            # pins 595.71.05 from this same repo family; Ubuntu multiverse ships only
-            # 595.91.07 / 595.58.03, neither of which matches. The setup code assumed this
+            # pins its driver from this same repo family; Ubuntu multiverse ships only some
+            # of those versions, under a different package name. The setup code assumed this
             # repo was "configured already" but nothing ever added it, so the Fabric Manager
             # step could not succeed on any host.
             #

@@ -47,3 +47,19 @@ def test_a_failed_verification_is_terminal(script):
     assert fail_line.strip().startswith(
         "fail "
     ), "signature failure no longer routes through fail(); an unverified key could be installed"
+
+
+def test_the_signing_key_fetch_trusts_the_chutes_roots_file_only(script):
+    assert 'TLS_ROOTS="/etc/chutes/tls/chutes-roots.crt"' in script
+    assert '--cacert "$TLS_ROOTS" --capath "${TLS_ROOTS%/*}"' in script
+
+
+def test_each_key_is_verified_under_its_name(script):
+    """The signature read is the name-bound one, over name ‖ 0x00 ‖ key bytes, so a key signed for
+    one name (the chutes key, say) is refused under another (cosign/system.pub). The bundle's
+    signatures, over the key bytes alone, are for images before 1.6.0 and are never read here.
+    """
+    assert ".bound_signatures[$k]" in script
+    assert ".signatures[$k]" not in script
+    assert """{ printf '%s\\000' "$KEY_NAME"; cat "$TMPKEY"; } > "$TMPMSG\"""" in script
+    assert '-signature "$TMPSIG" "$TMPMSG"' in script

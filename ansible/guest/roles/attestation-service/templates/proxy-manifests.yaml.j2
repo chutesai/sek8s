@@ -1,5 +1,9 @@
 # Dual-Port Attestation Proxy - Kubernetes Manifests
-# 
+#
+# A k3s static manifest because it is a sek8s service with its own namespace. Anything that
+# lives in or governs the miner's namespaces (e.g. the chute NetworkPolicies) belongs in the
+# chutes-miner-gpu chart, installed with the namespace it governs.
+#
 # Architecture:
 #   - External port 8443: NodePort service, requires validator signature
 #   - Internal port 8444: ClusterIP service, NetworkPolicy restricted to chutes namespace
@@ -21,7 +25,7 @@ metadata:
   namespace: attestation-system
 
 ---
-# Miner can get/list/watch/patch all deployments and daemonsets in all namespaces.
+# The miner and validator users can get/list/watch/patch all deployments and daemonsets in all namespaces.
 # OPA restricts PATCH outside chutes to only spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"].
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -40,12 +44,15 @@ subjects:
 - kind: User
   name: miner
   apiGroup: rbac.authorization.k8s.io
+- kind: User
+  name: validator
+  apiGroup: rbac.authorization.k8s.io
 roleRef:
   kind: ClusterRole
   name: miner-rollout-restart
   apiGroup: rbac.authorization.k8s.io
 ---
-# Role for read-only + log access and miner-credentials secret in attestation-system namespace
+# Role for read-only + log access in attestation-system namespace (miner and validator users)
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -57,10 +64,6 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods/log", "pods/status"]
-    verbs: ["get"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: ["miner-credentials"]
     verbs: ["get"]
 
 ---
@@ -74,6 +77,37 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: miner
+subjects:
+  - kind: User
+    name: miner
+    apiGroup: rbac.authorization.k8s.io
+  - kind: User
+    name: validator
+    apiGroup: rbac.authorization.k8s.io
+
+---
+# miner-credentials secret in attestation-system namespace, for the miner user only
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: miner-secrets
+  namespace: attestation-system
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["miner-credentials"]
+    verbs: ["get"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: miner-secrets
+  namespace: attestation-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: miner-secrets
 subjects:
   - kind: User
     name: miner
@@ -111,43 +145,6 @@ spec:
       securityContext:
         supplementalGroups:
         - 987  # tdx-attest group GID
-      initContainers:
-      # The attestation UDS is created by the host attestation-service (Type=simple),
-      # whose systemd "started" state is reached at process fork — before uvicorn binds
-      # the socket (~2s later). k3s orders After= that, so the proxy can start in the gap
-      # and fail its /health probe (503: unix socket unavailable). Gate on the real socket
-      # file here so the proxy only starts once the UDS is actually bound.
-      - name: wait-for-attestation-socket
-        image: parachutes/busybox:{{ busybox_image_tag }}
-        command:
-        - /bin/sh
-        - -c
-        - |
-          echo "Waiting for attestation socket at /var/run/attestation/attestation.sock..."
-          until [ -S /var/run/attestation/attestation.sock ]; do
-            echo "Socket not found, waiting 5s..."
-            sleep 5
-          done
-          echo "Attestation socket found, proceeding with startup"
-        securityContext:
-          runAsNonRoot: true
-          runAsUser: 1000
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          capabilities:
-            drop:
-            - ALL
-        resources:
-          limits:
-            memory: "64Mi"
-            cpu: "50m"
-          requests:
-            memory: "32Mi"
-            cpu: "10m"
-        volumeMounts:
-        - name: attestation-socket
-          mountPath: /var/run/attestation
-          readOnly: true
       containers:
       - name: attestation-proxy
         image: parachutes/sek8s:{{ sek8s_image_tag }}
@@ -167,6 +164,9 @@ spec:
           readOnly: true
         - name: host-certs
           mountPath: /etc/ssl/host-certs
+          readOnly: true
+        - name: validator-kubeconfig
+          mountPath: /etc/validator-kubeconfig
           readOnly: true
         - mountPath: /home/chutes/.bittensor
           name: bittensor-data
@@ -214,6 +214,8 @@ spec:
             secretKeyRef:
               name: validator-auth
               key: allowed-validators
+        - name: VALIDATOR_KUBECONFIG_PATH
+          value: "/etc/validator-kubeconfig/kubeconfig"
         - name: OPENBLAS_NUM_THREADS
           value: '1'
         # The external port (8443) presents the initramfs-minted server cert
@@ -288,6 +290,12 @@ spec:
           # setup-tls-certs.sh generator that wrote /etc/attestation-service/certs.
           path: /run/chutes/proxy-tls
           type: Directory
+      # Written by cluster-init script 03-k3s-validator-kubeconfig.sh after this pod may have
+      # started; optional so the pod does not wait on it, and the kubelet fills it in.
+      - name: validator-kubeconfig
+        secret:
+          secretName: validator-kubeconfig
+          optional: true
       - emptyDir:
           sizeLimit: 50Mi
         name: bittensor-data
@@ -359,7 +367,7 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels:
-          name: chutes
+          kubernetes.io/metadata.name: chutes
       podSelector:
         matchLabels:
           chutes/chute: "true"
@@ -371,82 +379,3 @@ spec:
   - ports:
     - protocol: TCP
       port: 8443
-
----
-# NetworkPolicy: Chute pods egress to attestation service
-# Only pods with chutes/chute=true label can egress to attestation
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: chute-attestation-access
-  namespace: chutes
-spec:
-  podSelector:
-    matchLabels:
-      chutes/chute: "true"
-  policyTypes:
-  - Egress
-  egress:
-  # Allow access to attestation service internal port ONLY
-  - to:
-    - namespaceSelector:
-        matchLabels:
-          name: attestation-system
-      podSelector:
-        matchLabels:
-          app: attestation-proxy
-    ports:
-    - protocol: TCP
-      port: 8444
-  
-  # Allow DNS resolution
-  - to:
-    - namespaceSelector:
-        matchLabels:
-          name: kube-system
-      podSelector:
-        matchLabels:
-          k8s-app: kube-dns
-    ports:
-    - protocol: UDP
-      port: 53
-  
-  # Allow external internet egress, block intra-cluster traffic.
-  # Chute workloads need internet (model downloads, API calls) but should
-  # not reach any other cluster services. Attestation access is handled
-  # by the explicit rule above.
-  - to:
-    - ipBlock:
-        cidr: 0.0.0.0/0
-        except:
-        - {{ cluster_cidr | default('10.42.0.0/16') }}
-        - {{ service_cidr | default('10.43.0.0/16') }}
-    ports:
-    - protocol: TCP
-
----
-# NetworkPolicy: Allow attestation-proxy to access chute services on port 8002
-# This allows the attestation-proxy to connect to chute pods' proxy server
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: chute-proxy-access
-  namespace: chutes
-spec:
-  podSelector:
-    matchLabels:
-      chutes/chute: "true"
-  policyTypes:
-  - Ingress
-  ingress:
-  # Allow attestation-proxy pods to connect to chute services on port 8002
-  - from:
-    - namespaceSelector:
-        matchLabels:
-          name: attestation-system
-      podSelector:
-        matchLabels:
-          app: attestation-proxy
-    ports:
-    - protocol: TCP
-      port: 8002

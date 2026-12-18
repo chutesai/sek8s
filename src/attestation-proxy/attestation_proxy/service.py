@@ -1,12 +1,13 @@
 import asyncio
 import inspect
+import json
 import logging
 import os
 import stat
 from contextlib import asynccontextmanager
 from functools import wraps
+from pathlib import Path
 from typing import Dict, Optional
-from urllib.parse import urljoin
 
 import backoff
 import httpx
@@ -21,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from loguru import logger
 from sek8s_common.auth import authorize
+from sek8s_common.constants import CHUTE_POD_IP_HEADER
 from sek8s_common.server import WebServer
 
 SERVICE_NAMESPACE = os.getenv("WORKLOAD_NAMESPACE", "chutes")
@@ -28,8 +30,13 @@ CLUSTER_DOMAIN = "svc.cluster.local"
 SOCKET_PATH = "/var/run/attestation/attestation.sock"
 MAX_CONSECUTIVE_FAILURES = 5
 
-# Host-service routes that fork chutes-nvevidence; everything else on the socket is cheap.
-EVIDENCE_PATHS = frozenset({"attest", "nvtrust/evidence"})
+# Host-service routes that run chutes-nvevidence or, for a pod caller, cri-list; everything else
+# on the socket is cheap.
+EVIDENCE_PATHS = frozenset({"attest", "devices"})
+# Host-service routes the proxy refuses on every guest, including older images that still serve
+# them.
+REFUSED_PATHS = frozenset({"nvtrust/evidence"})
+_CHUTE_POD_IP_KEY = CHUTE_POD_IP_HEADER.lower()
 
 EXTERNAL_PORT = int(os.getenv("EXTERNAL_PORT", "8443"))
 INTERNAL_PORT = int(os.getenv("INTERNAL_PORT", "8444"))
@@ -183,14 +190,16 @@ class BaseProxyServer(WebServer):
         path: str,
         headers: Dict[str, str],
         body: bytes = b"",
-        params: Optional[Dict[str, str]] = None,
+        params: Optional[httpx.QueryParams] = None,
         use_unix_socket: bool = False,
         expose_errors: bool = False,
     ) -> Response:
         """Proxy request with automatic retry on connection errors."""
 
         client = self.shared.unix_client if use_unix_socket else self.shared.http_client
-        full_url = urljoin(target_url, path)
+        # Concatenated onto the fixed base, never resolved against it: path is always one
+        # normalised absolute path (_upstream_path), so it cannot name another host.
+        full_url = f"{target_url.rstrip('/')}{path}"
 
         filtered_headers = {
             k: v
@@ -324,27 +333,58 @@ class BaseProxyServer(WebServer):
         """Whether this route opted in via @expose_upstream_errors."""
         return getattr(request.state, "expose_errors", False)
 
+    @staticmethod
+    def _upstream_path(path: str) -> str:
+        """The upstream path for a route's path parameter, as one normalised absolute path.
+
+        Empty, `.` and `..` segments are refused, so `/server//attest` or `/server/./attest`
+        cannot reach an evidence path without being recognised as one.
+        """
+        segments = path.split("/")
+        if not path or any(segment in ("", ".", "..") for segment in segments):
+            raise HTTPException(status_code=404, detail="Not found")
+        return "/" + "/".join(segments)
+
     async def proxy_to_host_service(self, path: str, request: Request):
-        """Proxy requests to host attestation service via Unix socket"""
+        """Proxy a request to the host attestation service over its Unix socket.
+
+        Evidence paths wait for one of the shared evidence slots whichever route reached them;
+        refused paths answer 404 without reaching the socket.
+        """
+        upstream_path = self._upstream_path(path)
+        if upstream_path.removeprefix("/") in REFUSED_PATHS:
+            raise HTTPException(status_code=404, detail="Not found")
+        if upstream_path.removeprefix("/") in EVIDENCE_PATHS:
+            async with self.shared.evidence_slot():
+                return await self._forward_to_host_service(upstream_path, request)
+        return await self._forward_to_host_service(upstream_path, request)
+
+    async def _forward_to_host_service(self, upstream_path: str, request: Request):
         method = request.method
         body = await request.body()
-        params = dict(request.query_params)
+        # Every value: a dict keeps only the last of a repeated parameter (gpu_ids).
+        params = httpx.QueryParams(tuple(request.query_params.multi_items()))
         headers = self.extract_client_cert_info(request)
 
         for key, value in request.headers.items():
-            if key.lower() not in ["host", "content-length"]:
+            if key.lower() not in ["host", "content-length", _CHUTE_POD_IP_KEY]:
                 headers[key] = value
+        headers.update(self._chute_pod_headers(request))
 
         return await self.proxy_request(
             target_url="http://localhost",
             method=method,
-            path=f"/{path}",
+            path=upstream_path,
             headers=headers,
             body=body,
             params=params,
             use_unix_socket=True,
             expose_errors=self._exposes_errors(request),
         )
+
+    def _chute_pod_headers(self, request: Request) -> Dict[str, str]:
+        """Headers this port adds to a request it forwards to the host service."""
+        return {}
 
     def _add_host_service_routes(self, *, evidence_handler, default_handler):
         """Register the /server/* routes, evidence first.
@@ -361,20 +401,21 @@ class BaseProxyServer(WebServer):
         )
 
     async def proxy_evidence_to_host_service(self, request: Request):
-        """proxy_to_host_service for an EVIDENCE_PATHS route, under the shared limit."""
+        """proxy_to_host_service for an EVIDENCE_PATHS route (it takes the evidence slot)."""
         # The matched route's template, so the upstream path is never caller input.
         path = request.scope["route"].path.removeprefix("/server/")
-        async with self.shared.evidence_slot():
-            return await self.proxy_to_host_service(path, request)
+        return await self.proxy_to_host_service(path, request)
 
     async def proxy_to_service(self, service_name: str, path: str, request: Request):
         """Proxy requests to K8s workload services"""
         if not service_name.replace("-", "").replace("_", "").isalnum():
             raise HTTPException(status_code=400, detail="Invalid service name")
+        upstream_path = self._upstream_path(path)
 
         method = request.method
         body = await request.body()
-        params = dict(request.query_params)
+        # Every value: a dict keeps only the last of a repeated parameter (gpu_ids).
+        params = httpx.QueryParams(tuple(request.query_params.multi_items()))
         headers = self.extract_client_cert_info(request)
 
         for key, value in request.headers.items():
@@ -388,7 +429,7 @@ class BaseProxyServer(WebServer):
         return await self.proxy_request(
             target_url=service_url,
             method=method,
-            path=f"/{path}",
+            path=upstream_path,
             headers=headers,
             body=body,
             params=params,
@@ -465,6 +506,7 @@ class ExternalProxyServer(BaseProxyServer):
         self._miner_keypair = load_miner_keypair(
             config.miner_ss58, config.miner_private_key, config.miner_seed
         )
+        self._validator_kubeconfig_path = config.validator_kubeconfig_path
 
     @backoff.on_exception(backoff.expo, httpx.ConnectError, max_tries=2, max_time=5)
     async def proxy_request(self, *args, **kwargs) -> Response:
@@ -495,6 +537,10 @@ class ExternalProxyServer(BaseProxyServer):
             "/server/devices", self.proxy_devices_authenticated, methods=["GET"]
         )
 
+        self.app.add_api_route(
+            "/kubeconfig", self.validator_kubeconfig, methods=["GET"]
+        )
+
         self._add_host_service_routes(
             evidence_handler=self.proxy_evidence_authenticated,
             default_handler=self.proxy_to_host_service_authenticated,
@@ -522,6 +568,35 @@ class ExternalProxyServer(BaseProxyServer):
         ),
     ):
         return await self.proxy_to_host_service(path="devices", request=request)
+
+    async def validator_kubeconfig(
+        self,
+        _auth: bool = Depends(authorize(allow_validator=True, purpose="kubeconfig")),
+    ):
+        """The validator user's kubeconfig, for the validator key only.
+
+        Its own signing purpose, so a signature made for another route does not authorize it.
+        The miner user's kubeconfig is served elsewhere (the agent), to the miner key only.
+        """
+        path = self._validator_kubeconfig_path
+        try:
+            if not path:
+                raise FileNotFoundError("VALIDATOR_KUBECONFIG_PATH is not set")
+            kubeconfig = await asyncio.to_thread(Path(path).read_text)
+        except OSError as e:
+            logger.warning(f"Validator kubeconfig not available: {e}")
+            raise HTTPException(
+                status_code=503, detail="Validator kubeconfig not available"
+            )
+        body = json.dumps({"kubeconfig": kubeconfig}).encode()
+        assert (
+            self._private_key is not None
+        )  # nosec B101 -- guaranteed by __init__ guard
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={"X-Signature": sign_response_body(self._private_key, body)},
+        )
 
     @attach_hotkey_headers
     @expose_upstream_errors
@@ -583,6 +658,12 @@ class InternalProxyServer(BaseProxyServer):
     ):
 
         super().__init__(config, shared_resources, "INTERNAL")
+
+    def _chute_pod_headers(self, request: Request) -> Dict[str, str]:
+        """The chute pod address the request arrived from; chute pods call this port."""
+        if request.client is None:
+            raise HTTPException(status_code=400, detail="Caller address not available")
+        return {CHUTE_POD_IP_HEADER: request.client.host}
 
     def _setup_routes(self):
         """Setup routes with no authentication."""

@@ -99,3 +99,53 @@ def test_tdx_main_verifies_against_hardware_and_not_the_snp_record(verify, monke
         verify.main()
     assert exc.value.code == 0
     assert checked == ["tdx"]
+
+
+_FILES = [("a" * 96, "/usr/bin/one"), ("b" * 96, "/usr/bin/two")]
+
+
+def _tdx_values(monkeypatch, module, tmp_path, *, hardware):
+    monkeypatch.setattr(module, "measure", lambda: (b"\x01" * 48, _FILES))
+    monkeypatch.setattr(module, "read_hardware_rtmr3", lambda: hardware)
+    monkeypatch.setattr(module, "FILE_LIST", tmp_path / "sek8s/rootfs-verify-files.txt")
+
+
+def test_tdx_mismatch_writes_per_file_hashes_to_run_not_output(
+    verify, monkeypatch, tmp_path, capsys
+):
+    _tdx_values(monkeypatch, verify, tmp_path, hardware=b"\x02" * 48)
+    monkeypatch.setattr(verify, "_kmsg", lambda msg: None)
+
+    verify.verify_tdx()
+
+    assert len(verify.fatals) == 1
+    listing = verify.FILE_LIST
+    assert (
+        listing.read_text() == f"{'a' * 96}  /usr/bin/one\n{'b' * 96}  /usr/bin/two\n"
+    )
+    assert listing.stat().st_mode & 0o777 == 0o600
+    out = capsys.readouterr()
+    assert "/usr/bin/one" not in out.out + out.err
+    assert str(listing) in out.err
+
+
+def test_tdx_match_writes_no_file_list(verify, monkeypatch, tmp_path):
+    _tdx_values(monkeypatch, verify, tmp_path, hardware=b"\x01" * 48)
+    monkeypatch.setattr(verify, "_kmsg", lambda msg: None)
+
+    verify.verify_tdx()
+
+    assert verify.fatals == []
+    assert not verify.FILE_LIST.exists()
+
+
+def test_tdx_mismatch_still_fails_when_file_list_cannot_be_written(
+    verify, monkeypatch, tmp_path
+):
+    _tdx_values(monkeypatch, verify, tmp_path, hardware=b"\x02" * 48)
+    monkeypatch.setattr(verify, "_kmsg", lambda msg: None)
+    (tmp_path / "sek8s").write_text("")  # parent is a file, so the write fails
+
+    verify.verify_tdx()
+
+    assert len(verify.fatals) == 1

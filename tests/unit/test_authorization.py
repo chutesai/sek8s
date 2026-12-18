@@ -13,13 +13,14 @@ def _subject_access_review(
     namespace: str = "chutes",
     name: str = "some-pod",
     verb: str = "get",
+    groups: tuple = ("system:authenticated",),
 ) -> dict:
     return {
         "apiVersion": "authorization.k8s.io/v1",
         "kind": "SubjectAccessReview",
         "spec": {
             "user": user,
-            "groups": ["system:authenticated"],
+            "groups": list(groups),
             "resourceAttributes": {
                 "namespace": namespace,
                 "verb": verb,
@@ -40,142 +41,105 @@ def authz_client(webhook_server: AdmissionWebhookServer):
     return AsyncClient(transport=transport, base_url="https://test")
 
 
-# ---------------------------------------------------------------------------
-# Allowed prefixes -> NoOpinion (RBAC decides)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_allow_agent_pod_logs(authz_client):
-    review = _subject_access_review(user="miner", name="agent-6f886cb54d-vfxx5")
-    resp = await authz_client.post("/authorize", json=review)
+async def _status(client, review) -> dict:
+    resp = await client.post("/authorize", json=review)
     assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"]["allowed"] is False
-    assert body["status"].get("denied") is not True
+    return resp.json()["status"]
+
+
+def _is_no_opinion(status: dict) -> bool:
+    return status["allowed"] is False and status.get("denied") is not True
+
+
+def _is_denied(status: dict) -> bool:
+    return status["allowed"] is False and status.get("denied") is True
+
+
+# ---------------------------------------------------------------------------
+# Denied: any pod log in chutes, which holds only chute workloads
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_allow_registry_pod_logs(authz_client):
-    review = _subject_access_review(user="miner", name="chutes-registry-d2tdb")
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"]["allowed"] is False
-    assert body["status"].get("denied") is not True
+@pytest.mark.parametrize(
+    "user",
+    [
+        "miner",
+        "validator",
+        "system:serviceaccount:chutes-system:agent",
+        "system:serviceaccount:chutes:default",
+        "system:k3s-supervisor",
+    ],
+)
+@pytest.mark.parametrize(
+    "name",
+    ["chute-dep-1-x7k2p", "agent-6f886cb54d-vfxx5", "failed-chute-cleanup-1", ""],
+)
+async def test_deny_pod_logs_in_chutes(authz_client, user, name):
+    review = _subject_access_review(user=user, name=name)
+
+    assert _is_denied(await _status(authz_client, review))
 
 
 @pytest.mark.asyncio
-async def test_allow_failed_chute_cleanup_logs(authz_client):
+async def test_denial_names_the_pod(authz_client):
+    review = _subject_access_review(user="miner", name="chute-dep-1-x7k2p")
+
+    status = await _status(authz_client, review)
+
+    assert "'chute-dep-1-x7k2p'" in status["reason"]
+
+
+@pytest.mark.asyncio
+async def test_no_opinion_for_cluster_admin(authz_client):
     review = _subject_access_review(
-        user="miner", name="failed-chute-cleanup-29578898-8hdnn"
+        user="system:admin", groups=("system:masters", "system:authenticated")
     )
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"]["allowed"] is False
-    assert body["status"].get("denied") is not True
+
+    assert _is_no_opinion(await _status(authz_client, review))
 
 
 # ---------------------------------------------------------------------------
-# Denied: pod name not in allowlist
+# NoOpinion: other namespaces, including the chart's own chutes-system
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_deny_chute_workload_logs(authz_client):
-    review = _subject_access_review(user="miner", name="chute-workload-abc123")
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"]["denied"] is True
-    assert body["status"]["allowed"] is False
+@pytest.mark.parametrize(
+    "namespace, name",
+    [
+        ("chutes-system", "agent-6f886cb54d-vfxx5"),
+        ("chutes-system", "failed-chute-cleanup-29578898-8hdnn"),
+        ("attestation-system", "attestation-proxy-abc"),
+        ("kube-system", "coredns-abc123"),
+        ("gpu-operator", "gpu-operator-pod-xyz"),
+    ],
+)
+@pytest.mark.parametrize("user", ["miner", "validator"])
+async def test_no_opinion_outside_chutes(authz_client, namespace, name, user):
+    review = _subject_access_review(user=user, namespace=namespace, name=name)
 
-
-@pytest.mark.asyncio
-async def test_deny_prefix_without_trailing_hyphen(authz_client):
-    """'chutes-registryevil-pod' must NOT match the 'chutes-registry-' prefix."""
-    review = _subject_access_review(user="miner", name="chutes-registryevil-pod")
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"]["denied"] is True
-
-
-@pytest.mark.asyncio
-async def test_deny_empty_pod_name(authz_client):
-    review = _subject_access_review(user="miner", name="")
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"]["denied"] is True
+    assert _is_no_opinion(await _status(authz_client, review))
 
 
 # ---------------------------------------------------------------------------
-# NoOpinion: non-miner user
+# NoOpinion: other resources and subresources in chutes
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_no_opinion_system_user(authz_client):
-    review = _subject_access_review(user="system:k3s-supervisor", name="registry-d2tdb")
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"]["allowed"] is False
-    assert body["status"].get("denied") is not True
-
-
-# ---------------------------------------------------------------------------
-# NoOpinion: not pods/log subresource
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_no_opinion_get_pods(authz_client):
-    review = _subject_access_review(user="miner", subresource="", name="chute-pod-xyz")
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"].get("denied") is not True
-
-
-@pytest.mark.asyncio
-async def test_no_opinion_exec_subresource(authz_client):
+@pytest.mark.parametrize(
+    "resource, subresource",
+    [("pods", ""), ("pods", "status"), ("services", ""), ("configmaps", "")],
+)
+async def test_no_opinion_for_other_resources_in_chutes(
+    authz_client, resource, subresource
+):
     review = _subject_access_review(
-        user="miner", subresource="exec", name="registry-d2tdb"
+        user="miner", resource=resource, subresource=subresource
     )
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"].get("denied") is not True
 
-
-# ---------------------------------------------------------------------------
-# NoOpinion: namespace outside chutes
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_no_opinion_kube_system(authz_client):
-    review = _subject_access_review(
-        user="miner", namespace="kube-system", name="coredns-abc123"
-    )
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"].get("denied") is not True
-
-
-@pytest.mark.asyncio
-async def test_no_opinion_gpu_operator(authz_client):
-    review = _subject_access_review(
-        user="miner", namespace="gpu-operator", name="gpu-operator-pod-xyz"
-    )
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"].get("denied") is not True
+    assert _is_no_opinion(await _status(authz_client, review))
 
 
 # ---------------------------------------------------------------------------
@@ -194,10 +158,16 @@ async def test_no_opinion_non_resource_request(authz_client):
             "nonResourceAttributes": {"path": "/healthz", "verb": "get"},
         },
     }
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"].get("denied") is not True
+
+    assert _is_no_opinion(await _status(authz_client, review))
+
+
+@pytest.mark.asyncio
+async def test_missing_groups_is_denied(authz_client):
+    review = _subject_access_review(user="miner")
+    del review["spec"]["groups"]
+
+    assert _is_denied(await _status(authz_client, review))
 
 
 @pytest.mark.asyncio
@@ -215,7 +185,5 @@ async def test_malformed_json(authz_client):
 @pytest.mark.asyncio
 async def test_empty_spec(authz_client):
     review = {"apiVersion": "authorization.k8s.io/v1", "kind": "SubjectAccessReview"}
-    resp = await authz_client.post("/authorize", json=review)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"].get("denied") is not True
+
+    assert _is_no_opinion(await _status(authz_client, review))

@@ -1,22 +1,23 @@
 [Unit]
 Description=Configure nvidia-persistenced ExecStart based on NVSwitch topology
 Documentation=man:nvidia-smi(1)
-# Wait for the nvidia device to appear via udev
-After=local-fs.target systemd-modules-load.service dev-nvidia0.device
-Wants=dev-nvidia0.device
+# nvidia-persistenced must be the first client to open the GPUs: a confidential-computing GPU
+# is torn down when its last client closes and cannot be initialised again until the next
+# boot. This unit loads the driver itself rather than waiting on dev-nvidia0.device, which
+# udev never announces; other GPU clients (nvidia-cdi-refresh, gpu-verify) are ordered after
+# nvidia-persistenced.
+After=local-fs.target systemd-modules-load.service
 RequiresMountsFor=/tmp
 Before=nvidia-persistenced.service
-# If device doesn't appear within timeout, proceed anyway with default mode
 DefaultDependencies=no
-ConditionPathExists=/dev/nvidia0
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Add a small delay to ensure NVSwitch devices are also enumerated after nvidia0
-ExecStartPre=/bin/sleep 2
+# Probing the NVSwitches alone takes ~25 s.
+ExecStartPre=/sbin/modprobe nvidia
 ExecStart=/usr/local/sbin/nvidia-persistenced-config.sh
-TimeoutStartSec=30
+TimeoutStartSec=120
 
 [Install]
 WantedBy=multi-user.target

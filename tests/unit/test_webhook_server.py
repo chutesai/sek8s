@@ -3,6 +3,7 @@
 Unit tests for Admission Webhook Server
 """
 
+import base64
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -243,9 +244,14 @@ def test_mutate_pod_in_chutes_adds_patch(client):
     )
 
 
-def test_mutate_pod_already_false_no_patch(client):
-    """Pod with automountServiceAccountToken: false gets no patch."""
-    review = {
+CHUTES_SECCOMP = {"type": "Localhost", "localhostProfile": "user-workload.json"}
+
+
+def _chutes_pod_review(container, security_context=None):
+    spec = {"automountServiceAccountToken": False, "containers": [container]}
+    if security_context is not None:
+        spec["securityContext"] = security_context
+    return {
         "apiVersion": "admission.k8s.io/v1",
         "kind": "AdmissionReview",
         "request": {
@@ -253,19 +259,54 @@ def test_mutate_pod_already_false_no_patch(client):
             "operation": "CREATE",
             "namespace": "chutes",
             "kind": {"kind": "Pod"},
-            "object": {
-                "spec": {
-                    "automountServiceAccountToken": False,
-                    "containers": [{"name": "app", "image": "busybox"}],
-                }
-            },
+            "object": {"spec": spec},
         },
     }
+
+
+def test_mutate_pod_already_false_no_patch(client):
+    """Pod that already carries every field the webhook sets gets no patch."""
+    review = _chutes_pod_review(
+        {
+            "name": "app",
+            "image": "busybox",
+            "securityContext": {
+                "allowPrivilegeEscalation": False,
+                "capabilities": {"drop": ["ALL"]},
+            },
+        },
+        security_context={"seccompProfile": CHUTES_SECCOMP},
+    )
     resp = client.post("/mutate", json=review)
     assert resp.status_code == 200
     data = resp.json()
     assert data["response"]["allowed"] is True
     assert data["response"].get("patch") is None
+
+
+def test_mutate_pod_in_chutes_sets_container_privileges(client):
+    """Pod in chutes namespace gets its containers' securityContext patched."""
+    resp = client.post(
+        "/mutate", json=_chutes_pod_review({"name": "app", "image": "busybox"})
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["response"]["patchType"] == "JSONPatch"
+    assert json.loads(base64.b64decode(data["response"]["patch"])) == [
+        {
+            "op": "add",
+            "path": "/spec/containers/0/securityContext",
+            "value": {
+                "allowPrivilegeEscalation": False,
+                "capabilities": {"drop": ["ALL"]},
+            },
+        },
+        {
+            "op": "add",
+            "path": "/spec/securityContext",
+            "value": {"seccompProfile": CHUTES_SECCOMP},
+        },
+    ]
 
 
 def test_mutate_job_in_chutes_adds_patch(client):
@@ -407,8 +448,8 @@ def test_mutate_pod_update_skips_sa_token_patch(client):
     assert data["response"].get("patch") is None
 
 
-def test_mutate_pod_update_still_applies_image_pin(client, webhook_server):
-    """Pod UPDATE still applies image digest pinning (image is a mutable field)."""
+def test_mutate_pod_update_leaves_images_as_written(client, webhook_server):
+    """Images are pinned at Pod CREATE only; an UPDATE is not rewritten."""
     import time
 
     from sek8s.validators.cosign import _TagVerification
@@ -439,11 +480,7 @@ def test_mutate_pod_update_still_applies_image_pin(client, webhook_server):
     }
     resp = client.post("/mutate", json=review)
     assert resp.status_code == 200
-    patches = _decode_mutate_patch(resp.json())
-    image_patches = [p for p in patches if p["path"].endswith("/image")]
-    sa_patches = [p for p in patches if "automountServiceAccountToken" in p["path"]]
-    assert len(image_patches) == 1, "image digest pin should still apply on UPDATE"
-    assert len(sa_patches) == 0, "SA token patch must NOT apply on Pod UPDATE"
+    assert resp.json()["response"].get("patch") is None
 
 
 def test_mutate_job_update_still_patches(client):

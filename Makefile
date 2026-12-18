@@ -40,9 +40,9 @@ pkg_to_import = $(subst -,_,$(1))
 # Source dirs for selected packages: src/<pkg>/<import>/
 SRC_DIRS := $(foreach pkg,$(SELECTED_PKGS),$(SRC_DIR)/$(pkg)/$(call pkg_to_import,$(pkg)))
 
-# Include tests/ when sek8s is selected (tests live at root)
+# Include tests/ and tools/ when sek8s is selected (both live at root)
 ifneq ($(filter sek8s,$(SELECTED_PKGS)),)
-LINT_DIRS := $(SRC_DIRS) tests
+LINT_DIRS := $(SRC_DIRS) tests tools
 else
 LINT_DIRS := $(SRC_DIRS)
 endif

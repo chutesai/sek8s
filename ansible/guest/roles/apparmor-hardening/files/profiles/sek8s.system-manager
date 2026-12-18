@@ -31,6 +31,9 @@ profile sek8s.system-manager flags=(enforce, attach_disconnected) {
 
   # Environment files
   /etc/system-manager/** r,
+  # The Chutes root certificates: the trust store for validator calls.
+  /etc/chutes/tls/ r,
+  /etc/chutes/tls/chutes-roots.crt r,
 
   # HF model cache — read/write for downloads
   /var/snap/ r,
@@ -209,7 +212,7 @@ profile sek8s.system-manager flags=(enforce, attach_disconnected) {
   # Same shape as du -> disk_diag: confine the privileged reach to the short-lived subprocess
   # rather than the long-running FastAPI parent.
   # k3s_images child for the images helper (see the `cx` rule above). Everything the wrapper's
-  # list/pull/rm/prune verbs touch, and nothing else — notably NOT /var/lib/rancher/k3s/server,
+  # list/rm/prune verbs touch, and nothing else — notably NOT /var/lib/rancher/k3s/server,
   # which holds the cluster join token.
   # attach_disconnected is required, not cosmetic: the service runs in a systemd sandbox mount
   # namespace, so the containerd socket surfaces to the child as the disconnected path

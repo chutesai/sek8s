@@ -59,37 +59,43 @@
     - "{{ helm_cache_home }}"
     - "{{ helm_data_home }}"
 
-- name: Add Chutes Helm repository to pre-configured Helm paths
-  ansible.builtin.shell: |
-    helm repo add chutes {{ chutes_helm_repo_url | quote }}
-    helm repo update
-  environment:
-    HELM_CONFIG_HOME: "{{ helm_config_home }}"
-    HELM_CACHE_HOME: "{{ helm_cache_home }}"
-    HELM_DATA_HOME: "{{ helm_data_home }}"
-  args:
-    executable: /bin/bash
+- name: Pull Chutes chart archive
+  ansible.builtin.import_tasks: pull_chart_archive.yml
+  vars:
+    chart_name: chutes-miner-gpu
+    chart_version: "{{ chutes_chart_version }}"
+    chart_repo_url: "{{ chutes_helm_repo_url }}"
+    chart_keyring: /tmp/build-helm-pubkey.gpg
+
+# Kept in the image (measured) so the build and the install at boot use the same values.
+- name: Create chart values directory
+  ansible.builtin.file:
+    path: /etc/chutes/charts/values
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
 
 - name: Generate Chutes values file
   ansible.builtin.template:
     src: chutes-values.yaml.j2
-    dest: /tmp/chutes-values.yaml
+    dest: /etc/chutes/charts/values/30-chutes-miner-gpu.yaml
+    owner: root
+    group: root
     mode: '0644'
   when: (chutes_gpu_values | default({}) | length) > 0
 
 - name: Install or upgrade Chutes GPU charts
   ansible.builtin.shell: |
-    helm upgrade --install chutes chutes/chutes-miner-gpu \
-      --namespace chutes \
+    helm upgrade --install chutes \
+      {{ chart_archive_dir }}/chutes-miner-gpu-{{ chutes_chart_version }}.tgz \
+      --namespace chutes-system \
       --create-namespace \
-      {% if chutes_chart_version is defined and chutes_chart_version %}
-      --version {{ chutes_chart_version | quote }} \
-      {% endif %}
       --verify --keyring /tmp/build-helm-pubkey.gpg \
       --set-string minerCredentials.ss58Address="REPLACE_ME" \
       --set-string minerCredentials.secretSeed="REPLACE_ME" \
       {% if (chutes_gpu_values | default({}) | length) > 0 %}
-      -f /tmp/chutes-values.yaml \
+      -f /etc/chutes/charts/values/30-chutes-miner-gpu.yaml \
       {% endif %}
       --kubeconfig=/etc/rancher/k3s/k3s.yaml
   environment:
@@ -118,18 +124,37 @@
     mode: '0755'
   when: miner_deployment.rc == 0
 
-# Single source of truth for the Chutes miner chart, reconciled at boot by
-# 04-helm-chart-upgrade.sh and measured into RTMR3. Replaces the old
+# Single source of truth for the Chutes miner chart, installed at boot by
+# 02-helm-chart-install.sh and measured into RTMR3. Replaces the old
 # chart-versions marker + chart-configs entry. VERSION comes from the
 # chutes_chart_version var (pinned), not the live install, so the spec is
 # reproducible and a bump is a deliberate var change.
 - name: Install chutes-miner-gpu chart spec
   ansible.builtin.template:
     src: charts/chutes-miner-gpu.conf.j2
-    dest: /etc/chutes/charts/chutes-miner-gpu.conf
+    dest: /etc/chutes/charts/30-chutes-miner-gpu.conf
     owner: root
     group: root
     mode: '0644'
+  when: miner_deployment.rc == 0
+
+# Run at boot by 02-chart-values.sh; named after the chart spec it generates values for.
+- name: Create chart values generator directory
+  ansible.builtin.file:
+    path: /etc/chutes/charts/values.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: miner_deployment.rc == 0
+
+- name: Install chutes-miner-gpu values generator
+  ansible.builtin.copy:
+    src: charts/values.d/chutes-miner-gpu.sh
+    dest: /etc/chutes/charts/values.d/30-chutes-miner-gpu.sh
+    owner: root
+    group: root
+    mode: '0755'
   when: miner_deployment.rc == 0
 
 - name: Delete dummy miner credentials
@@ -137,5 +162,5 @@
     name: miner-credentials
     api_version: v1
     kind: Secret
-    namespace: chutes
+    namespace: chutes-system
     state: absent

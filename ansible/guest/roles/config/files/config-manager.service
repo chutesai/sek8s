@@ -5,8 +5,8 @@ Wants=local-fs.target
 After=local-fs.target
 After=var-config.mount
 Requires=var-config.mount
-# Merge registries.yaml only after /etc/rancher/k3s is bind-mounted to storage;
-# otherwise process-config updates the rootfs copy and the bind exposes stale storage.
+# Reads the registries.yaml template once /etc/rancher/k3s is bind-mounted to storage, where
+# setup-storage-bind-mounts has just refreshed it from the image.
 Requires=setup-storage-bind-mounts.service
 After=setup-storage-bind-mounts.service
 Before=network-pre.target
@@ -36,8 +36,14 @@ SystemCallErrorNumber=EPERM
 PrivateDevices=yes
 
 # Allow access to config directories and system-manager miner env
-ReadWritePaths=/var/config /var/lib/rancher/k3s/credentials /var/log /etc/hostname /etc/netplan /etc/system-manager /proc/sys/kernel/hostname /etc/admission-controller/docker-config /etc/rancher/k3s/registries.yaml
+ReadWritePaths=/var/log /etc/hostname /etc/netplan /etc/system-manager /proc/sys/kernel/hostname /etc/admission-controller/docker-config
 ReadOnlyPaths=/usr/local/bin
+# /run/chutes/miner-credentials.json. The initramfs creates /run/chutes (0700) on every boot.
+ReadWritePaths=/run/chutes
+# /run/rancher/k3s/registries.yaml: the registry config k3s reads (private-registry).
+RuntimeDirectory=rancher/k3s
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 
 # Failure handling - if validation fails, shut down the system
 FailureAction=poweroff-force

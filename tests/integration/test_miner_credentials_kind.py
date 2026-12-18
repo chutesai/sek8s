@@ -92,18 +92,17 @@ def chart_created_secret():
 
 
 def run_03(tmp_path, **keys):
-    volume = tmp_path / "config"
-    shutil.rmtree(volume, ignore_errors=True)
-    volume.mkdir()
-    (volume / "miner-ss58").write_text(SS58 + "\n")
-    for name, value in keys.items():
-        (volume / name.replace("_", "-")).write_text(value + "\n")
+    fields = {"miner_seed": "seed", "miner_private_key": "privateKey"}
+    creds = tmp_path / "miner-credentials.json"
+    creds.write_text(
+        json.dumps({"ss58": SS58, **{fields[k]: v for k, v in keys.items()}})
+    )
     result = subprocess.run(
         ["bash", str(SCRIPT)],
         env={
             **os.environ,
             "KUBECONFIG": KUBECONFIG,
-            "CREDENTIALS_DIR": str(volume),
+            "STAGED_DIR": str(tmp_path),
             "LOG_FILE": str(tmp_path / "03.log"),
         },
         capture_output=True,

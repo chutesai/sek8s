@@ -1,15 +1,11 @@
-# Desired state for the Chutes miner GPU chart (reconciled by 04-helm-chart-upgrade.sh).
-# Source of truth — git-tracked and measured into RTMR3. VERIFY enforces the signed
-# chart provenance; REUSE_VALUES preserves the per-node miner credentials set at boot
-# by 03-k3s-miner-credentials.sh. Every chart is fatal (see reconciler header): a
-# failed reconcile powers off the node.
+# Desired state for the Chutes miner GPU chart (installed at boot by 02-helm-chart-install.sh).
+# Source of truth — git-tracked and measured into RTMR3. CHART is the archive baked
+# into the image (with its .prov), so the install fetches nothing. VERIFY enforces
+# the signed chart provenance. Every chart is fatal: a failed install powers off the node.
 RELEASE="chutes"
-NAMESPACE="chutes"
-CHART="chutes/chutes-miner-gpu"
+NAMESPACE="chutes-system"
+CHART="{{ chart_archive_dir }}/chutes-miner-gpu-{{ chutes_chart_version }}.tgz"
 VERSION="{{ chutes_chart_version }}"
-REPO_NAME="chutes"
-REPO_URL="{{ chutes_helm_repo_url }}"
 HELM_SET=""
 EXTRA_FLAGS=""
-REUSE_VALUES="true"
 VERIFY="true"

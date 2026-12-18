@@ -79,14 +79,6 @@
         owner: root
         group: root
 
-    - name: Create miner credentials directory
-      file:
-        path: /var/lib/rancher/k3s/credentials
-        state: directory
-        mode: '0700'
-        owner: root
-        group: root
-        
     - name: Enable config-volume-validator.service (but do not start)
       systemd:
         name: config-volume-validator.service

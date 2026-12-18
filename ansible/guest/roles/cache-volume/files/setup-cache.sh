@@ -1,7 +1,8 @@
 #!/bin/bash
 # setup-cache.sh - Set up HF cache dir for pod use (e.g. model weights)
 # Creates /var/snap/cache with 1000:1000 (tdx on VM; matches runAsUser/runAsGroup in pod specs).
-# system-manager (runs as chutes) gets write access by having chutes in group tdx (GID 1000); dir is 2775.
+# system-manager gets write access through its primary group tdx (GID 1000). Directories are
+# group-writable with the setgid bit; nothing is accessible to other users.
 # All operations are idempotent: safe to run on reboot with an existing cache (mkdir -p, chown, chmod).
 # On failure (e.g. /var/snap not mounted) the script shuts down the VM immediately; service also has OnFailure=poweroff.target.
 set -euo pipefail
@@ -49,12 +50,17 @@ run_step() {
     }
 }
 
-# Create snap cache dir: 1000:1000 (tdx) so pods can use it; 2775 so group (tdx) can write; chutes is in group tdx so system-manager can write
+# Create snap cache dir: 1000:1000 (tdx) so pods can use it; owner and group (tdx) can write,
+# and system-manager's primary group is tdx.
 run_step "cache dir create" mkdir -p "$SNAP_CACHE"
 # chmod first: it repairs each directory's mode on the pre-order visit, so the walk can descend
 # into pod-created entries. chown cannot repair anything, so running it first makes an
 # unreadable directory abort the script (set -e) and OnFailure=poweroff.target bricks the VM.
-run_step "cache tree chmod" chmod -R 2775 "$SNAP_CACHE"
+# Symbolic, so one pass suits directories and files: X adds search permission to directories
+# and leaves a file executable only if it already was; other users get nothing. A directory's
+# setgid bit is kept, and directories created under the root inherit it.
+run_step "cache tree chmod" chmod -R u=rwX,g=rwX,o= "$SNAP_CACHE"
+run_step "cache dir chmod" chmod 2770 "$SNAP_CACHE"
 run_step "cache tree chown" chown -R "$SNAP_OWNER" "$SNAP_CACHE"
 
 # system-manager's XDG cache. Created HERE, and deliberately not from system-manager's own
@@ -68,7 +74,7 @@ run_step "cache tree chown" chown -R "$SNAP_OWNER" "$SNAP_CACHE"
 # reset the owner back to $SNAP_OWNER.
 run_step "xdg-cache create" mkdir -p "$SNAP_CACHE/.xdg-cache"
 run_step "xdg-cache chown" chown "$XDG_CACHE_OWNER" "$SNAP_CACHE/.xdg-cache"
-run_step "xdg-cache chmod" chmod 2775 "$SNAP_CACHE/.xdg-cache"
+run_step "xdg-cache chmod" chmod 2770 "$SNAP_CACHE/.xdg-cache"
 
 log "Cache setup complete"
 exit 0
