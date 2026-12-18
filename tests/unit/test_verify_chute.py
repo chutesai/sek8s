@@ -1,7 +1,8 @@
 """Tests for the published TEE verifier (tools/tee-verify/verify_chute.py).
 
 Only what runs offline: the values the quote must carry, the measurement match, the SEV-SNP
-report checks made before AMD's key server is asked, and the key-possession signature.
+report checks made before AMD's key server is asked, the key-possession signature, and the
+NRAS token checks against a fake NRAS.
 """
 
 import base64
@@ -10,14 +11,15 @@ import hashlib
 import json
 import struct
 import sys
-import types
+import time
 from pathlib import Path
 
 import pytest
 import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.x509.oid import NameOID
 
@@ -182,33 +184,224 @@ def test_a_run_passes_only_if_every_covered_instance_is_accepted(
     assert verify_chute.all_accepted(outcomes, allow_platform_only) is accepted
 
 
-def test_each_nvidia_check_starts_from_an_empty_verifier_list(monkeypatch):
-    class Attestation:
-        """The SDK's client: one instance per process, attest() runs every verifier added."""
+# --- NVIDIA attestation (NRAS) ----------------------------------------------------------------
 
-        verifiers: list = []
+KID = "nv-eat-kid-test"
+GPU_NONCE = "cd" * 32
+GPUS = [{"evidence": "ZQ==", "certificate": "Yw==", "arch": "HOPPER"}] * 2
 
-        def clear_verifiers(self):
-            Attestation.verifiers = []
 
-        def add_verifier(self, device, *args):
-            Attestation.verifiers.append(device)
+@pytest.fixture(scope="module")
+def nras_signer():
+    """A P-384 key and the JWKS entry NRAS would publish for it."""
+    key = ec.generate_private_key(ec.SECP384R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "nras-test")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA384())
+    )
+    der = base64.b64encode(cert.public_bytes(Encoding.DER)).decode()
+    return key, {"keys": [{"kty": "EC", "crv": "P-384", "kid": KID, "x5c": [der]}]}
 
-        def set_nonce(self, nonce):
-            pass
 
-        def attest(self, evidence):
-            return list(Attestation.verifiers)
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
-    sdk = types.ModuleType("nv_attestation_sdk.attestation")
-    sdk.Attestation = Attestation
-    sdk.Devices = types.SimpleNamespace(GPU="gpu", SWITCH="switch")
-    sdk.Environment = types.SimpleNamespace(REMOTE="remote")
-    monkeypatch.setitem(sys.modules, "nv_attestation_sdk", types.ModuleType("x"))
-    monkeypatch.setitem(sys.modules, "nv_attestation_sdk.attestation", sdk)
 
-    assert verify_chute.nvidia_attest("gpu", [], "n") == ["gpu"]
-    assert verify_chute.nvidia_attest("switch", [], "n") == ["switch"]
+def _token(key, claims: dict, kid=KID) -> str:
+    claims = {"iss": verify_chute.NRAS_URL, "exp": int(time.time()) + 600, **claims}
+    signing_input = (
+        _b64url(json.dumps({"kid": kid, "alg": "ES384"}).encode())
+        + "."
+        + _b64url(json.dumps(claims).encode())
+    )
+    r, s = decode_dss_signature(
+        key.sign(signing_input.encode(), ec.ECDSA(hashes.SHA384()))
+    )
+    return signing_input + "." + _b64url(r.to_bytes(48, "big") + s.to_bytes(48, "big"))
+
+
+def _nras_reply(key, devices=2, overall=None, device=None, tamper=None) -> list:
+    """NRAS's reply: the overall token, then each device's token by name."""
+    tokens = {
+        f"GPU-{i}": _token(
+            key, {"eat_nonce": GPU_NONCE, "measres": "success", **(device or {})}
+        )
+        for i in range(devices)
+    }
+    submods = {
+        name: ["DIGEST", ["SHA-256", hashlib.sha256(token.encode()).hexdigest()]]
+        for name, token in tokens.items()
+    }
+    if tamper:
+        tokens["GPU-0"] = tamper(tokens["GPU-0"])
+    claims = {
+        "eat_nonce": GPU_NONCE,
+        "x-nvidia-overall-att-result": True,
+        "submods": submods,
+        **(overall or {}),
+    }
+    return [["JWT", _token(key, claims)], tokens]
+
+
+@pytest.fixture
+def nras(monkeypatch, nras_signer):
+    """NRAS answering with the reply a test sets; records what it was sent."""
+    key, jwks = nras_signer
+    state = {"reply": _nras_reply(key), "status": 200, "sent": None}
+    monkeypatch.setattr(verify_chute, "_nras_keys", {})
+
+    def post(url, json=None, timeout=None):
+        assert timeout == verify_chute.TIMEOUT
+        state["sent"] = (url, json)
+        return _respond(state["reply"], state["status"])
+
+    monkeypatch.setattr(verify_chute.requests, "post", post)
+    monkeypatch.setattr(verify_chute.requests, "get", lambda *a, **k: _respond(jwks))
+    return key, state
+
+
+def test_evidence_nras_attests_for_the_nonce_passes(nras):
+    verify_chute.nvidia_attest("gpu", GPUS, GPU_NONCE)
+
+
+def test_gpu_evidence_is_sent_with_its_architecture_and_switch_evidence_as_ls10(nras):
+    _, state = nras
+    verify_chute.nvidia_attest("gpu", GPUS, GPU_NONCE)
+    url, body = state["sent"]
+    assert url.endswith("/v3/attest/gpu")
+    assert body["arch"] == "HOPPER" and body["nonce"] == GPU_NONCE
+    assert body["evidence_list"] == [{"evidence": "ZQ==", "certificate": "Yw=="}] * 2
+
+    verify_chute.nvidia_attest("switch", [{"evidence": "cw=="}] * 2, GPU_NONCE)
+    url, body = state["sent"]
+    assert url.endswith("/v3/attest/switch") and body["arch"] == "LS10"
+
+
+def _other_key_reply(key):
+    other = ec.generate_private_key(ec.SECP384R1())
+    reply = _nras_reply(key)
+    reply[0][1] = _token(
+        other, {"eat_nonce": GPU_NONCE, "x-nvidia-overall-att-result": True}
+    )
+    return reply
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        (
+            lambda k: _nras_reply(
+                k,
+                overall={"x-nvidia-overall-att-result": False},
+                device={"measres": "fail", "x-nvidia-gpu-arch-check": False},
+            ),
+            "did not attest.*GPU-0: measres fail, failed \\['x-nvidia-gpu-arch-check'\\]",
+        ),
+        (lambda k: _nras_reply(k, overall={"eat_nonce": "ef" * 32}), "different nonce"),
+        (
+            lambda k: _nras_reply(k, device={"eat_nonce": "ef" * 32}),
+            "different nonce for GPU-0",
+        ),
+        (lambda k: _nras_reply(k, devices=1), "1 result\\(s\\) for 2 device\\(s\\)"),
+        (
+            lambda k: _nras_reply(
+                k, tamper=lambda t: _token(k, {"eat_nonce": GPU_NONCE})
+            ),
+            "not the one its overall token signs",
+        ),
+        (lambda k: _nras_reply(k, overall={"exp": 1}), "expired"),
+        (lambda k: _nras_reply(k, overall={"iss": "https://example.com"}), "issued by"),
+        (_other_key_reply, "signature is invalid"),
+        (
+            lambda k: [["JWT", _token(k, {}, kid="unknown")], {}],
+            "no P-384 key 'unknown'",
+        ),
+        (lambda k: {"detail": "bad"}, "unexpected response"),
+    ],
+    ids=[
+        "not-attested",
+        "other-nonce",
+        "device-other-nonce",
+        "missing-device",
+        "swapped-device-token",
+        "expired",
+        "other-issuer",
+        "other-key",
+        "unknown-kid",
+        "other-shape",
+    ],
+)
+def test_evidence_nras_does_not_attest_for_the_nonce_is_refused(nras, reply, reason):
+    key, state = nras
+    state["reply"] = reply(key)
+    with pytest.raises(ValueError, match=reason):
+        verify_chute.nvidia_attest("gpu", GPUS, GPU_NONCE)
+
+
+def test_evidence_nras_refuses_is_refused_with_its_answer(nras):
+    _, state = nras
+    state["reply"], state["status"] = {"detail": "evidence is invalid"}, 400
+    with pytest.raises(ValueError, match="HTTP 400 .*evidence is invalid"):
+        verify_chute.nvidia_attest("gpu", GPUS, GPU_NONCE)
+
+
+def test_gpu_evidence_of_mixed_architectures_is_refused(nras):
+    mixed = [GPUS[0], {**GPUS[0], "arch": "BLACKWELL"}]
+    with pytest.raises(ValueError, match="mixed or missing"):
+        verify_chute.nvidia_attest("gpu", mixed, GPU_NONCE)
+
+
+# --- GPU_INFO in the attestation report -------------------------------------------------------
+
+
+def _gpu_report(fields: list[tuple[int, bytes]], record=b"\x00" * 10) -> bytes:
+    """An attestation report: the 37-byte request, then the response with these opaque fields."""
+    opaque = b"".join(struct.pack("<HH", f, len(v)) + v for f, v in fields)
+    response = (
+        b"\x11\x60\x00\x00\x01"
+        + len(record).to_bytes(3, "little")
+        + record
+        + b"\x22" * 32
+        + struct.pack("<H", len(opaque))
+        + opaque
+        + b"\x33" * 96
+    )
+    return b"\x44" * verify_chute.SPDM_REQUEST_LENGTH + response
+
+
+def test_a_gpus_chip_is_read_from_the_gpu_info_field():
+    info = struct.pack("<II", 0x1A0, 0x03)
+    report = _gpu_report(
+        [(3, b"595.91.07"), (verify_chute.OPAQUE_GPU_INFO, info), (6, b"v")]
+    )
+    evidence = [{"evidence": base64.b64encode(report).decode()}]
+    assert verify_chute.gpu_chips(evidence) == [(0x1A0, 0x03)]
+
+
+@pytest.mark.parametrize(
+    ("report", "reason"),
+    [
+        (_gpu_report([(3, b"595.91.07")]), "no GPU_INFO"),
+        (
+            _gpu_report([(verify_chute.OPAQUE_GPU_INFO, struct.pack("<I", 0x180))]),
+            "GPU_INFO field is truncated",
+        ),
+        (_gpu_report([(3, b"x" * 40)])[:-120], "truncated"),
+        (b"\x44" * 40, "truncated"),
+    ],
+    ids=["no-gpu-info", "short-gpu-info", "short-opaque", "short-report"],
+)
+def test_a_report_without_a_whole_gpu_info_field_is_refused(report, reason):
+    with pytest.raises(ValueError, match=reason):
+        verify_chute.gpu_chips([{"evidence": base64.b64encode(report).decode()}])
 
 
 def test_a_refused_digest_list_request_stops_the_run(monkeypatch):
@@ -400,6 +593,23 @@ def test_a_signed_body_not_carrying_the_verified_quote_and_nonce_is_refused(
     """A valid signature over another response proves nothing about this quote."""
     entry = _signed_entry(tls_identity, body, body)
     with pytest.raises(ValueError, match=reason):
+        verify_chute.verify_signature(entry, NONCE)
+
+
+def _legacy_body(quote="cTE=", nonce=NONCE) -> bytes:
+    """The evidence response as proxies in VM images before 1.5.0 sign it."""
+    return json.dumps({"evidence": {"tdx_quote": quote}, "nonce": nonce}).encode()
+
+
+def test_a_legacy_body_carrying_the_verified_quote_proves_possession(tls_identity):
+    entry = _signed_entry(tls_identity, _legacy_body(), _legacy_body())
+    assert verify_chute.verify_signature(entry, NONCE) is True
+
+
+def test_a_legacy_body_carrying_another_quote_is_refused(tls_identity):
+    body = _legacy_body(quote="cTI=")
+    entry = _signed_entry(tls_identity, body, body)
+    with pytest.raises(ValueError, match="different quote"):
         verify_chute.verify_signature(entry, NONCE)
 
 

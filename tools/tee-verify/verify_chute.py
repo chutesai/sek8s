@@ -295,24 +295,46 @@ GPU_CHIPS = {
 }
 
 
-def gpu_chips(gpu_evidence: list) -> list[tuple[int, int]]:
-    """Each GPU's chip, from the GPU_INFO field of its attestation report. Trust it only after
-    NVIDIA attestation of the same evidence passed: that is what checks the report's signature.
-    """
-    from verifier.attestation import AttestationReport
-    from verifier.config import BlackwellSettings, HopperSettings
+# A GPU attestation report is the SPDM GET_MEASUREMENTS request (37 bytes) and its response:
+# a 5-byte header, the measurement record (its 3-byte little-endian length first), a 32-byte
+# nonce, then opaque data (its 2-byte length first) of [type: u16][size: u16][value] fields.
+SPDM_REQUEST_LENGTH = 37
+OPAQUE_GPU_INFO = 4
 
-    settings = {"HOPPER": HopperSettings, "BLACKWELL": BlackwellSettings}
+
+def gpu_info(report: bytes) -> bytes:
+    """The GPU_INFO field of an attestation report's opaque data."""
+    response = report[SPDM_REQUEST_LENGTH:]
+    try:
+        record_length = int.from_bytes(response[5:8], "little")
+        length_at = 8 + record_length + 32
+        (opaque_length,) = struct.unpack_from("<H", response, length_at)
+    except struct.error:
+        raise ValueError("the GPU attestation report is truncated")
+    start = length_at + 2
+    opaque = response[start:][:opaque_length]
+    if len(opaque) != opaque_length:
+        raise ValueError("the GPU attestation report is truncated")
+    at = 0
+    while at + 4 <= len(opaque):
+        field, size = struct.unpack_from("<HH", opaque, at)
+        begin = at + 4
+        if field == OPAQUE_GPU_INFO:
+            return opaque[begin:][:size]
+        at = begin + size
+    raise ValueError("the GPU attestation report has no GPU_INFO field")
+
+
+def gpu_chips(gpu_evidence: list) -> list[tuple[int, int]]:
+    """Each GPU's chip as (architecture, implementation), from the GPU_INFO field of its
+    attestation report. Trust it only after NVIDIA attestation of the same evidence passed: that
+    is what checks the report's signature.
+    """
     chips = []
     for gpu in gpu_evidence:
-        report = AttestationReport(
-            base64.b64decode(gpu["evidence"]), settings[gpu["arch"]]()
-        )
-        info = bytes(
-            report.get_response_message()
-            .get_opaque_data()
-            .get_data("OPAQUE_FIELD_ID_GPU_INFO")
-        )
+        info = gpu_info(base64.b64decode(gpu["evidence"]))
+        if len(info) < 8:
+            raise ValueError("the GPU_INFO field is truncated")
         chips.append(
             (int.from_bytes(info[0:4], "little"), int.from_bytes(info[4:8], "little"))
         )
@@ -443,19 +465,125 @@ class PublishedDigests:
         return self.get(chute_id, version) == digest
 
 
-def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> bool:
-    """Verify NVIDIA GPU (``"gpu"``) or NVSwitch (``"switch"``) attestation evidence."""
-    from nv_attestation_sdk.attestation import Attestation, Devices, Environment
+NRAS_URL = "https://nras.attestation.nvidia.com"
+# NRAS signing keys by key ID, from its published JWKS.
+_nras_keys: dict = {}
 
-    # Attestation is a process-wide singleton whose attest() runs every verifier added so far:
-    # start each call from an empty list.
-    client = Attestation()
-    client.clear_verifiers()
-    client.add_verifier(
-        Devices.GPU if device == "gpu" else Devices.SWITCH, Environment.REMOTE, "", ""
+
+def _b64url(data: str) -> bytes:
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+
+
+def nras_key(kid: str) -> ec.EllipticCurvePublicKey:
+    """The NRAS signing key with this ID. NRAS rotates its keys, so an unknown ID refetches."""
+    if kid not in _nras_keys:
+        response = requests.get(f"{NRAS_URL}/.well-known/jwks.json", timeout=TIMEOUT)
+        response.raise_for_status()
+        for key in response.json()["keys"]:
+            if key.get("x5c"):
+                cert = x509.load_der_x509_certificate(base64.b64decode(key["x5c"][0]))
+                _nras_keys[key["kid"]] = cert.public_key()
+    key = _nras_keys.get(kid)
+    if not isinstance(key, ec.EllipticCurvePublicKey) or key.curve.name != "secp384r1":
+        raise ValueError(f"NRAS publishes no P-384 key {kid!r}")
+    return key
+
+
+def nras_claims(token: str) -> dict:
+    """The claims of an NRAS token, once its ES384 signature verifies with NVIDIA's published key
+    and it has not expired."""
+    try:
+        header_b64, payload_b64, signature_b64 = token.split(".")
+        header = json.loads(_b64url(header_b64))
+        claims = json.loads(_b64url(payload_b64))
+        signature = _b64url(signature_b64)
+    except (ValueError, TypeError, AttributeError) as e:
+        raise ValueError(f"NRAS returned a malformed token ({e!r})")
+    if header.get("alg") != "ES384" or len(signature) != 96:
+        raise ValueError("NRAS token is not signed with ES384")
+    key = nras_key(header.get("kid"))
+    der = encode_dss_signature(
+        int.from_bytes(signature[:48], "big"), int.from_bytes(signature[48:], "big")
     )
-    client.set_nonce(expected_gpu_nonce)
-    return client.attest(evidence)
+    try:
+        key.verify(
+            der, f"{header_b64}.{payload_b64}".encode(), ec.ECDSA(hashes.SHA384())
+        )
+    except InvalidSignature:
+        raise ValueError("NRAS token signature is invalid")
+    if claims.get("iss") != NRAS_URL:
+        raise ValueError(f"NRAS token was issued by {claims.get('iss')!r}")
+    if not isinstance(claims.get("exp"), (int, float)) or claims["exp"] <= time.time():
+        raise ValueError("NRAS token has expired")
+    return claims
+
+
+def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> None:
+    """Have NVIDIA's Remote Attestation Service (NRAS) verify GPU (``"gpu"``) or NVSwitch
+    (``"switch"``) evidence. Raises ValueError unless NRAS attests every device, for this nonce.
+
+    NRAS returns an overall token, signed, whose ``submods`` holds the SHA-256 of each device's
+    own token. Both carry the nonce the evidence was requested with.
+    """
+    if device == "gpu":
+        archs = {gpu.get("arch") for gpu in evidence}
+        if len(archs) != 1 or None in archs:
+            raise ValueError(f"GPU evidence has mixed or missing architectures {archs}")
+        arch = archs.pop()
+        evidence_list = [
+            {"evidence": gpu["evidence"], "certificate": gpu["certificate"]}
+            for gpu in evidence
+        ]
+    else:
+        arch, evidence_list = "LS10", evidence
+    response = requests.post(
+        f"{NRAS_URL}/v3/attest/{device}",
+        json={
+            "nonce": expected_gpu_nonce,
+            "evidence_list": evidence_list,
+            "arch": arch,
+            "claims_version": "2.0",
+        },
+        timeout=TIMEOUT,
+    )
+    if response.status_code != 200:
+        raise ValueError(
+            f"NRAS refused the {device} evidence: HTTP {response.status_code} "
+            f"{response.text[:300]}"
+        )
+    try:
+        (kind, overall_token), device_tokens = response.json()
+        if kind != "JWT" or not isinstance(device_tokens, dict):
+            raise ValueError(kind)
+    except (ValueError, TypeError) as e:
+        raise ValueError(f"NRAS returned an unexpected response ({e!r})")
+
+    overall = nras_claims(overall_token)
+    if overall.get("eat_nonce") != expected_gpu_nonce:
+        raise ValueError("NRAS attested a different nonce")
+    submods = overall.get("submods") or {}
+    if set(submods) != set(device_tokens) or len(device_tokens) != len(evidence):
+        raise ValueError(
+            f"NRAS returned {len(device_tokens)} result(s) for {len(evidence)} device(s)"
+        )
+    failures = []
+    for name, token in device_tokens.items():
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        if submods[name] != ["DIGEST", ["SHA-256", digest]]:
+            raise ValueError(
+                f"NRAS result for {name} is not the one its overall token signs"
+            )
+        claims = nras_claims(token)
+        if claims.get("eat_nonce") != expected_gpu_nonce:
+            raise ValueError(f"NRAS attested a different nonce for {name}")
+        failed = sorted(claim for claim, value in claims.items() if value is False)
+        if claims.get("measres") != "success" or failed:
+            failures.append(f"{name}: measres {claims.get('measres')}, failed {failed}")
+    if overall.get("x-nvidia-overall-att-result") is not True:
+        raise ValueError(
+            "NVIDIA did not attest the evidence: "
+            + ("; ".join(failures) or "no detail")
+        )
 
 
 def verify_signature(instance_evidence: dict, nonce: str) -> bool:
@@ -486,7 +614,11 @@ def verify_signature(instance_evidence: dict, nonce: str) -> bool:
         )
     try:
         body = json.loads(body_bytes)
-        signed_quote = base64.b64decode(body["evidence"]["quote"])
+        signed = body["evidence"]
+        # VM images before 1.5.0 sign the quote as "tdx_quote".
+        signed_quote = base64.b64decode(
+            signed["quote"] if "quote" in signed else signed["tdx_quote"]
+        )
         signed_nonce = body["nonce"]
     except (ValueError, TypeError, KeyError) as e:
         raise ValueError(f"the signed body is not an evidence response ({e!r})")
@@ -595,25 +727,20 @@ def verify_instance(
         switch_evidence = json.loads(
             instance_evidence.get("nvswitch_evidence_raw") or "[]"
         )
-        gpu_ok = nvidia_attest("gpu", gpu_evidence, expected_gpu_nonce)
-        switch_ok = not switch_evidence or nvidia_attest(
-            "switch", switch_evidence, expected_gpu_nonce
-        )
+        nvidia_attest("gpu", gpu_evidence, expected_gpu_nonce)
+        if switch_evidence:
+            nvidia_attest("switch", switch_evidence, expected_gpu_nonce)
         # VM image 1.6.0 or later: exactly the switches the host class passes through
-        if binds_image:
-            switch_ok = switch_ok and len(switch_evidence) == entry.get(
-                "nvswitch_count"
+        if binds_image and len(switch_evidence) != entry.get("nvswitch_count"):
+            raise ValueError(
+                f"{len(switch_evidence)} NVSwitch(es) attested, the host class has "
+                f"{entry.get('nvswitch_count')}"
             )
-        if gpu_ok:
-            check_gpu_models(gpu_chips(gpu_evidence), entry)
-        if gpu_ok and switch_ok:
-            print(
-                f"  GPU attestation: PASSED ({', '.join(entry['expected_gpus'])}, "
-                f"{len(switch_evidence)} NVSwitch(es))"
-            )
-        else:
-            print(f"  GPU attestation: FAILED (GPU {gpu_ok}, NVSwitch {switch_ok})")
-            passed = False
+        check_gpu_models(gpu_chips(gpu_evidence), entry)
+        print(
+            f"  GPU attestation: PASSED ({', '.join(entry['expected_gpus'])}, "
+            f"{len(switch_evidence)} NVSwitch(es))"
+        )
     except Exception as e:
         print(f"  GPU attestation: FAILED ({e})")
         passed = False
