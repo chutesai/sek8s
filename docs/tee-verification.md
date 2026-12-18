@@ -70,9 +70,9 @@ Received evidence for 1 instance(s)
 
 Verifying instance: <instance-id> (tdx)
   Quote: PASSED
-  Measurements: PASSED (VM image 1.6.0, 8xh200, 1 GPU(s))
+  Measurements: PASSED (VM image 1.6.0, 8xh200 [<host profile>], 8 GPU(s))
   Workload: PASSED (image sha256:<64 hex characters>, launch config <config-id>)
-  GPU attestation: PASSED (4 NVSwitch(es))
+  GPU attestation: PASSED (h200, 4 NVSwitch(es))
   Key possession (X-Signature): PASSED
 
 Summary:
@@ -495,35 +495,62 @@ Take the VM image version from the matched measurement, not from the presence of
 
 In [`verify_chute.py`](../tools/tee-verify/verify_chute.py): `nvidia_attest`, `gpu_chips` and `check_gpu_models`.
 
-The GPU evidence proves the instance is using genuine NVIDIA GPUs that are isolated from the host. Verification uses the `nv-attestation-sdk` package, which validates the evidence against NVIDIA's Remote Attestation Service.
+The GPU evidence proves the instance is using genuine NVIDIA GPUs that are isolated from the host. NVIDIA's Remote Attestation Service (NRAS) verifies it: you send it the evidence, and it returns tokens signed with a key NVIDIA publishes. Checking them needs only `requests` and `cryptography`; NVIDIA's Python `nv-attestation-sdk` is deprecated and is not used.
 
-The GPU evidence is bound to `n = SHA256(nonce + e2e_pubkey)` on both platforms, with or without `workload`. The workload and the evidence hashes are added to the quote's `report_data` only, so on VM image 1.6.0 or later the GPU evidence nonce and the quote's `report_data` differ. Use the second value `expected_values` returned in Step 4a or 4b. The NVSwitch evidence (VM image 1.6.0 or later; `[]` on a host without NVSwitches) carries the same nonce and is verified the same way, as switch evidence:
+The GPU evidence is bound to `n = SHA256(nonce + e2e_pubkey)` on both platforms, with or without `workload`. The workload and the evidence hashes are added to the quote's `report_data` only, so on VM image 1.6.0 or later the GPU evidence nonce and the quote's `report_data` differ. Use the second value `expected_values` returned in Step 4a or 4b. The NVSwitch evidence (VM image 1.6.0 or later; `[]` on a host without NVSwitches) carries the same nonce and is verified the same way, at the switch endpoint.
+
+NRAS replies with an overall token and one token per device. Accept the evidence only if:
+
+- every token's ES384 signature verifies with the key its `kid` names in `https://nras.attestation.nvidia.com/.well-known/jwks.json` (the first `x5c` certificate), its `iss` is NRAS and it has not expired;
+- the overall token's `submods` holds the SHA-256 of each device token, one per device you sent;
+- the overall token and every device token carry your nonce as `eat_nonce` (a device token's nonce is the one in that device's report);
+- the overall token's `x-nvidia-overall-att-result` is `true`.
 
 ```python
+import hashlib
 import json
 
-from nv_attestation_sdk.attestation import Attestation, Devices, Environment
+import requests
+
+NRAS_URL = "https://nras.attestation.nvidia.com"
 
 
-def nvidia_attest(device, evidence: list, nonce: str) -> bool:
-    # Attestation() is a process-wide singleton whose attest() runs every verifier added so
-    # far: clear them first, or the switch check also runs the GPU verifier.
-    client = Attestation()
-    client.clear_verifiers()
-    client.add_verifier(device, Environment.REMOTE, "", "")
-    client.set_nonce(nonce)
-    return client.attest(evidence)
+def nvidia_attest(device: str, evidence: list, nonce: str) -> None:
+    """device is "gpu" or "switch"; raises unless NRAS attests every device for this nonce."""
+    if device == "gpu":
+        arch = evidence[0]["arch"]  # every GPU of an instance has the same arch
+        evidence_list = [{"evidence": e["evidence"], "certificate": e["certificate"]} for e in evidence]
+    else:
+        arch, evidence_list = "LS10", evidence
+    response = requests.post(
+        f"{NRAS_URL}/v3/attest/{device}",
+        json={"nonce": nonce, "evidence_list": evidence_list, "arch": arch, "claims_version": "2.0"},
+        timeout=30,
+    )
+    response.raise_for_status()
+    (_, overall_token), device_tokens = response.json()
+
+    # nras_claims: verify the token's ES384 signature with the JWKS key its kid names, its
+    # iss and exp, and return its claims (verify_chute.py)
+    overall = nras_claims(overall_token)
+    assert overall["eat_nonce"] == nonce, "NRAS attested a different nonce"
+    assert len(device_tokens) == len(evidence) == len(overall["submods"]), "a device has no result"
+    for name, token in device_tokens.items():
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        assert overall["submods"][name] == ["DIGEST", ["SHA-256", digest]], f"{name} token swapped"
+        assert nras_claims(token)["eat_nonce"] == nonce, f"{name} carries a different nonce"
+    assert overall["x-nvidia-overall-att-result"] is True, "NVIDIA did not attest the evidence"
 
 
 gpu_evidence = json.loads(instance_evidence["gpu_evidence_raw"])
-assert nvidia_attest(Devices.GPU, gpu_evidence, expected_gpu_nonce), "GPU attestation failed"
+nvidia_attest("gpu", gpu_evidence, expected_gpu_nonce)
 
 switch_evidence = json.loads(instance_evidence.get("nvswitch_evidence_raw") or "[]")
 if switch_evidence:
-    assert nvidia_attest(Devices.SWITCH, switch_evidence, expected_gpu_nonce), (
-        "NVSwitch attestation failed"
-    )
+    nvidia_attest("switch", switch_evidence, expected_gpu_nonce)
 ```
+
+When the result is `false`, the device tokens say why: `measres` is not `success`, and the failed checks are the claims set to `false`.
 
 This verifies that:
 
@@ -532,7 +559,7 @@ This verifies that:
 
 Together with the count check in Step 5, this proves every GPU the chute uses is present and attested.
 
-Then check the GPU models. Once NVIDIA attestation has passed, each GPU's report is authentic, and its `GPU_INFO` field names the GPU's chip as `(architecture, implementation)`, the IDs NVIDIA publishes in open-gpu-kernel-modules (`src/common/inc/swref/published/nv_arch.h`). Every chip must be that of a model in the matched measurement's `expected_gpus`. `gpu_chips` reads them with the `verifier` package that `nv-attestation-sdk` installs, and `GPU_CHIPS` maps each published model to its chip. Models sharing a chip (H100 and H200 are both GH100) are told apart by the measurements instead.
+Then check the GPU models. Once NVIDIA attestation has passed, each GPU's report is authentic, and its `GPU_INFO` field names the GPU's chip as `(architecture, implementation)`, the IDs NVIDIA publishes in open-gpu-kernel-modules (`src/common/inc/swref/published/nv_arch.h`). Every chip must be that of a model in the matched measurement's `expected_gpus`. `gpu_chips` reads them from each report (the SPDM measurements response; `GPU_INFO` is opaque-data field 4, its first two little-endian 32-bit words), and `GPU_CHIPS` maps each published model to its chip. Models sharing a chip (H100 and H200 are both GH100) are told apart by the measurements instead.
 
 On VM image 1.6.0 or later, also require the NVSwitch evidence to cover exactly the switches the matched measurement's host class passes through (`nvswitch_count` in the published measurement; 0 for hardware without NVSwitches, where the evidence is `[]`). An entry without `nvswitch_count` cannot be checked and should be refused:
 
@@ -1023,9 +1050,8 @@ The Python packages independent verification needs, pinned to the versions the s
 | Package              | Purpose                                                                                                           |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `dcap-qvl`           | Intel TDX DCAP quote verification. Validates quote signatures against Intel's Provisioning Certification Service. |
-| `nv-attestation-sdk` | NVIDIA Remote GPU Attestation. Validates GPU evidence against NVIDIA's attestation service.                       |
-| `cryptography`       | AMD SEV-SNP key chain, CRL and report signature verification (Step 4b), and the key-possession proof (Step 7).   |
-| `requests`           | Fetching evidence, published reference values, and AMD KDS certificates.                                         |
+| `cryptography`       | AMD SEV-SNP key chain, CRL and report signature verification (Step 4b), NRAS token signatures (Step 6), and the key-possession proof (Step 7). |
+| `requests`           | Fetching evidence, published reference values and AMD KDS certificates, and calling NVIDIA's attestation service (NRAS). |
 
 
 Install them in a virtual environment:
