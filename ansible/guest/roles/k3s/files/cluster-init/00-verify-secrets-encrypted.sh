@@ -31,26 +31,51 @@ if [[ ! -f "$STATE_DB" ]]; then
     exit 1
 fi
 
+# How long to wait for the first secret row. The datastore is new every boot and k3s writes its
+# first secrets shortly after the apiserver starts serving, so this step can run before any exist.
+# Must stay below this step's timeout in k3s-post-start.sh.
+SECRET_WAIT_SECONDS="${SECRET_WAIT_SECONDS:-120}"
+
 # Every secret and configmap row, including old revisions, tombstones and old_value, must be
-# empty or secretbox-sealed. No secret rows at all means the wrong datastore was read.
-if ! python3 - "$STATE_DB" <<'PYEOF'
-import sqlite3, sys
+# empty or secretbox-sealed; an unsealed row fails at once. The check passes only once at least
+# one sealed secret row exists: until then it re-reads every second, and none by the deadline
+# means the wrong datastore was read. Exit 0 = sealed, 1 = unsealed row, 2 = no secret row.
+status=0
+python3 - "$STATE_DB" "$SECRET_WAIT_SECONDS" <<'PYEOF' | while IFS= read -r line; do log "$line"; done || status=$?
+import sqlite3, sys, time
 SEALED = b"k8s:enc:secretbox:v1:"
-conn = sqlite3.connect(sys.argv[1])
-rows = conn.execute(
-    "SELECT name, value, old_value FROM kine "
-    "WHERE name LIKE '/registry/secrets/%' OR name LIKE '/registry/configmaps/%'"
-).fetchall()
-conn.close()
-unsealed = any(
-    v and not bytes(v).startswith(SEALED) for (_, value, old) in rows for v in (value, old)
-)
-has_secret = any(name.startswith("/registry/secrets/") for (name, _, _) in rows)
-# No detail logged: which resources are unsealed is not for the log.
-sys.exit(1 if unsealed or not has_secret else 0)
+db, wait_seconds = sys.argv[1], float(sys.argv[2])
+start = time.monotonic()
+waiting = False
+while True:
+    conn = sqlite3.connect(db)
+    rows = conn.execute(
+        "SELECT name, value, old_value FROM kine "
+        "WHERE name LIKE '/registry/secrets/%' OR name LIKE '/registry/configmaps/%'"
+    ).fetchall()
+    conn.close()
+    # No detail logged: which resources are unsealed is not for the log.
+    if any(v and not bytes(v).startswith(SEALED) for (_, value, old) in rows for v in (value, old)):
+        sys.exit(1)
+    if any(name.startswith("/registry/secrets/") and value for (name, value, _) in rows):
+        if waiting:
+            print(f"First secret row written after {time.monotonic() - start:.0f}s", flush=True)
+        sys.exit(0)
+    if time.monotonic() - start >= wait_seconds:
+        sys.exit(2)
+    if not waiting:
+        print(f"No secret rows yet; waiting up to {wait_seconds:.0f}s for the first", flush=True)
+        waiting = True
+    time.sleep(1)
 PYEOF
-then
-    log "FATAL: secrets/configmaps encryption check failed"
-    exit 1
-fi
-log "Verified: secrets and configmaps encrypted at rest"
+case "$status" in
+    0) log "Verified: secrets and configmaps encrypted at rest" ;;
+    2)
+        log "FATAL: no secret rows in $STATE_DB after ${SECRET_WAIT_SECONDS}s; wrong datastore?"
+        exit 1
+        ;;
+    *)
+        log "FATAL: secrets/configmaps encryption check failed"
+        exit 1
+        ;;
+esac
