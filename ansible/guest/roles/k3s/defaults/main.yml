@@ -16,6 +16,9 @@ k3s_pause_image_tag: docker.io/rancher/mirrored-pause:3.10.2
 k3s_pause_image: docker.io/rancher/mirrored-pause@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
 k3s_containerd_assets_dir: /etc/chutes/containerd
 k3s_pause_image_archive: "{{ k3s_containerd_assets_dir }}/images/mirrored-pause.tar"
+# SHA-256 of the archive `ctr images export` writes for k3s_pause_image; bump with the image. The
+# archive is measured into RTMR3, so the build refuses any other bytes.
+k3s_pause_image_archive_sha256: 151f115213f522a5b9a43a257bd591bce3f362daca34329bb00d63a68953b3ce
 # Helm paths for post-start (must match setup_chutes.yml).
 # On root volume (VM-version-specific); not on storage so no sync needed.
 helm_config_home: /var/lib/chutes/helm-config
