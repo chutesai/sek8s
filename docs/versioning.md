@@ -34,6 +34,10 @@ Changes under any of these paths require an **`ansible/guest/VERSION`** bump:
 Rationale: all of these are baked into the guest VM image. `sek8s-common` is included
 because it is installed on the VM alongside `sek8s`.
 
+The bump is required once the current version has been released, that is, once
+`v<ansible/guest/VERSION>` is tagged. While that tag does not exist yet, VM changes go into
+the current version; `tag-version` tags it when they merge to `main`.
+
 ### Attestation-proxy domain
 
 Changes under `src/attestation-proxy/*` require an **`src/attestation-proxy/VERSION`**

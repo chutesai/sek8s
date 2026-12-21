@@ -54,8 +54,22 @@ jobs:
             esac
           done <<< "$changed_files"
 
+          # The bump is required only once the current version is released (tagged). Until then,
+          # VM changes belong to that version, and tag-version tags it once they are merged.
+          vm_version=$(tr -d '[:space:]' < ansible/guest/VERSION)
+          vm_tagged=true
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/v${vm_version}" >/dev/null || rc=$?
+          case "$rc" in
+            0) ;;
+            2) vm_tagged=false ;;  # --exit-code: no matching ref
+            *) echo "::error::Could not check whether v${vm_version} is tagged (git ls-remote exit $rc)."; exit 1 ;;
+          esac
+
           if [ "$needs_vm_bump" = true ]; then
-            if ! echo "$changed_files" | grep -qx "ansible/guest/VERSION"; then
+            if [ "$vm_tagged" = false ]; then
+              echo "VM domain: v${vm_version} is not tagged yet; these changes go into ${vm_version}."
+            elif ! echo "$changed_files" | grep -qx "ansible/guest/VERSION"; then
               echo "::error::Changes in the VM image domain (ansible/guest/, src/sek8s/, src/sek8s-common/, nvevidence/, root pyproject/lock) require an ansible/guest/VERSION bump."
               errors=$((errors + 1))
             else
