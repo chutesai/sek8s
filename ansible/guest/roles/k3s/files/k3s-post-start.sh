@@ -48,7 +48,7 @@ fail_terminal() {
 # loud boot failure, never a silent grant — without a profile the staged file is denied, and
 # without a map entry nothing is staged at all.
 declare -A INIT_SCRIPT_STAGED_FILES=(
-    ["00-verify-secrets-encrypted.sh"]="/run/chutes/k3s-encryption-config.yaml"
+    ["04-verify-secrets-encrypted.sh"]="/run/chutes/k3s-encryption-config.yaml"
     ["02-chart-values.sh"]="/run/chutes/miner-credentials.json"
     ["02-helm-chart-install.sh"]="/run/chutes/signing-keys/helm-pubkey.gpg"
     ["03-k3s-miner-credentials.sh"]="/run/chutes/miner-credentials.json"
@@ -131,7 +131,7 @@ export MARKER_DIR  # Scripts may use this for run-once behavior
 # Failure of these scripts leaves the cluster in an unsafe state (e.g.
 # admin credentials on disk, plaintext secrets in the DB, or the validator
 # unable to authenticate to this VM).
-SECURITY_CRITICAL_SCRIPTS="00-verify-secrets-encrypted.sh 03-k3s-validator-auth.sh 99-purge-kubeconfig.sh"
+SECURITY_CRITICAL_SCRIPTS="04-verify-secrets-encrypted.sh 03-k3s-validator-auth.sh 99-purge-kubeconfig.sh"
 
 is_security_critical() {
     local name="$1"

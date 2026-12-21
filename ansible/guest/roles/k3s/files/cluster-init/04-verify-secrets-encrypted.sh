@@ -1,21 +1,24 @@
 #!/bin/bash
-# 00-verify-secrets-encrypted.sh — Verify that secrets and configmaps are encrypted at rest.
+# 04-verify-secrets-encrypted.sh — Verify that secrets and configmaps are encrypted at rest.
 #
-# Runs first in the post-start sequence and is security-critical: any failure powers off the VM.
-# k3s-cluster-reset.sh removes the datastore before every boot, so the apiserver writes every
-# row through the secretbox provider from the start and there is nothing to re-encrypt. This
-# only proves that held.
+# Security-critical: any failure powers off the VM. k3s-cluster-reset.sh removes the datastore
+# before every boot, so the apiserver writes every row through the secretbox provider from the
+# start and there is nothing to re-encrypt. This only proves that held.
+#
+# Runs after the 02/03 scripts, which write Secrets through the API (helm releases, miner and
+# validator credentials), so the datastore has Secret rows to check. Run before them, a fresh
+# datastore can have none yet.
 set -euo pipefail
 
 LOG_FILE="${LOG_FILE:-/var/log/k3s-post-start.log}"
 STATE_DB="${STATE_DB:-/var/lib/rancher/k3s/server/db/state.db}"
 # Staged into $STAGED_DIR by the k3s-post-start wrapper; /run/chutes is denied to this script
-# by sek8s.k3s-init.00-verify-secrets-encrypted. The bare path only resolves when run unconfined.
+# by sek8s.k3s-init.04-verify-secrets-encrypted. The bare path only resolves when run unconfined.
 ENCRYPTION_CONFIG="${ENCRYPTION_CONFIG:-${STAGED_DIR:-/run/chutes}/k3s-encryption-config.yaml}"
 K3S_CONFIG="${K3S_CONFIG:-/etc/rancher/k3s/config.yaml}"
 
 log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [00-verify-secrets-encrypted] $1" | tee -a "$LOG_FILE"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [04-verify-secrets-encrypted] $1" | tee -a "$LOG_FILE"
 }
 
 if ! grep -q "encryption-provider-config" "$K3S_CONFIG" 2>/dev/null; then

@@ -20,14 +20,14 @@ abi <abi/4.0>,
 include <tunables/global>
 
 # Staged: k3s-encryption-config.yaml — confidential (holds the secretbox key).
-profile sek8s.k3s-init.00-verify-secrets-encrypted flags=(enforce) {
+profile sek8s.k3s-init.04-verify-secrets-encrypted flags=(enforce) {
   include <abstractions/sek8s-shell-base>
   include <abstractions/sek8s-cache-deny>
   include <abstractions/sek8s-secrets-deny>
 
   # Redundant today (shell-base grants /** rwlkm); kept explicit in case that is narrowed.
-  /run/k3s-init/00-verify-secrets-encrypted.sh/ r,
-  /run/k3s-init/00-verify-secrets-encrypted.sh/** r,
+  /run/k3s-init/04-verify-secrets-encrypted.sh/ r,
+  /run/k3s-init/04-verify-secrets-encrypted.sh/** r,
 }
 
 # Staged: miner-credentials.json — confidential (the miner hotkey). The values generators under

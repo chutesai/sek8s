@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 Version source of truth: `ansible/guest/VERSION`
 
+## [1.6.1] - 2026-12-21
+
+### Changed
+- Updated the pinned checksum of Intel's SGX repository key file, which Intel republished on 2026-12-18 with a second signing key added.
+
+### Fixed
+- Boot no longer intermittently powers off at the secrets encryption check. The check now runs after the cluster-init scripts that write Secrets, so a fresh datastore always has Secret rows to verify.
+
 ## [1.6.0] - 2026-12-17
 
 ### Added

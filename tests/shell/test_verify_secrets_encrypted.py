@@ -1,4 +1,4 @@
-"""Tests for 00-verify-secrets-encrypted.sh, the boot check that secrets and configmaps are sealed.
+"""Tests for 04-verify-secrets-encrypted.sh, the boot check that secrets and configmaps are sealed.
 
 The datastore is new every boot, so every secret and configmap row k3s writes, including old
 revisions, tombstones and old_value, is secretbox-sealed or empty. The fixtures copy the shapes a
@@ -13,7 +13,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = (
-    REPO / "ansible/guest/roles/k3s/files/cluster-init/00-verify-secrets-encrypted.sh"
+    REPO / "ansible/guest/roles/k3s/files/cluster-init/04-verify-secrets-encrypted.sh"
 )
 
 SEALED = b"k8s:enc:secretbox:v1:key1:" + b"\x00\x10ciphertext"
@@ -124,3 +124,10 @@ def test_identity_only_encryption_config_fails(tmp_path):
     result = _run(tmp_path, db, encryption_config="providers:\n  - identity: {}\n")
     assert result.returncode == 1
     assert "no secretbox provider" in result.stdout
+
+
+def test_runs_after_the_scripts_that_write_secrets():
+    # k3s-post-start runs cluster-init scripts in `sort -V` order. On a fresh datastore the
+    # check needs a Secret to exist; 03-k3s-validator-auth writes one and is security-critical.
+    names = sorted(p.name for p in SCRIPT.parent.glob("*.sh"))
+    assert names.index(SCRIPT.name) > names.index("03-k3s-validator-auth.sh")
