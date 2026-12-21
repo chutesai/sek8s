@@ -45,9 +45,18 @@
     group: root
     mode: "0755"
 
+# The export can exit 0 having written an incomplete archive, so check the bytes, not the exit
+# code: export again until the archive matches the pin, and fail the build if it never does.
 - name: Export the sandbox image archive
-  ansible.builtin.command:
+  ansible.builtin.shell:
     cmd: >-
+      set -o pipefail &&
       k3s ctr -n k8s.io images export --platform linux/amd64
-      {{ k3s_pause_image_archive }} {{ k3s_pause_image_tag }}
+      {{ k3s_pause_image_archive }} {{ k3s_pause_image_tag }} &&
+      sha256sum {{ k3s_pause_image_archive }} | cut -d' ' -f1
+    executable: /bin/bash
+  register: k3s_pause_export
+  retries: 5
+  delay: 5
+  until: k3s_pause_export.stdout == k3s_pause_image_archive_sha256
   changed_when: true

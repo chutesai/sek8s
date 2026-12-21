@@ -3,6 +3,16 @@
 Operational tooling changes: `ansible/host/`, `host-tools/`, `.github/workflows/`.
 Versioned with CalVer `YYYY.MM.PATCH` via `changelogs/ops/VERSION`. Run `make promote-changelogs` to aggregate fragments into the current version section.
 
+## [2026.12.1] - 2026-12-21
+
+### Added
+- `make archive-guest` (`guest-tools/scripts/archive-image.sh`) copies a published guest image set to `archive/<version>/` in R2, checking every artifact against the set's manifest before upload. `ARCHIVE_FROM`/`ARCHIVE_VERSION` move sets stored under older layouts; `DELETE_SOURCE=1` removes the source objects after the archive copy is verified.
+
+### Changed
+- `make publish-guest` also uploads the production image set to `archive/<version>/`, so each release stays downloadable after the next one is published.
+- The guest image build checks the k3s sandbox (pause) image archive against a pinned SHA-256 (`k3s_pause_image_archive_sha256`). `ctr images export` can exit 0 having written an incomplete archive; the build now exports again until the archive matches the pin, and fails if it never does. The built image is unchanged.
+- `version-check` requires an `ansible/guest/VERSION` bump for VM-domain changes only once `v<VERSION>` is tagged. Until the current version is tagged, its changes merge without a bump and `tag-version` tags the merge.
+
 ## [2026.12.0] - 2026-12-17
 
 ### Changed
