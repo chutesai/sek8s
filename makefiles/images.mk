@@ -291,6 +291,19 @@ publish-guest:
 	@$(_rclone_pass_prompt); \
 	guest-tools/scripts/publish-image.sh --env $(or $(ENV),prod)
 
+# Sets already in the bucket. publish-guest archives each new release itself.
+#   make archive-guest                                    # the live set, before a release replaces it
+#   make archive-guest ARCHIVE_FROM=tdx-guest-1.4.0/tdx-guest ARCHIVE_VERSION=1.4.0 DELETE_SOURCE=1
+# ARCHIVE_ prefixes: the Makefile's own VERSION is the guest version being built.
+.PHONY: archive-guest
+archive-guest: ##@images Copy a published guest image set to R2 archive/<version>/ (ARCHIVE_FROM= ARCHIVE_VERSION= DELETE_SOURCE=1)
+archive-guest:
+	@$(_rclone_pass_prompt); \
+	guest-tools/scripts/archive-image.sh \
+		$(if $(ARCHIVE_FROM),--from "$(ARCHIVE_FROM)") \
+		$(if $(ARCHIVE_VERSION),--version "$(ARCHIVE_VERSION)") \
+		$(if $(DELETE_SOURCE),--delete-source)
+
 .PHONY: publish-guest-debug
 publish-guest-debug: ##@images Publish built debug guest image + direct-boot artifacts to R2 (ENV=prod)
 publish-guest-debug:

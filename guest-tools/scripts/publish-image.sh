@@ -10,6 +10,11 @@
 #   <set>/<version>[-debug].cmdline -> <bucket>/tdx-guest[-debug].cmdline
 #   <set>/manifest.json (generated) -> <bucket>/tdx-guest[-debug].manifest.json
 #
+# A production set is also uploaded to <bucket>/archive/<version>/tdx-guest.*, first, so every
+# release stays downloadable after the next one replaces the live names. A second upload, not
+# an R2 server-side copy: that is slower for multi-GB objects. Sets published before this are
+# archived with archive-image.sh.
+#
 # The .vmlinuz/.initrd/.cmdline are produced by stage-boot-artifacts.sh during the
 # build; all four must travel together so the fleet boots byte-identical bits. The
 # manifest (sha256 + size per artifact, keyed by role) is the coherence contract that
@@ -79,17 +84,26 @@ PYTHONPATH="$REPO_ROOT/src/chutes-cvm" python3 -m chutes_cvm.guest.image_set man
 # CONCURRENCY x chunk-size in RAM (16 x 64M = 1G), so raise this only on a host that has it.
 UPLOAD_CONCURRENCY="${RCLONE_UPLOAD_CONCURRENCY:-16}"
 
-echo "Publishing ${VERSION}${SUFFIX} ($ENV) -> $BUCKET/$REMOTE.*"
-for ext in "${ARTIFACTS[@]}"; do
-    src="$LOCAL_BASE.$ext"
-    dst="$BUCKET/$REMOTE.$ext"
-    echo "==> $src -> $dst"
-    rclone copyto --progress --s3-chunk-size 64M --transfers 4 \
-        --s3-upload-concurrency "$UPLOAD_CONCURRENCY" "$src" "$dst"
-done
+# Upload the set under <prefix>.*, the manifest last so it never advertises a set that isn't
+# fully uploaded yet.
+upload_set() {
+    local prefix="$1" ext src dst
+    for ext in "${ARTIFACTS[@]}"; do
+        src="$LOCAL_BASE.$ext"
+        dst="$prefix.$ext"
+        echo "==> $src -> $dst"
+        rclone copyto --progress --s3-chunk-size 64M --transfers 4 \
+            --s3-upload-concurrency "$UPLOAD_CONCURRENCY" "$src" "$dst"
+    done
+    echo "==> $MANIFEST -> $prefix.manifest.json"
+    rclone copyto --progress "$MANIFEST" "$prefix.manifest.json"
+}
 
-# Publish the manifest last, so it never advertises a set that isn't fully uploaded yet.
-echo "==> $MANIFEST -> $BUCKET/$REMOTE.manifest.json"
-rclone copyto --progress "$MANIFEST" "$BUCKET/$REMOTE.manifest.json"
+if [ "$DEBUG" = false ]; then
+    echo "Archiving ${VERSION} ($ENV) -> $BUCKET/archive/$VERSION/$REMOTE.*"
+    upload_set "$BUCKET/archive/$VERSION/$REMOTE"
+fi
+echo "Publishing ${VERSION}${SUFFIX} ($ENV) -> $BUCKET/$REMOTE.*"
+upload_set "$BUCKET/$REMOTE"
 
 echo "✓ Published ${VERSION}${SUFFIX} (image + direct-boot artifacts + manifest)"
