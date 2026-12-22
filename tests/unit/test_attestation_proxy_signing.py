@@ -530,3 +530,60 @@ def test_error_detail_helper_respects_the_flag():
     assert "chute-abc123" in BaseProxyServer._error_detail(
         "Upstream unavailable", upstream, True
     )
+
+
+@pytest.mark.asyncio
+async def test_external_proxy_request_retries_connect_error_twice_and_returns_502(
+    rsa_key, monkeypatch
+):
+    """ExternalProxyServer.proxy_request must retry ConnectError twice (not 4x) and return 502."""
+    import httpx
+    from attestation_proxy.service import ExternalProxyServer
+    from fastapi import HTTPException
+
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    server = _make_server(ExternalProxyServer, private_key=rsa_key)
+    server.shared.http_client.request = AsyncMock(
+        side_effect=httpx.ConnectError("connection refused")
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await server.proxy_request(
+            target_url="http://chute.chutes.svc.cluster.local:8002",
+            method="GET",
+            path="/health",
+            headers={},
+        )
+
+    assert exc_info.value.status_code == 502
+    assert server.shared.http_client.request.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_unix_socket_connect_error_increments_failures_and_returns_502(
+    monkeypatch,
+):
+    """Exhausted ConnectError on the unix socket increments failure counter and returns 502."""
+    import httpx
+    from attestation_proxy.service import InternalProxyServer
+    from fastapi import HTTPException
+
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    server = _make_server(InternalProxyServer)
+    server.shared.unix_client = AsyncMock()
+    server.shared.unix_client.request = AsyncMock(
+        side_effect=httpx.ConnectError("socket unavailable")
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await server.proxy_request(
+            target_url="http://localhost",
+            method="GET",
+            path="/attest",
+            headers={},
+            use_unix_socket=True,
+        )
+
+    assert exc_info.value.status_code == 502
+    assert server.shared.unix_client.request.call_count == 2
+    assert server.shared.consecutive_socket_failures == 2
