@@ -78,7 +78,7 @@ log "Target hostname: $HOSTNAME, Local IP: $NODE_IP"
 
 # Get public IP
 log "Detecting public IP..."
-PUBLIC_IP=$(get_public_ip)
+PUBLIC_IP=$(get_public_ip || true)
 if [[ -n "$PUBLIC_IP" ]]; then
     log "Public IP detected: $PUBLIC_IP"
     
