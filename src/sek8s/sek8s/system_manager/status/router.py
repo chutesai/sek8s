@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from typing import Optional
 
 from aiocache import cached as aiocache_cached
 from fastapi import APIRouter, Depends, Query
@@ -14,6 +15,7 @@ from loguru import logger
 from sek8s.config import SystemStatusConfig
 from sek8s.services.util import authorize
 
+from .journal import CURSOR_PATTERN, read_journal_page
 from .models import SERVICE_ALLOWLIST
 from .responses import (
     DiskSpaceResponse,
@@ -32,7 +34,6 @@ from .util import (
     get_disk_space_simple,
     nvidia_smi_impl,
     resolve_service,
-    run_command,
     validate_path,
 )
 
@@ -111,6 +112,12 @@ async def get_service_logs(
     since_minutes: int = Query(
         0, ge=0, le=1440, description="Only logs from last N minutes (0 = no filter)"
     ),
+    before: Optional[str] = Query(
+        None,
+        max_length=512,
+        pattern=CURSOR_PATTERN,
+        description="A previous response's older_cursor: return the entries before it",
+    ),
     _auth: bool = Depends(
         authorize(allow_miner=True, allow_validator=True, purpose="status")
     ),
@@ -118,27 +125,9 @@ async def get_service_logs(
     service = resolve_service(service_id)
     clamped_lines = max(1, min(lines, config.log_tail_max))
 
-    command = [
-        "journalctl",
-        *(f"--unit={unit}" for unit in service.journal_units),
-        "--no-pager",
-        "--output=short",
-        f"--lines={clamped_lines}",
-    ]
-
-    if since_minutes > 0:
-        window_limit = min(since_minutes, config.log_window_max_minutes)
-        since_time = datetime.now(timezone.utc) - timedelta(minutes=window_limit)
-        command.append(f"--since={since_time.isoformat()}")
-
-    result = await run_command(
-        command,
-        config.command_timeout_seconds,
-        config.log_max_output_bytes,
-        keep_tail=True,
+    page = await read_journal_page(
+        service.journal_units, clamped_lines, before, since_minutes, config
     )
-
-    entries = [line for line in result.stdout.splitlines() if line]
 
     return ServiceLogsResponse(
         service={
@@ -146,9 +135,10 @@ async def get_service_logs(
             "unit": service.unit,
         },
         requested_lines=lines,
-        returned_lines=len(entries),
-        stdout_truncated=result.stdout_truncated,
-        logs=entries,
+        returned_lines=len(page.entries),
+        stdout_truncated=page.truncated,
+        older_cursor=page.older_cursor,
+        logs=page.entries,
     )
 
 

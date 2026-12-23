@@ -1,4 +1,5 @@
 import importlib
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -122,36 +123,40 @@ def test_service_status_parsing(status_client, fake_runner):
     assert fake_runner.commands[-1][0] == "systemctl"
 
 
-def test_logs_endpoint_respects_clamp(status_client, fake_runner):
+def _entry(i, message=None, **fields):
+    """One journal entry as journalctl --output=json prints it; i orders them in time."""
+    entry = {
+        "__CURSOR": f"s=ab;i={i:x}",
+        "__REALTIME_TIMESTAMP": str(1_798_000_000_000_000 + i * 1_000_000),
+        "_HOSTNAME": "tee-h200-0",
+        "SYSLOG_IDENTIFIER": "k3s",
+        "_PID": "6548",
+        "MESSAGE": f"{i:06d} entry" if message is None else message,
+    }
+    entry.update(fields)
+    return entry
+
+
+def _journal(fake_runner, entries, tail=""):
+    """journalctl --reverse output: *entries* newest first."""
     fake_runner.set_response(
         "journalctl",
         CommandResult(
             exit_code=0,
-            stdout="line1\nline2\n",
+            stdout="".join(json.dumps(e) + "\n" for e in entries) + tail,
             stderr="",
             stdout_truncated=False,
             stderr_truncated=False,
         ),
     )
 
-    response = status_client.get("/status/services/k3s/logs?lines=5001")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["returned_lines"] == 2
-    assert any("--lines=1000" in arg for arg in fake_runner.commands[-1])
+
+def _newest_first(count, width=20):
+    return [_entry(i, f"{i:06d} " + "x" * (width - 7)) for i in reversed(range(count))]
 
 
 def _journal_ok(fake_runner):
-    fake_runner.set_response(
-        "journalctl",
-        CommandResult(
-            exit_code=0,
-            stdout="line1\n",
-            stderr="",
-            stdout_truncated=False,
-            stderr_truncated=False,
-        ),
-    )
+    _journal(fake_runner, [_entry(1)])
 
 
 def test_cri_list_logs_include_its_per_connection_instances(status_client, fake_runner):
@@ -175,25 +180,69 @@ def test_service_logs_read_its_own_unit_by_default(status_client, fake_runner):
     assert units == ["--unit=k3s.service"]
 
 
-def _journal_lines(fake_runner, count, width):
-    stdout = "".join(f"{i:06d} {'x' * (width - 8)}\n" for i in range(count))
-    fake_runner.set_response(
-        "journalctl",
-        CommandResult(
-            exit_code=0,
-            stdout=stdout,
-            stderr="",
-            stdout_truncated=False,
-            stderr_truncated=False,
-        ),
-    )
+def test_logs_endpoint_respects_clamp(status_client, fake_runner):
+    _journal(fake_runner, [_entry(2), _entry(1)])
+
+    response = status_client.get("/status/services/k3s/logs?lines=5001")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["returned_lines"] == 2
+    assert "--lines=1000" in fake_runner.commands[-1]
+
+
+def test_logs_read_newest_first_and_return_oldest_first(status_client, fake_runner):
+    _journal(fake_runner, [_entry(2), _entry(1)])
+
+    body = status_client.get("/status/services/k3s/logs").json()
+
+    assert "--reverse" in fake_runner.commands[-1]
+    assert [line.split(": ", 1)[1] for line in body["logs"]] == [
+        "000001 entry",
+        "000002 entry",
+    ]
+    assert body["logs"][0].endswith(" tee-h200-0 k3s[6548]: 000001 entry")
+    # Fewer than asked for: nothing older remains.
+    assert body["older_cursor"] is None
+
+
+def test_logs_give_a_cursor_to_the_older_entries_when_the_line_count_is_reached(
+    status_client, fake_runner
+):
+    _journal(fake_runner, [_entry(9), _entry(8)])
+
+    body = status_client.get("/status/services/k3s/logs?lines=2").json()
+
+    assert body["older_cursor"] == "s=ab;i=8"
+    assert body["stdout_truncated"] is False
+
+
+def test_logs_before_a_cursor_read_the_entries_older_than_it(
+    status_client, fake_runner
+):
+    _journal(fake_runner, [_entry(7)])
+
+    response = status_client.get("/status/services/k3s/logs?before=s=ab;i=8")
+
+    assert response.status_code == 200
+    assert "--after-cursor=s=ab;i=8" in fake_runner.commands[-1]
+
+
+@pytest.mark.parametrize("cursor", ["--since=yesterday", "s=ab;i=8 x", "S=AB"])
+def test_logs_refuse_a_cursor_journalctl_did_not_write(
+    status_client, fake_runner, cursor
+):
+    response = status_client.get("/status/services/k3s/logs", params={"before": cursor})
+
+    assert response.status_code == 422
+    assert fake_runner.commands == []
 
 
 def test_logs_return_every_requested_line_of_a_wordy_service(
     status_client, fake_runner
 ):
     """k3s lines run to hundreds of bytes; the byte cap must not undercut --lines."""
-    _journal_lines(fake_runner, count=1000, width=600)
+    _journal(fake_runner, _newest_first(1000, width=600))
 
     body = status_client.get("/status/services/k3s/logs?lines=1000").json()
 
@@ -201,14 +250,37 @@ def test_logs_return_every_requested_line_of_a_wordy_service(
     assert body["stdout_truncated"] is False
 
 
-def test_logs_cut_by_the_byte_cap_start_at_a_whole_line(status_client, fake_runner):
-    _journal_lines(fake_runner, count=3000, width=600)
+def test_logs_cut_by_the_byte_cap_keep_the_newest_whole_entries(
+    status_client, fake_runner
+):
+    _journal(fake_runner, _newest_first(1000, width=1500))
 
     body = status_client.get("/status/services/k3s/logs?lines=1000").json()
 
     assert body["stdout_truncated"] is True
-    assert body["logs"][-1].startswith("002999 ")
-    assert all(len(line) == 599 for line in body["logs"])
+    assert 0 < body["returned_lines"] < 1000
+    oldest = 1000 - body["returned_lines"]
+    assert body["logs"][0].split(": ", 1)[1].startswith(f"{oldest:06d} ")
+    assert body["logs"][-1].split(": ", 1)[1].startswith("000999 ")
+    assert body["older_cursor"] == f"s=ab;i={oldest:x}"
+
+
+def test_logs_stop_at_an_entry_the_read_limit_cut_through(status_client, fake_runner):
+    _journal(fake_runner, [_entry(9), _entry(8)], tail='{"__CURSOR": "s=ab;i=7", "MESS')
+
+    body = status_client.get("/status/services/k3s/logs").json()
+
+    assert body["returned_lines"] == 2
+    assert body["stdout_truncated"] is True
+    assert body["older_cursor"] == "s=ab;i=8"
+
+
+def test_logs_show_a_message_that_is_not_utf8(status_client, fake_runner):
+    _journal(fake_runner, [_entry(1, message=list(b"bad \xff byte"), SYSLOG_PID="7")])
+
+    body = status_client.get("/status/services/k3s/logs").json()
+
+    assert body["logs"][0].endswith(" k3s[7]: bad \ufffd byte")
 
 
 def test_nvidia_smi_command_building(status_client, fake_runner):

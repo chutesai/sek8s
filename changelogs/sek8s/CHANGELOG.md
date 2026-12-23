@@ -14,6 +14,7 @@ Version source of truth: `src/sek8s/VERSION`
 
 ### Added
 - The system-manager status API lists `cri-list`. Its logs include the per-connection helper runs, which report why the container runtime view could not be read (shown by admission as "Container runtime data is not JSON").
+- Service logs from the system-manager status API can be paged back: a response that stops short of older entries carries `older_cursor`, and passing it as `before` returns the entries before it.
 
 ### Changed
 - "Container runtime data is not JSON" now gives the byte count and how the data starts; 0 bytes means the cri-list helper failed before writing anything.

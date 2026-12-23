@@ -33,17 +33,9 @@ def parse_key_value(output: str) -> Dict[str, str]:
     return parsed
 
 
-def truncate(value: str, limit: int, *, keep_tail: bool = False) -> tuple[str, bool]:
+def truncate(value: str, limit: int) -> tuple[str, bool]:
     if len(value) <= limit:
         return value, False
-    if keep_tail:
-        tail = value[-limit:]
-        # Start at the first whole line rather than mid-way through the one the cut landed in.
-        if value[-limit - 1] != "\n":
-            _, newline, rest = tail.partition("\n")
-            if newline:
-                tail = rest
-        return tail, True
     return value[:limit], True
 
 
@@ -52,14 +44,9 @@ async def run_command(
     timeout: float,
     limit: int,
     *,
-    keep_tail: bool = False,
     check: bool = True,
 ) -> CommandResult:
     """Run a command and return its output. Raises HTTPException on failure.
-
-    When *keep_tail* is True the last *limit* bytes of stdout/stderr are
-    kept instead of the first, which is the correct behaviour for log
-    output where the most recent entries are at the end.
 
     *check* fails the request on a non-zero exit, and defaults to True so the
     failure mode is loud. Tolerating a non-zero exit silently produces a 200
@@ -100,12 +87,10 @@ async def run_command(
     stdout, stdout_truncated = truncate(
         stdout_bytes.decode("utf-8", errors="replace"),
         limit,
-        keep_tail=keep_tail,
     )
     stderr, stderr_truncated = truncate(
         stderr_bytes.decode("utf-8", errors="replace"),
         limit,
-        keep_tail=keep_tail,
     )
 
     result = CommandResult(

@@ -9,7 +9,7 @@ The System Status service is a read-only FastAPI endpoint that runs inside the g
 | --- | --- |
 | Service inventory | Enumerate the fixed allowlist of managed systemd units: the long-running sek8s services (admission controller, **OPA**, **system manager**, attestation service, **chute log shipper**), k3s server, `storage-bind-mounts`, `cri-list` (its socket for status; its per-connection helper runs for logs), and the GPU/fabric units (`nvidia-persistenced`, `nvidia-fabricmanager`, `infiniband-config`). |
 | Service status | Return summarized health derived from `systemctl show` for an allowlisted unit. |
-| Service logs | Tail the latest N log lines (`journalctl -u <unit>`) with optional time window filtering. |
+| Service logs | Tail the latest N log lines (`journalctl -u <unit>`) with optional time window filtering, up to 1 MiB per response. A response that stops short of older entries carries `older_cursor`; pass it back as `before` for the page before it. |
 | GPU telemetry | Surface `nvidia-smi` output in either default (summary) or `-q` (detailed) modes with optional GPU index selection. |
 | Overview summary | Aggregate all service statuses with the latest `nvidia-smi` result to produce an "ok"/"degraded" snapshot. |
 
@@ -56,6 +56,7 @@ By default the Ansible role configures the service to listen on `0.0.0.0:8080` i
 - `GET /services/{service_id}/status`
   - Summarizes `LoadState`, `ActiveState`, `SubState`, `MainPID`, and recent exit code harvested from `systemctl show`.
 - `GET /services/{service_id}/logs?lines=200&since_minutes=60`
+- `GET /services/{service_id}/logs?lines=200&before=<older_cursor>`
   - Streams log lines from `journalctl -u <unit>`.
   - `lines` defaults to 200 and is clamped to [1, 1000].
   - `since_minutes` (optional) truncates the log window to the last N minutes (1–1440). When omitted, only the latest `lines` are returned.

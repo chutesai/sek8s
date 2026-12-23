@@ -11,6 +11,7 @@ Version source of truth: `ansible/guest/VERSION`
 
 ### Added
 - `cri-list` logs are available through the system-manager status API (`/status/services/cri-list/logs`), so a failed container runtime read at chute pod admission can be diagnosed without shell access.
+- Service logs from the system-manager status API can be paged back: a response that stops short of older entries carries `older_cursor`, and passing it as `before` returns the entries before it.
 
 ### Changed
 - A verified `parachutes/cache-cleaner` tag is reused for an hour instead of 60 seconds before it is checked against Docker Hub again, as `failed-chute-cleanup` already was. Every chute pod carries this image, so a node whose pods kept failing admission used up Docker Hub's anonymous pull limit, and from then on every chute pod was refused at signature verification.
