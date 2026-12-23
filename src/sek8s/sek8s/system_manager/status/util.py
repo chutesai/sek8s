@@ -37,7 +37,13 @@ def truncate(value: str, limit: int, *, keep_tail: bool = False) -> tuple[str, b
     if len(value) <= limit:
         return value, False
     if keep_tail:
-        return value[-limit:], True
+        tail = value[-limit:]
+        # Start at the first whole line rather than mid-way through the one the cut landed in.
+        if value[-limit - 1] != "\n":
+            _, newline, rest = tail.partition("\n")
+            if newline:
+                tail = rest
+        return tail, True
     return value[:limit], True
 
 

@@ -134,7 +134,7 @@ async def get_service_logs(
     result = await run_command(
         command,
         config.command_timeout_seconds,
-        config.max_output_bytes,
+        config.log_max_output_bytes,
         keep_tail=True,
     )
 

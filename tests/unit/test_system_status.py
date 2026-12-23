@@ -175,6 +175,42 @@ def test_service_logs_read_its_own_unit_by_default(status_client, fake_runner):
     assert units == ["--unit=k3s.service"]
 
 
+def _journal_lines(fake_runner, count, width):
+    stdout = "".join(f"{i:06d} {'x' * (width - 8)}\n" for i in range(count))
+    fake_runner.set_response(
+        "journalctl",
+        CommandResult(
+            exit_code=0,
+            stdout=stdout,
+            stderr="",
+            stdout_truncated=False,
+            stderr_truncated=False,
+        ),
+    )
+
+
+def test_logs_return_every_requested_line_of_a_wordy_service(
+    status_client, fake_runner
+):
+    """k3s lines run to hundreds of bytes; the byte cap must not undercut --lines."""
+    _journal_lines(fake_runner, count=1000, width=600)
+
+    body = status_client.get("/status/services/k3s/logs?lines=1000").json()
+
+    assert body["returned_lines"] == 1000
+    assert body["stdout_truncated"] is False
+
+
+def test_logs_cut_by_the_byte_cap_start_at_a_whole_line(status_client, fake_runner):
+    _journal_lines(fake_runner, count=3000, width=600)
+
+    body = status_client.get("/status/services/k3s/logs?lines=1000").json()
+
+    assert body["stdout_truncated"] is True
+    assert body["logs"][-1].startswith("002999 ")
+    assert all(len(line) == 599 for line in body["logs"])
+
+
 def test_nvidia_smi_command_building(status_client, fake_runner):
     fake_runner.set_response(
         "nvidia-smi",

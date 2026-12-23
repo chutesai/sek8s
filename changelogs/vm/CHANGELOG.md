@@ -18,6 +18,7 @@ Version source of truth: `ansible/guest/VERSION`
 
 ### Fixed
 - kube-apiserver can register the local APIServices it serves itself (CRD groups such as `nvidia.com` and `nfd.k8s-sigs.io`). They were refused and retried continuously, filling the k3s log. APIServices that point at a Service stay blocked.
+- Service logs from the system-manager status API return the number of lines asked for (up to 1000). They were cut to the last 16 KiB, about 50 lines of k3s, starting part-way through a line.
 
 ## [1.6.1] - 2026-12-21
 

@@ -18,6 +18,9 @@ Version source of truth: `src/sek8s/VERSION`
 ### Changed
 - "Container runtime data is not JSON" now gives the byte count and how the data starts; 0 bytes means the cri-list helper failed before writing anything.
 
+### Fixed
+- Service logs from the system-manager status API return the number of lines asked for (up to 1000). They were cut to the last 16 KiB, about 50 lines of k3s, starting part-way through a line.
+
 ## [0.6.0] - 2026-12-17
 
 ### Added
