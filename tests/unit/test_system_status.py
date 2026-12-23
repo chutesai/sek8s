@@ -69,6 +69,7 @@ def test_list_services(status_client):
         "admission-controller",
         "attestation-service",
         "chute-log-shipper",
+        "cri-list",
         "k3s",
         "nvidia-persistenced",
         "nvidia-fabricmanager",
@@ -138,6 +139,40 @@ def test_logs_endpoint_respects_clamp(status_client, fake_runner):
     data = response.json()
     assert data["returned_lines"] == 2
     assert any("--lines=1000" in arg for arg in fake_runner.commands[-1])
+
+
+def _journal_ok(fake_runner):
+    fake_runner.set_response(
+        "journalctl",
+        CommandResult(
+            exit_code=0,
+            stdout="line1\n",
+            stderr="",
+            stdout_truncated=False,
+            stderr_truncated=False,
+        ),
+    )
+
+
+def test_cri_list_logs_include_its_per_connection_instances(status_client, fake_runner):
+    """The helper's errors are logged by its per-connection units, not by the socket."""
+    _journal_ok(fake_runner)
+
+    response = status_client.get("/status/services/cri-list/logs")
+
+    assert response.status_code == 200
+    units = [arg for arg in fake_runner.commands[-1] if arg.startswith("--unit=")]
+    assert units == ["--unit=cri-list.socket", "--unit=cri-list@*.service"]
+
+
+def test_service_logs_read_its_own_unit_by_default(status_client, fake_runner):
+    _journal_ok(fake_runner)
+
+    response = status_client.get("/status/services/k3s/logs")
+
+    assert response.status_code == 200
+    units = [arg for arg in fake_runner.commands[-1] if arg.startswith("--unit=")]
+    assert units == ["--unit=k3s.service"]
 
 
 def test_nvidia_smi_command_building(status_client, fake_runner):

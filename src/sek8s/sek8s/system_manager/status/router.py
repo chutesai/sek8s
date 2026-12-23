@@ -120,7 +120,7 @@ async def get_service_logs(
 
     command = [
         "journalctl",
-        f"--unit={service.unit}",
+        *(f"--unit={unit}" for unit in service.journal_units),
         "--no-pager",
         "--output=short",
         f"--lines={clamped_lines}",
@@ -178,7 +178,7 @@ async def _stream_journal(service, since_minutes: int, config: SystemStatusConfi
     """Async generator that follows journalctl output for a service."""
     command = [
         "journalctl",
-        f"--unit={service.unit}",
+        *(f"--unit={unit}" for unit in service.journal_units),
         "--no-pager",
         "--output=short",
         "--follow",

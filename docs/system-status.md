@@ -7,7 +7,7 @@ The System Status service is a read-only FastAPI endpoint that runs inside the g
 
 | Capability | Description |
 | --- | --- |
-| Service inventory | Enumerate the fixed allowlist of managed systemd units: the long-running sek8s services (admission controller, **OPA**, **system manager**, attestation service, **chute log shipper**), k3s server, `storage-bind-mounts`, and the GPU/fabric units (`nvidia-persistenced`, `nvidia-fabricmanager`, `infiniband-config`). |
+| Service inventory | Enumerate the fixed allowlist of managed systemd units: the long-running sek8s services (admission controller, **OPA**, **system manager**, attestation service, **chute log shipper**), k3s server, `storage-bind-mounts`, `cri-list` (its socket for status; its per-connection helper runs for logs), and the GPU/fabric units (`nvidia-persistenced`, `nvidia-fabricmanager`, `infiniband-config`). |
 | Service status | Return summarized health derived from `systemctl show` for an allowlisted unit. |
 | Service logs | Tail the latest N log lines (`journalctl -u <unit>`) with optional time window filtering. |
 | GPU telemetry | Surface `nvidia-smi` output in either default (summary) or `-q` (detailed) modes with optional GPU index selection. |

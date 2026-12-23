@@ -359,8 +359,8 @@ async def test_slow_runtime_times_out(runtime_socket):
 @pytest.mark.parametrize(
     "payload, message",
     [
-        (b"", "not JSON"),
-        (b"usage: crictl", "not JSON"),
+        (b"", r"not JSON \(0 bytes\)$"),
+        (b"usage: crictl", r"not JSON \(13 bytes, starts 'usage: crictl'\)$"),
         (b"[]", "not an object"),
         (b" " * (MAX_STATE_BYTES + 1), "larger than expected"),
     ],

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 Version source of truth: `ansible/guest/VERSION`
 
+## [1.6.2] - 2026-12-23
+
+### Added
+- `cri-list` logs are available through the system-manager status API (`/status/services/cri-list/logs`), so a failed container runtime read at chute pod admission can be diagnosed without shell access.
+
+### Changed
+- A verified `parachutes/cache-cleaner` tag is reused for an hour instead of 60 seconds before it is checked against Docker Hub again, as `failed-chute-cleanup` already was. Every chute pod carries this image, so a node whose pods kept failing admission used up Docker Hub's anonymous pull limit, and from then on every chute pod was refused at signature verification.
+- "Container runtime data is not JSON" now gives the byte count and how the data starts; 0 bytes means the cri-list helper failed (see the `cri-list` logs).
+
+### Fixed
+- kube-apiserver can register the local APIServices it serves itself (CRD groups such as `nvidia.com` and `nfd.k8s-sigs.io`). They were refused and retried continuously, filling the k3s log. APIServices that point at a Service stay blocked.
+
 ## [1.6.1] - 2026-12-21
 
 ### Changed
