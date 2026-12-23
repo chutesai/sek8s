@@ -12,6 +12,12 @@ class ServiceDefinition:
     unit: str
     description: str
     masked_ok: bool = False
+    # Units read for logs when they differ from ``unit`` (a socket's per-connection instances).
+    log_units: tuple[str, ...] = ()
+
+    @property
+    def journal_units(self) -> tuple[str, ...]:
+        return self.log_units or (self.unit,)
 
 
 @dataclass
@@ -69,6 +75,13 @@ SERVICE_ALLOWLIST: Dict[str, ServiceDefinition] = {
         unit="nvidia-fabricmanager.service",
         description="NVIDIA fabric manager",
         masked_ok=True,
+    ),
+    "cri-list": ServiceDefinition(
+        service_id="cri-list",
+        unit="cri-list.socket",
+        description="Container runtime view of the chute pods, for admission and attestation",
+        # The helper runs once per connection as cri-list@<n>.service and logs its errors there.
+        log_units=("cri-list.socket", "cri-list@*.service"),
     ),
     "infiniband-config": ServiceDefinition(
         service_id="infiniband-config",

@@ -15,6 +15,8 @@ set -eu
 K3S_BIN="/usr/local/bin/k3s"
 # k3s crictl forces its own root-only config; --config points at our readable copy instead.
 CRICTL_CONFIG="/etc/chute-log-shipper/crictl.yaml"
+# Go starts threads in proportion to the CPU count, and they count against the unit's TasksMax.
+export GOMAXPROCS=4
 
 case "${1:-}" in
     pods)

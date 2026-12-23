@@ -246,6 +246,26 @@
             "description": "Only logs from last N minutes (0 = no filter)"
           },
           {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^[a-z]=[0-9a-f]+(;[a-z]=[0-9a-f]+)*$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A previous response's older_cursor: return the entries before it",
+              "title": "Before"
+            },
+            "description": "A previous response's older_cursor: return the entries before it"
+          },
+          {
             "name": "X-Chutes-Hotkey",
             "in": "header",
             "required": false,
@@ -2653,7 +2673,19 @@
           "stdout_truncated": {
             "type": "boolean",
             "title": "Stdout Truncated",
-            "description": "Whether output was truncated"
+            "description": "Whether the byte cap stopped the read before the line count"
+          },
+          "older_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Older Cursor",
+            "description": "Pass as `before` for the entries just older than these; absent when there are none"
           },
           "logs": {
             "items": {
@@ -2661,7 +2693,7 @@
             },
             "type": "array",
             "title": "Logs",
-            "description": "Log entries"
+            "description": "Log entries, oldest first"
           }
         },
         "type": "object",

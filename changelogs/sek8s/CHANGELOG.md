@@ -10,6 +10,18 @@ Version source of truth: `src/sek8s/VERSION`
 > **Note:** Prior to 0.2.5, the sek8s package and VM image shared a single version
 > and codebase. Entries below 0.2.5 reflect service-level changes from that era.
 
+## [0.6.1] - 2026-12-23
+
+### Added
+- The system-manager status API lists `cri-list`. Its logs include the per-connection helper runs, which report why the container runtime view could not be read (shown by admission as "Container runtime data is not JSON").
+- Service logs from the system-manager status API can be paged back: a response that stops short of older entries carries `older_cursor`, and passing it as `before` returns the entries before it.
+
+### Changed
+- "Container runtime data is not JSON" now gives the byte count and how the data starts; 0 bytes means the cri-list helper failed before writing anything.
+
+### Fixed
+- Service logs from the system-manager status API return the number of lines asked for (up to 1000). They were cut to the last 16 KiB, about 50 lines of k3s, starting part-way through a line.
+
 ## [0.6.0] - 2026-12-17
 
 ### Added

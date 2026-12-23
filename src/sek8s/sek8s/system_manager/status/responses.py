@@ -44,8 +44,15 @@ class ServiceLogsResponse(BaseModel):
     service: Dict[str, str] = Field(..., description="Service identifier and unit")
     requested_lines: int = Field(..., description="Number of log lines requested")
     returned_lines: int = Field(..., description="Number of log lines returned")
-    stdout_truncated: bool = Field(..., description="Whether output was truncated")
-    logs: List[str] = Field(..., description="Log entries")
+    stdout_truncated: bool = Field(
+        ..., description="Whether the byte cap stopped the read before the line count"
+    )
+    older_cursor: Optional[str] = Field(
+        None,
+        description="Pass as `before` for the entries just older than these; "
+        "absent when there are none",
+    )
+    logs: List[str] = Field(..., description="Log entries, oldest first")
 
 
 class NvidiaSmiResponse(BaseModel):

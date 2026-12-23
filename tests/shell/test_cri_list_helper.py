@@ -17,9 +17,11 @@ CTR_A = "a257fcdfe6361e03f687c307044340373da28580948dc9166f014b5ddef37d91"
 CTR_GONE = "b895954b5c77c786641d61f41d2d67c56431e6d26334a4687eae3157530f5160"
 
 K3S_STUB = r"""#!/usr/bin/env bash
-# k3s crictl --config <file> <command> ...
-shift 3
+# k3s crictl <command> ...
+shift 1
 echo "$*" >> "$STATE/calls"
+echo "$CRI_CONFIG_FILE $GOMAXPROCS" > "$STATE/env"
+if [ "$*" = "${FAIL_ON:-}" ]; then echo "crictl: connection refused" >&2; exit 1; fi
 case "$1" in
   inspectp) echo '{"status": {"id": "pod-a"}}' ;;
   images) echo '{"images": []}' ;;
@@ -76,13 +78,14 @@ def helper(shell):
         .replace('JQ_BIN="/usr/bin/jq"', f'JQ_BIN="{shutil.which("jq")}"')
     )
 
-    def run(ids, running=()):
+    def run(ids, running=(), fail_on=""):
         return shell.run(
             str(script),
             env={
                 "STATE": str(shell.tmp),
                 "IDS": " ".join(ids),
                 "RUNNING": " ".join(running),
+                "FAIL_ON": fail_on,
             },
             require=("sh",),
         )
@@ -145,4 +148,21 @@ def test_a_running_container_with_an_empty_bundle_fails_the_run(helper, shell):
 
     assert result.returncode == 1
     assert f"unreadable device record for running container {CTR_GONE}" in result.stderr
+    assert result.stdout == ""
+
+
+def test_crictl_runs_with_the_readable_config_and_few_threads(helper, shell):
+    """At a few hundred vCPUs Go's default thread count outgrows the unit's TasksMax."""
+    result = helper([CTR_A])
+
+    assert result.returncode == 0, result.stderr
+    assert (shell.tmp / "env").read_text().split() == ["/etc/cri-list/crictl.yaml", "4"]
+
+
+def test_a_failed_crictl_call_logs_crictls_own_error(helper):
+    result = helper([CTR_A], fail_on="ps --state running -o json")
+
+    assert result.returncode == 1
+    assert "crictl: connection refused" in result.stderr
+    assert "error: crictl ps (running containers) failed" in result.stderr
     assert result.stdout == ""

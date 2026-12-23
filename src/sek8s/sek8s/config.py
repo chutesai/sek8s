@@ -64,6 +64,10 @@ class SystemStatusConfig(AuthConfig):
         gt=0.0,
         le=60.0,
     )
+    # Log reads return up to log_tail_max journal lines, so they get room for them.
+    log_max_output_bytes: int = Field(
+        default=1_048_576, alias="LOG_MAX_OUTPUT_BYTES", ge=1024, le=4_194_304
+    )
     log_tail_default: int = Field(default=200, alias="LOG_TAIL_DEFAULT", ge=1, le=5000)
     log_tail_max: int = Field(default=1000, alias="LOG_TAIL_MAX", ge=100, le=10_000)
     log_window_max_minutes: int = Field(

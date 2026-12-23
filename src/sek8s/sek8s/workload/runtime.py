@@ -72,7 +72,12 @@ async def read_runtime_state(socket_path: str, timeout: float) -> dict:
     try:
         state = json.loads(raw)
     except ValueError as e:
-        raise WorkloadRuntimeError("Container runtime data is not JSON") from e
+        # Empty means the helper failed before writing (its reason is in the cri-list log);
+        # anything else is text mixed into its output, so show how it starts.
+        start = f", starts {raw[:40].decode(errors='replace')!r}" if raw else ""
+        raise WorkloadRuntimeError(
+            f"Container runtime data is not JSON ({len(raw)} bytes{start})"
+        ) from e
     if not isinstance(state, dict):
         raise WorkloadRuntimeError("Container runtime data is not an object")
     return state
