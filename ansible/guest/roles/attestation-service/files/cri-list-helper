@@ -12,8 +12,12 @@
 set -eu
 
 K3S_BIN="/usr/local/bin/k3s"
-# k3s crictl forces its own root-only config; --config points at a readable copy instead.
-CRICTL_CONFIG="/etc/cri-list/crictl.yaml"
+# A readable crictl config: k3s's own is root-only. Set here rather than with --config, which
+# leaves k3s warning on every run that it cannot read its own.
+export CRI_CONFIG_FILE="/etc/cri-list/crictl.yaml"
+# Go starts threads in proportion to the CPU count. From about 230 vCPUs crictl outgrows the
+# unit's TasksMax and aborts before writing anything.
+export GOMAXPROCS=4
 # Each container's OCI bundle. Its config.json is the spec runc created the container from, after
 # the NVIDIA runtime added the GPU device nodes and cgroup rules (crictl inspect shows the spec
 # before that). The directories are root-only: the unit grants CAP_DAC_READ_SEARCH.
@@ -21,7 +25,7 @@ BUNDLES="/run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io"
 JQ_BIN="/usr/bin/jq"
 
 # inspectp prints one object for one pod, an array for several and usage text for none.
-pods="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
+pods="$("$K3S_BIN" crictl \
     inspectp --namespace '^chutes$' --state ready --quiet -o json 2>/dev/null || true)"
 case "$pods" in
     "{"*) pods="[$pods]" ;;
@@ -29,14 +33,12 @@ case "$pods" in
     *) pods="[]" ;;
 esac
 
-# crictl warns about k3s's own config on every run; report a failure once instead.
-if ! containers="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
-    ps --state running -o json 2>/dev/null)"; then
-    echo "error: crictl ps failed" >&2
+# crictl's own errors go to the journal ahead of each of these.
+if ! containers="$("$K3S_BIN" crictl ps --state running -o json)"; then
+    echo "error: crictl ps (running containers) failed" >&2
     exit 1
 fi
-if ! images="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
-    images -o json 2>/dev/null)"; then
+if ! images="$("$K3S_BIN" crictl images -o json)"; then
     echo "error: crictl images failed" >&2
     exit 1
 fi
@@ -47,9 +49,8 @@ fi
 DEVICE_FILTER='{id: $id,
     devices: [.linux.devices[]? | {path, type, major, minor}],
     cgroup: [.linux.resources.devices[]? | {allow, type, major, minor, access}]}'
-if ! ids="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
-    ps --namespace '^chutes$' --state running -q 2>/dev/null)"; then
-    echo "error: crictl ps failed" >&2
+if ! ids="$("$K3S_BIN" crictl ps --namespace '^chutes$' --state running -q)"; then
+    echo "error: crictl ps (chute containers) failed" >&2
     exit 1
 fi
 container_devices=""
@@ -57,11 +58,11 @@ for id in $ids; do
     case "$id" in
         *[!0-9a-f]*) echo "error: unexpected container id" >&2; exit 1 ;;
     esac
+    # jq's errors can quote the bundle, which holds the container's environment.
     if ! entry="$("$JQ_BIN" -e -c --arg id "$id" "$DEVICE_FILTER" \
         "$BUNDLES/$id/config.json" 2>/dev/null)"; then
-        if ! running="$("$K3S_BIN" crictl --config "$CRICTL_CONFIG" \
-            ps --id "$id" --state running -q 2>/dev/null)"; then
-            echo "error: crictl ps failed" >&2
+        if ! running="$("$K3S_BIN" crictl ps --id "$id" --state running -q)"; then
+            echo "error: crictl ps (container $id) failed" >&2
             exit 1
         fi
         if [ -n "$running" ]; then

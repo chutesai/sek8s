@@ -15,10 +15,12 @@ Version source of truth: `ansible/guest/VERSION`
 ### Changed
 - A verified `parachutes/cache-cleaner` tag is reused for an hour instead of 60 seconds before it is checked against Docker Hub again, as `failed-chute-cleanup` already was. Every chute pod carries this image, so a node whose pods kept failing admission used up Docker Hub's anonymous pull limit, and from then on every chute pod was refused at signature verification.
 - "Container runtime data is not JSON" now gives the byte count and how the data starts; 0 bytes means the cri-list helper failed (see the `cri-list` logs).
+- The `cri-list` logs include crictl's own error when the helper fails, and say which call failed.
 
 ### Fixed
 - kube-apiserver can register the local APIServices it serves itself (CRD groups such as `nvidia.com` and `nfd.k8s-sigs.io`). They were refused and retried continuously, filling the k3s log. APIServices that point at a Service stay blocked.
 - Service logs from the system-manager status API return the number of lines asked for (up to 1000). They were cut to the last 16 KiB, about 50 lines of k3s, starting part-way through a line.
+- Chute pods are admitted on guests with more than about 230 vCPUs, such as the 252-vCPU B300 classes. There, crictl started more threads than the cri-list helper is allowed and aborted, so every chute pod was refused with "Container runtime data is not JSON". crictl and cosign now run with a fixed `GOMAXPROCS`.
 
 ## [1.6.1] - 2026-12-21
 
