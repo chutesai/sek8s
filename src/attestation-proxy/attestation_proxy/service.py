@@ -183,6 +183,37 @@ class BaseProxyServer(WebServer):
         }
 
     @backoff.on_exception(backoff.expo, httpx.ConnectError, max_tries=2, max_time=5)
+    async def _send_request(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        method: str,
+        full_url: str,
+        headers: Dict[str, str],
+        body: bytes,
+        params: Optional[httpx.QueryParams],
+        use_unix_socket: bool,
+    ) -> httpx.Response:
+        """Send the upstream request, retrying transient ConnectError."""
+        try:
+            return await client.request(
+                method=method,
+                url=full_url,
+                headers=headers,
+                content=body,
+                params=params,
+                follow_redirects=False,
+            )
+        except httpx.ConnectError as e:
+            logger.error(f"Connection failed to {full_url}: {e}")
+            if use_unix_socket:
+                self.shared.consecutive_socket_failures += 1
+                logger.warning(
+                    f"Unix socket connection failed ({self.shared.consecutive_socket_failures} consecutive failures). "
+                    f"Health check will trigger pod restart at {MAX_CONSECUTIVE_FAILURES} failures."
+                )
+            raise
+
     async def proxy_request(
         self,
         target_url: str,
@@ -225,13 +256,14 @@ class BaseProxyServer(WebServer):
         try:
             logger.info(f"Proxying {method} {full_url}")
 
-            response = await client.request(
+            response = await self._send_request(
+                client,
                 method=method,
-                url=full_url,
+                full_url=full_url,
                 headers=filtered_headers,
-                content=body,
+                body=body,
                 params=params,
-                follow_redirects=False,
+                use_unix_socket=use_unix_socket,
             )
 
             if use_unix_socket:
@@ -260,19 +292,11 @@ class BaseProxyServer(WebServer):
                 media_type=response.headers.get("content-type"),
             )
 
-        except httpx.ConnectError as e:
-            logger.error(f"Connection failed to {full_url}: {e}")
-            if use_unix_socket:
-                self.shared.consecutive_socket_failures += 1
-                logger.warning(
-                    f"Unix socket connection failed ({self.shared.consecutive_socket_failures} consecutive failures). "
-                    f"Health check will trigger pod restart at {MAX_CONSECUTIVE_FAILURES} failures."
-                )
-            raise
         except httpx.RequestError as e:
-            logger.error(f"Request failed to {full_url}: {e}")
-            if use_unix_socket:
-                self.shared.consecutive_socket_failures += 1
+            if not isinstance(e, httpx.ConnectError):
+                logger.error(f"Request failed to {full_url}: {e}")
+                if use_unix_socket:
+                    self.shared.consecutive_socket_failures += 1
             raise HTTPException(
                 status_code=502,
                 detail=self._error_detail("Upstream unavailable", e, expose_errors),
@@ -508,7 +532,6 @@ class ExternalProxyServer(BaseProxyServer):
         )
         self._validator_kubeconfig_path = config.validator_kubeconfig_path
 
-    @backoff.on_exception(backoff.expo, httpx.ConnectError, max_tries=2, max_time=5)
     async def proxy_request(self, *args, **kwargs) -> Response:
         """Proxy request and attach an X-Signature header for key-possession proof.
 

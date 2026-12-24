@@ -371,7 +371,7 @@ async def test_upstream_url_is_the_base_followed_by_the_path(
     srv = InternalProxyServer.__new__(InternalProxyServer)
     srv.shared = shared
 
-    await BaseProxyServer.proxy_request.__wrapped__(
+    await BaseProxyServer.proxy_request(
         srv,
         target_url=target,
         method="GET",
