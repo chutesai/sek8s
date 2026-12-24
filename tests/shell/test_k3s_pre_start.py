@@ -47,10 +47,10 @@ def pre_start(shell):
     for name in INPUTS.values():
         (shell.tmp / name).write_text("placeholder\n")
 
-    def _run(missing=()):
+    def _run(missing=(), include_public_ip="false"):
         for key in missing:
             (shell.tmp / INPUTS[key]).unlink()
-        result = shell.run(str(copy), env={"INCLUDE_PUBLIC_IP": "false"})
+        result = shell.run(str(copy), env={"INCLUDE_PUBLIC_IP": include_public_ip})
         config = shell.tmp / "k3s" / "config.yaml"
         return result, config.read_text() if config.exists() else ""
 
@@ -97,3 +97,14 @@ def test_without_a_record_the_node_address_is_detected(pre_start):
 
     assert result.returncode == 0, result.stderr
     assert "10.0.0.5" in config
+
+
+def test_falls_back_to_local_ip_when_public_ip_lookup_fails(pre_start, shell):
+    """Under set -e, a failing public IP lookup must fall back to local IP."""
+    shell.stub("curl", "exit 1\n")
+
+    result, config = pre_start(include_public_ip="true")
+
+    assert result.returncode == 0, result.stderr
+    assert "node-external-ip: 10.0.0.5" in config
+    assert "advertise-address: 10.0.0.5" in config
