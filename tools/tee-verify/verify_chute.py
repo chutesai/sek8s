@@ -36,6 +36,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 API_BASE = "https://api.chutes.ai"
 # Seconds to wait on any one HTTP request.
 TIMEOUT = 30
+# The API collects the evidence of a whole chute for up to 120 seconds.
+EVIDENCE_TIMEOUT = 130
 
 
 # --- AMD SEV-SNP report verification (Step 4b) ---
@@ -298,8 +300,15 @@ GPU_CHIPS = {
 # A GPU attestation report is the SPDM GET_MEASUREMENTS request (37 bytes) and its response:
 # a 5-byte header, the measurement record (its 3-byte little-endian length first), a 32-byte
 # nonce, then opaque data (its 2-byte length first) of [type: u16][size: u16][value] fields.
+# With newer NVIDIA drivers, such as 595.112, the opaque data starts with a 12-byte header:
+# "NVDAOD", a u16 profile and the version, major first. Its fields are then
+# [type: u16][value type: u16][size: u16][value]:
+# https://docs.nvidia.com/attestation/specs/latest/opaque-data-format.html
 SPDM_REQUEST_LENGTH = 37
 OPAQUE_GPU_INFO = 4
+OPAQUE_MAGIC = b"NVDAOD"
+OPAQUE_HEADER_LENGTH = 12
+OPAQUE_MAJOR = 2
 
 
 def gpu_info(report: bytes) -> bytes:
@@ -315,10 +324,20 @@ def gpu_info(report: bytes) -> bytes:
     opaque = response[start:][:opaque_length]
     if len(opaque) != opaque_length:
         raise ValueError("the GPU attestation report is truncated")
-    at = 0
-    while at + 4 <= len(opaque):
-        field, size = struct.unpack_from("<HH", opaque, at)
-        begin = at + 4
+    at, field_header = 0, struct.Struct("<HH")
+    if opaque.startswith(OPAQUE_MAGIC):
+        at, field_header = OPAQUE_HEADER_LENGTH, struct.Struct("<HxxH")
+        if len(opaque) < at:
+            raise ValueError("the GPU attestation report is truncated")
+        profile, major = struct.unpack_from("<HB", opaque, len(OPAQUE_MAGIC))
+        if (profile, major) != (0, OPAQUE_MAJOR):
+            raise ValueError(
+                f"the GPU attestation report's opaque data has version {major}, profile "
+                f"{profile}, which this script does not read"
+            )
+    while at + field_header.size <= len(opaque):
+        field, size = field_header.unpack_from(opaque, at)
+        begin = at + field_header.size
         if field == OPAQUE_GPU_INFO:
             return opaque[begin:][:size]
         at = begin + size
@@ -518,6 +537,34 @@ def nras_claims(token: str) -> dict:
     return claims
 
 
+# The NRAS endpoint and claims version for each kind of device. Claims version 4.0 judges the GPU
+# reports of every driver, older versions refuse those with an "NVDAOD" header.
+NRAS_REQUESTS = {"gpu": ("v4/attest/gpu", "4.0"), "switch": ("v3/attest/switch", "2.0")}
+# The certificate chains a GPU's claims describe in version 4.0, and what each has to say.
+# x-nvidia-cert-status covers the dates only: a revoked certificate shows in the OCSP members.
+GPU_CERT_CHAINS = (
+    "x-nvidia-gpu-attestation-report-cert-chain",
+    "x-nvidia-gpu-driver-rim-cert-chain",
+    "x-nvidia-gpu-vbios-rim-cert-chain",
+)
+VALID_CHAIN = {
+    "x-nvidia-cert-status": "valid",
+    "x-nvidia-cert-ocsp-status": "good",
+    "x-nvidia-cert-ocsp-response-valid": True,
+    "x-nvidia-cert-ocsp-nonce-matches": True,
+}
+
+
+def invalid_chains(claims: dict) -> list[str]:
+    """The certificate chains that a GPU's claims do not state to be valid and unrevoked."""
+    return [
+        name
+        for name in GPU_CERT_CHAINS
+        if not isinstance(claims.get(name), dict)
+        or any(claims[name].get(k) != value for k, value in VALID_CHAIN.items())
+    ]
+
+
 def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> None:
     """Have NVIDIA's Remote Attestation Service (NRAS) verify GPU (``"gpu"``) or NVSwitch
     (``"switch"``) evidence. Raises ValueError unless NRAS attests every device, for this nonce.
@@ -536,13 +583,14 @@ def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> None:
         ]
     else:
         arch, evidence_list = "LS10", evidence
+    path, claims_version = NRAS_REQUESTS[device]
     response = requests.post(
-        f"{NRAS_URL}/v3/attest/{device}",
+        f"{NRAS_URL}/{path}",
         json={
             "nonce": expected_gpu_nonce,
             "evidence_list": evidence_list,
             "arch": arch,
-            "claims_version": "2.0",
+            "claims_version": claims_version,
         },
         timeout=TIMEOUT,
     )
@@ -566,6 +614,7 @@ def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> None:
         raise ValueError(
             f"NRAS returned {len(device_tokens)} result(s) for {len(evidence)} device(s)"
         )
+    attested = overall.get("x-nvidia-overall-att-result") is True
     failures = []
     for name, token in device_tokens.items():
         digest = hashlib.sha256(token.encode()).hexdigest()
@@ -577,9 +626,15 @@ def nvidia_attest(device: str, evidence: list, expected_gpu_nonce: str) -> None:
         if claims.get("eat_nonce") != expected_gpu_nonce:
             raise ValueError(f"NRAS attested a different nonce for {name}")
         failed = sorted(claim for claim, value in claims.items() if value is False)
-        if claims.get("measres") != "success" or failed:
-            failures.append(f"{name}: measres {claims.get('measres')}, failed {failed}")
-    if overall.get("x-nvidia-overall-att-result") is not True:
+        reason = f"{name}: measres {claims.get('measres')}, failed {failed}"
+        chains = invalid_chains(claims) if device == "gpu" else []
+        if chains:
+            attested = False
+            # Not "failed": a chain that NRAS didn't get to check has the status null.
+            reason += f", not stated valid {chains}"
+        if claims.get("measres") != "success" or failed or chains:
+            failures.append(reason)
+    if not attested:
         raise ValueError(
             "NVIDIA did not attest the evidence: "
             + ("; ".join(failures) or "no detail")
@@ -836,7 +891,7 @@ def main():
         f"{API_BASE}/chutes/{chute_id}/evidence",
         params={"nonce": nonce, "include_amd": "true"},
         headers=auth,
-        timeout=TIMEOUT,
+        timeout=EVIDENCE_TIMEOUT,
     )
     if not evidence_response.ok:
         print(

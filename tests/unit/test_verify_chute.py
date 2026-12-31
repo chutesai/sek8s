@@ -230,11 +230,10 @@ def _token(key, claims: dict, kid=KID) -> str:
 
 def _nras_reply(key, devices=2, overall=None, device=None, tamper=None) -> list:
     """NRAS's reply: the overall token, then each device's token by name."""
+    chains = {chain: verify_chute.VALID_CHAIN for chain in verify_chute.GPU_CERT_CHAINS}
+    passed = {"eat_nonce": GPU_NONCE, "measres": "success", **chains}
     tokens = {
-        f"GPU-{i}": _token(
-            key, {"eat_nonce": GPU_NONCE, "measres": "success", **(device or {})}
-        )
-        for i in range(devices)
+        f"GPU-{i}": _token(key, {**passed, **(device or {})}) for i in range(devices)
     }
     submods = {
         name: ["DIGEST", ["SHA-256", hashlib.sha256(token.encode()).hexdigest()]]
@@ -276,13 +275,14 @@ def test_gpu_evidence_is_sent_with_its_architecture_and_switch_evidence_as_ls10(
     _, state = nras
     verify_chute.nvidia_attest("gpu", GPUS, GPU_NONCE)
     url, body = state["sent"]
-    assert url.endswith("/v3/attest/gpu")
+    assert url.endswith("/v4/attest/gpu") and body["claims_version"] == "4.0"
     assert body["arch"] == "HOPPER" and body["nonce"] == GPU_NONCE
     assert body["evidence_list"] == [{"evidence": "ZQ==", "certificate": "Yw=="}] * 2
 
     verify_chute.nvidia_attest("switch", [{"evidence": "cw=="}] * 2, GPU_NONCE)
     url, body = state["sent"]
-    assert url.endswith("/v3/attest/switch") and body["arch"] == "LS10"
+    assert url.endswith("/v3/attest/switch") and body["claims_version"] == "2.0"
+    assert body["arch"] == "LS10"
 
 
 def _other_key_reply(key):
@@ -346,6 +346,57 @@ def test_evidence_nras_does_not_attest_for_the_nonce_is_refused(nras, reply, rea
         verify_chute.nvidia_attest("gpu", GPUS, GPU_NONCE)
 
 
+@pytest.mark.parametrize("chain", verify_chute.GPU_CERT_CHAINS)
+@pytest.mark.parametrize(
+    "stated",
+    [
+        None,
+        True,
+        {},
+        {**verify_chute.VALID_CHAIN, "x-nvidia-cert-status": "expired"},
+        {**verify_chute.VALID_CHAIN, "x-nvidia-cert-ocsp-status": "revoked"},
+        {**verify_chute.VALID_CHAIN, "x-nvidia-cert-ocsp-response-valid": False},
+        {**verify_chute.VALID_CHAIN, "x-nvidia-cert-ocsp-nonce-matches": False},
+    ],
+    ids=[
+        "missing",
+        "older-form",
+        "empty",
+        "expired",
+        "revoked",
+        "invalid-ocsp-answer",
+        "old-ocsp-answer",
+    ],
+)
+def test_a_gpu_without_a_valid_certificate_chain_is_refused(nras, chain, stated):
+    """Also when NVIDIA's overall result is true."""
+    key, state = nras
+    state["reply"] = _nras_reply(key, device={chain: stated})
+    reason = rf"GPU-0: measres success, failed \[\], not stated valid \['{chain}'\]"
+    with pytest.raises(ValueError, match=reason):
+        verify_chute.nvidia_attest("gpu", GPUS, GPU_NONCE)
+
+
+def test_a_refusal_before_the_chains_are_checked_names_what_failed(nras):
+    key, state = nras
+    mismatch = "x-nvidia-gpu-attestation-report-nonce-match"
+    unchecked = {
+        "x-nvidia-cert-status": None,
+        "x-nvidia-cert-ocsp-status": None,
+        "x-nvidia-cert-ocsp-response-valid": False,
+        "x-nvidia-cert-ocsp-nonce-matches": True,
+    }
+    chains = dict.fromkeys(verify_chute.GPU_CERT_CHAINS, unchecked)
+    state["reply"] = _nras_reply(
+        key,
+        overall={"x-nvidia-overall-att-result": False},
+        device={**chains, "measres": None, mismatch: False},
+    )
+    reason = rf"GPU-0: measres None, failed \['{mismatch}'\], not stated valid \['"
+    with pytest.raises(ValueError, match=reason):
+        verify_chute.nvidia_attest("gpu", GPUS, GPU_NONCE)
+
+
 def test_evidence_nras_refuses_is_refused_with_its_answer(nras):
     _, state = nras
     state["reply"], state["status"] = {"detail": "evidence is invalid"}, 400
@@ -362,9 +413,17 @@ def test_gpu_evidence_of_mixed_architectures_is_refused(nras):
 # --- GPU_INFO in the attestation report -------------------------------------------------------
 
 
-def _gpu_report(fields: list[tuple[int, bytes]], record=b"\x00" * 10) -> bytes:
-    """An attestation report: the 37-byte request, then the response with these opaque fields."""
-    opaque = b"".join(struct.pack("<HH", f, len(v)) + v for f, v in fields)
+def _gpu_report(
+    fields: list[tuple[int, bytes]], record=b"\x00" * 10, header=None
+) -> bytes:
+    """An attestation report: the 37-byte request, then the response with these opaque fields. With
+    a ``header``, in the layout of newer drivers."""
+    if header is None:
+        opaque = b"".join(struct.pack("<HH", f, len(v)) + v for f, v in fields)
+    else:
+        opaque = header + b"".join(
+            struct.pack("<HHH", f, 0x82, len(v)) + v for f, v in fields
+        )
     response = (
         b"\x11\x60\x00\x00\x01"
         + len(record).to_bytes(3, "little")
@@ -377,10 +436,20 @@ def _gpu_report(fields: list[tuple[int, bytes]], record=b"\x00" * 10) -> bytes:
     return b"\x44" * verify_chute.SPDM_REQUEST_LENGTH + response
 
 
-def test_a_gpus_chip_is_read_from_the_gpu_info_field():
+def _header(profile=0, major=2, minor=0) -> bytes:
+    return b"NVDAOD" + struct.pack("<HBBxx", profile, major, minor)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [None, _header(), _header(minor=7)],
+    ids=["no-header", "header", "later-minor-version"],
+)
+def test_a_gpus_chip_is_read_from_the_gpu_info_field(header):
     info = struct.pack("<II", 0x1A0, 0x03)
     report = _gpu_report(
-        [(3, b"595.91.07"), (verify_chute.OPAQUE_GPU_INFO, info), (6, b"v")]
+        [(3, b"595.91.07"), (verify_chute.OPAQUE_GPU_INFO, info), (6, b"v")],
+        header=header,
     )
     evidence = [{"evidence": base64.b64encode(report).decode()}]
     assert verify_chute.gpu_chips(evidence) == [(0x1A0, 0x03)]
@@ -389,6 +458,10 @@ def test_a_gpus_chip_is_read_from_the_gpu_info_field():
 @pytest.mark.parametrize(
     ("report", "reason"),
     [
+        (_gpu_report([(3, b"595.112.07")], header=_header()), "no GPU_INFO"),
+        (_gpu_report([], header=_header(major=3)), "version 3, profile 0"),
+        (_gpu_report([], header=_header(profile=1)), "version 2, profile 1"),
+        (_gpu_report([], header=b"NVDAOD"), "truncated"),
         (_gpu_report([(3, b"595.91.07")]), "no GPU_INFO"),
         (
             _gpu_report([(verify_chute.OPAQUE_GPU_INFO, struct.pack("<I", 0x180))]),
@@ -397,7 +470,16 @@ def test_a_gpus_chip_is_read_from_the_gpu_info_field():
         (_gpu_report([(3, b"x" * 40)])[:-120], "truncated"),
         (b"\x44" * 40, "truncated"),
     ],
-    ids=["no-gpu-info", "short-gpu-info", "short-opaque", "short-report"],
+    ids=[
+        "header-no-gpu-info",
+        "other-major-version",
+        "other-profile",
+        "short-header",
+        "no-gpu-info",
+        "short-gpu-info",
+        "short-opaque",
+        "short-report",
+    ],
 )
 def test_a_report_without_a_whole_gpu_info_field_is_refused(report, reason):
     with pytest.raises(ValueError, match=reason):
