@@ -4,6 +4,7 @@ Chutes runs workloads inside confidential VMs (Intel TDX and AMD SEV-SNP) with N
 
 - **To check a chute now,** follow the [Quick start](#quick-start).
 - **To build your own verifier,** the [Verification Guide](#verification-guide) explains each check.
+- **To update a verifier or a copy of the script you already have** for the new layout of NVIDIA's GPU reports, see [Updating an Existing Verifier](#updating-an-existing-verifier).
 - **To rebuild the VM image and reproduce the published measurements yourself,** see [Reproducing the Guest Image Measurements](reproducing-measurements.md).
 
 ## Contents
@@ -24,6 +25,7 @@ Chutes runs workloads inside confidential VMs (Intel TDX and AMD SEV-SNP) with N
   - [Step 7: Verify Key Possession (X-Signature)](#step-7-verify-key-possession-x-signature)
 - [Best Practices](#best-practices)
   - [Verify each instance once](#verify-each-instance-once)
+- [Updating an Existing Verifier](#updating-an-existing-verifier)
 - [Published Reference Values](#published-reference-values)
 - [API Reference](#api-reference)
 - [End-to-End Encryption (E2E)](#end-to-end-encryption-e2e)
@@ -499,12 +501,15 @@ The GPU evidence proves the instance is using genuine NVIDIA GPUs that are isola
 
 The GPU evidence is bound to `n = SHA256(nonce + e2e_pubkey)` on both platforms, with or without `workload`. The workload and the evidence hashes are added to the quote's `report_data` only, so on VM image 1.6.0 or later the GPU evidence nonce and the quote's `report_data` differ. Use the second value `expected_values` returned in Step 4a or 4b. The NVSwitch evidence (VM image 1.6.0 or later; `[]` on a host without NVSwitches) carries the same nonce and is verified the same way, at the switch endpoint.
 
+Send GPU evidence to `/v4/attest/gpu` with claims version 4.0, which covers the GPU reports of every NVIDIA driver. NVSwitch evidence goes to `/v3/attest/switch` with claims version 2.0.
+
 NRAS replies with an overall token and one token per device. Accept the evidence only if:
 
 - every token's ES384 signature verifies with the key its `kid` names in `https://nras.attestation.nvidia.com/.well-known/jwks.json` (the first `x5c` certificate), its `iss` is NRAS and it has not expired;
 - the overall token's `submods` holds the SHA-256 of each device token, one per device you sent;
 - the overall token and every device token carry your nonce as `eat_nonce` (a device token's nonce is the one in that device's report);
-- the overall token's `x-nvidia-overall-att-result` is `true`.
+- the overall token's `x-nvidia-overall-att-result` is `true`;
+- each GPU's token states that its three certificate chains are valid and not revoked. `x-nvidia-gpu-attestation-report-cert-chain`, `x-nvidia-gpu-driver-rim-cert-chain` and `x-nvidia-gpu-vbios-rim-cert-chain` are objects, and each must have the four values of `VALID_CHAIN` below. `x-nvidia-cert-status` covers only the dates: a revoked certificate shows in the OCSP values.
 
 ```python
 import hashlib
@@ -513,6 +518,18 @@ import json
 import requests
 
 NRAS_URL = "https://nras.attestation.nvidia.com"
+NRAS_REQUESTS = {"gpu": ("v4/attest/gpu", "4.0"), "switch": ("v3/attest/switch", "2.0")}
+GPU_CERT_CHAINS = (
+    "x-nvidia-gpu-attestation-report-cert-chain",
+    "x-nvidia-gpu-driver-rim-cert-chain",
+    "x-nvidia-gpu-vbios-rim-cert-chain",
+)
+VALID_CHAIN = {
+    "x-nvidia-cert-status": "valid",
+    "x-nvidia-cert-ocsp-status": "good",
+    "x-nvidia-cert-ocsp-response-valid": True,
+    "x-nvidia-cert-ocsp-nonce-matches": True,
+}
 
 
 def nvidia_attest(device: str, evidence: list, nonce: str) -> None:
@@ -522,9 +539,10 @@ def nvidia_attest(device: str, evidence: list, nonce: str) -> None:
         evidence_list = [{"evidence": e["evidence"], "certificate": e["certificate"]} for e in evidence]
     else:
         arch, evidence_list = "LS10", evidence
+    path, claims_version = NRAS_REQUESTS[device]
     response = requests.post(
-        f"{NRAS_URL}/v3/attest/{device}",
-        json={"nonce": nonce, "evidence_list": evidence_list, "arch": arch, "claims_version": "2.0"},
+        f"{NRAS_URL}/{path}",
+        json={"nonce": nonce, "evidence_list": evidence_list, "arch": arch, "claims_version": claims_version},
         timeout=30,
     )
     response.raise_for_status()
@@ -538,7 +556,10 @@ def nvidia_attest(device: str, evidence: list, nonce: str) -> None:
     for name, token in device_tokens.items():
         digest = hashlib.sha256(token.encode()).hexdigest()
         assert overall["submods"][name] == ["DIGEST", ["SHA-256", digest]], f"{name} token swapped"
-        assert nras_claims(token)["eat_nonce"] == nonce, f"{name} carries a different nonce"
+        claims = nras_claims(token)
+        assert claims["eat_nonce"] == nonce, f"{name} carries a different nonce"
+        for chain in GPU_CERT_CHAINS if device == "gpu" else ():
+            assert VALID_CHAIN.items() <= claims[chain].items(), f"{name}: {chain} is not valid"
     assert overall["x-nvidia-overall-att-result"] is True, "NVIDIA did not attest the evidence"
 
 
@@ -559,7 +580,7 @@ This verifies that:
 
 Together with the count check in Step 5, this proves every GPU the chute uses is present and attested.
 
-Then check the GPU models. Once NVIDIA attestation has passed, each GPU's report is authentic, and its `GPU_INFO` field names the GPU's chip as `(architecture, implementation)`, the IDs NVIDIA publishes in open-gpu-kernel-modules (`src/common/inc/swref/published/nv_arch.h`). Every chip must be that of a model in the matched measurement's `expected_gpus`. `gpu_chips` reads them from each report (the SPDM measurements response; `GPU_INFO` is opaque-data field 4, its first two little-endian 32-bit words), and `GPU_CHIPS` maps each published model to its chip. Models sharing a chip (H100 and H200 are both GH100) are told apart by the measurements instead.
+Then check the GPU models. Once NVIDIA attestation has passed, each GPU's report is authentic, and its `GPU_INFO` field names the GPU's chip as `(architecture, implementation)`, the IDs NVIDIA publishes in open-gpu-kernel-modules (`src/common/inc/swref/published/nv_arch.h`). Every chip must be that of a model in the matched measurement's `expected_gpus`. `gpu_chips` reads them from each report (the SPDM measurements response; `GPU_INFO` is opaque-data field 4, its first two little-endian 32-bit words) in either of NVIDIA's [two opaque-data layouts](https://docs.nvidia.com/attestation/specs/latest/opaque-data-format.html), and `GPU_CHIPS` maps each published model to its chip. Models sharing a chip (H100 and H200 are both GH100) are told apart by the measurements instead.
 
 On VM image 1.6.0 or later, also require the NVSwitch evidence to cover exactly the switches the matched measurement's host class passes through (`nvswitch_count` in the published measurement; 0 for hardware without NVSwitches, where the evidence is `[]`). An entry without `nvswitch_count` cannot be checked and should be refused:
 
@@ -630,6 +651,20 @@ What changes over time is which instances a chute runs: Chutes starts and stops 
 - **Fetch the published reference values when you verify a new instance,** rather than pinning a copy. New VM images are published and old ones retired, and SEV-SNP minimums rise as AMD publishes security fixes.
 
 Do not poll the evidence endpoints for instances you have already verified. Every evidence request makes the instance's VM produce a fresh quote and fresh GPU evidence, and the chute evidence endpoint serves each caller a given chute's evidence at most once a minute.
+
+## Updating an Existing Verifier
+
+With newer NVIDIA drivers, such as 595.112, GPUs sign their reports in a new layout, and NVIDIA judges these only in claims version 4.0. That version covers the reports of earlier drivers too, so one request fits every instance. A verifier that asks for an older version refuses every instance with such a driver. In a copy of `verify_chute.py`, the refusal reads `GPU attestation: FAILED (NRAS attested a different nonce for GPU-0)`.
+
+| What to change | Before | Now | In [`verify_chute.py`](../tools/tee-verify/verify_chute.py) |
+| --- | --- | --- | --- |
+| Request to NVIDIA for GPUs | `/v3/attest/gpu`, `"claims_version": "2.0"` | `/v4/attest/gpu`, `"claims_version": "4.0"` | `NRAS_REQUESTS`, `nvidia_attest` |
+| Certificate claims of each GPU | `x-nvidia-gpu-attestation-report-cert-chain-validated`, `x-nvidia-gpu-driver-rim-cert-validated` and `x-nvidia-gpu-vbios-rim-cert-validated` are `true` | Three objects with four values to check ([Step 6](#step-6-verify-nvidia-gpu-evidence)) | `GPU_CERT_CHAINS`, `VALID_CHAIN`, `invalid_chains`, `nvidia_attest` |
+| Fields of the GPU report, if you read the GPU model from it | Type, size and value, from the first byte of the opaque data | If the opaque data starts with `NVDAOD`: type, value type, size and value, after a 12-byte header | `gpu_info` |
+
+**In a copy of the script,** replace `gpu_info` and `nvidia_attest` with the current ones, together with the constants and the helper function directly above them. Nothing else is needed to verify these instances. The current script also waits up to 130 seconds for a chute's evidence (`EVIDENCE_TIMEOUT`).
+
+The nonces, the `report_data` layouts and the request for NVSwitches stay the same. If you keep a copy of the published measurements or a list of the VM image versions you accept, add the new entries of [`GET /servers/tdx/measurements`](#tdx-measurements) when they appear. An evidence request that answers 429, 502 or 503 says nothing about the instance: ask again, after the time in `Retry-After` if there is one.
 
 ## Published Reference Values
 
